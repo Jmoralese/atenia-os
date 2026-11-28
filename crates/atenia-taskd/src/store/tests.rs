@@ -546,6 +546,15 @@ fn trace_pages_and_exports_cover_every_event_once() {
         }
     }
     assert_eq!(lines.len(), 250);
+
+    // Past the largest sequence number SQLite can hold, nothing follows.
+    for after in [250, u64::MAX / 2 + 1, u64::MAX] {
+        let page = store.trace_page(&id, after, 100).unwrap();
+        assert_eq!((page.events.len(), page.next_seq), (0, None), "{after}");
+        let (bytes, next) = store.export_chunk(&id, after, 1000).unwrap();
+        assert_eq!((bytes.len(), next), (0, None), "{after}");
+    }
+
     let first: serde_json::Value = serde_json::from_str(&lines[0]).unwrap();
     assert_eq!(first["seq"], 1);
     assert_eq!(first["kind"], "note");

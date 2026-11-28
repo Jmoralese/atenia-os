@@ -12,7 +12,8 @@ use serde_json::value::RawValue;
 
 use super::tasks::{load, transition_in};
 use super::{
-    Store, StoreError, Transition, parse_stored, read_count, read_time, sql_count, sql_time,
+    Store, StoreError, Transition, parse_stored, read_count, read_time, sql_after_seq, sql_count,
+    sql_time,
 };
 
 /// Most payload bytes in one `GetTrace` page, besides its first event, so a
@@ -230,11 +231,7 @@ impl Store {
         )?;
         let rows = stmt
             .query_map(
-                params![
-                    id.as_str(),
-                    sql_count(after_seq, "sequence number")?,
-                    i64::from(limit) + 1
-                ],
+                params![id.as_str(), sql_after_seq(after_seq), i64::from(limit) + 1],
                 |r| {
                     Ok((
                         r.get::<_, i64>(0)?,
@@ -297,10 +294,7 @@ impl Store {
             "SELECT seq, at, source, kind, payload FROM trace \
              WHERE task_id = ?1 AND seq > ?2 ORDER BY seq LIMIT 100",
         )?;
-        let mut rows = stmt.query(params![
-            id.as_str(),
-            sql_count(after_seq, "sequence number")?
-        ])?;
+        let mut rows = stmt.query(params![id.as_str(), sql_after_seq(after_seq)])?;
         let mut out = Vec::new();
         let mut last = None;
         let mut count = 0;

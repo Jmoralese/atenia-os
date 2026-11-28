@@ -35,7 +35,9 @@ use atenia_proto::trace::{
     ToolCallEvent, ToolResultEvent, TraceKind, TracePayload, TraceSource,
 };
 use atenia_taskd::id::IdGenerator;
-use atenia_taskd::store::{Appended, FILE_NAME, MAX_TRACE_PAGE_BYTES, NewTask, Store, StoreError};
+use atenia_taskd::store::{
+    Appended, FILE_NAME, MAX_TRACE_PAGE_BYTES, NewTask, SCHEMA_VERSION, Store, StoreError,
+};
 use rusqlite::Connection;
 
 const MARKER: &[u8] = b"EDGE-MARKER-93d1";
@@ -494,6 +496,47 @@ fn a_database_of_another_program_is_refused_without_being_changed() {
         after == before,
         "taskd changed a database it refused (header bytes 18-19 are the journal mode)"
     );
+}
+
+#[test]
+fn a_database_without_an_application_id_is_refused_unless_it_is_empty() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    // A program that sets neither application_id nor user_version, and one
+    // that sets only application_id.
+    for (name, setup) in [
+        (
+            "tables",
+            "CREATE TABLE other (x TEXT); INSERT INTO other VALUES ('theirs');",
+        ),
+        ("id-only", "PRAGMA application_id = 7;"),
+    ] {
+        let path = dir.path().join(name);
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(setup)
+            .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let before = snapshot(&path);
+        let err = Store::open(&path, 1024 * 1024).unwrap_err();
+        assert!(matches!(err, StoreError::NotOurs(_)), "{name}: {err:?}");
+        assert!(snapshot(&path) == before, "{name}: taskd changed it");
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o644, "{name}: taskd changed its permissions");
+    }
+
+    // An empty file is a new database: taskd takes it and tightens it.
+    let path = dir.path().join("empty");
+    std::fs::write(&path, b"").unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let store = Store::open(&path, 1024 * 1024).unwrap();
+    assert_eq!(
+        store.schema_version().unwrap(),
+        i64::try_from(SCHEMA_VERSION).unwrap()
+    );
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
 }
 
 #[test]

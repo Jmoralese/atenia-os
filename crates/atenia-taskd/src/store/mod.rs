@@ -192,9 +192,13 @@ impl Store {
     /// the migrations, and checkpoints the write-ahead log, which finishes a
     /// scrub that a crash interrupted.
     ///
-    /// The file is created with mode `0600`, and an existing one is set to
-    /// it; the path must not be a symbolic link. `trace_limit` is the most
-    /// bytes of trace stored per task.
+    /// The file is created with mode `0600`, and an existing one of taskd's
+    /// is set to it; the path must not be a symbolic link. `trace_limit` is
+    /// the most bytes of trace stored per task.
+    ///
+    /// A database of another program or of a newer taskd is refused before
+    /// anything persistent is changed (ADR-0016): neither its permissions
+    /// nor its journal mode, which lives in the file's header.
     ///
     /// # Errors
     ///
@@ -213,9 +217,6 @@ impl Store {
             .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
             .open(path)
             .map_err(io)?;
-        file.set_permissions(fs::Permissions::from_mode(0o600))
-            .map_err(io)?;
-        drop(file);
 
         let conn = Connection::open_with_flags(
             path,
@@ -229,8 +230,20 @@ impl Store {
             trace_limit,
             scrub_pending: false,
         };
-        store.configure()?;
-        store.migrate()?;
+        store.configure_connection()?;
+        let applied = store.applied_version()?;
+        // Only now is the file known to be taskd's (or new).
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(io)?;
+        drop(file);
+        // Reading a database in WAL mode made SQLite create its `-wal` and
+        // `-shm` with the mode the file had then; files it creates from
+        // here on take the tightened one.
+        for companion in [store.wal_path(), store.shm_path()] {
+            tighten_if_present(&companion)?;
+        }
+        store.configure_database()?;
+        store.migrate(applied)?;
         // A crash between a delete's commit and its checkpoint left the
         // deleted content in the log; this removes it.
         store.checkpoint()?;
@@ -251,24 +264,40 @@ impl Store {
         PathBuf::from(name)
     }
 
+    /// The path of the write-ahead log's shared-memory index.
+    fn shm_path(&self) -> PathBuf {
+        let mut name = self.path.clone().into_os_string();
+        name.push("-shm");
+        PathBuf::from(name)
+    }
+
     /// The per-task trace limit in bytes.
     #[must_use]
     pub const fn trace_limit(&self) -> u64 {
         self.trace_limit
     }
 
-    /// The settings of every connection (ADR-0016).
-    fn configure(&self) -> Result<(), StoreError> {
+    /// The settings of this connection (ADR-0016). None of them is stored
+    /// in the file, so they are applied before the file is known to be
+    /// taskd's.
+    fn configure_connection(&self) -> Result<(), StoreError> {
         // secure_delete before anything is written, so no deleted content
         // is ever left in database pages.
         self.expect_pragma("secure_delete", "ON", "1")?;
-        self.expect_pragma("journal_mode", "WAL", "wal")?;
         self.expect_pragma("synchronous", "FULL", "2")?;
         self.expect_pragma("foreign_keys", "ON", "1")?;
         // Sorts and temporary tables stay in memory, so no content reaches
         // a temporary file outside the scrubbed set.
         self.expect_pragma("temp_store", "MEMORY", "2")?;
+        // Before the schema is first read, which `applied_version` does.
         self.expect_pragma("trusted_schema", "OFF", "0")?;
+        Ok(())
+    }
+
+    /// The settings stored in the database file (ADR-0016): only for a
+    /// database that is taskd's.
+    fn configure_database(&self) -> Result<(), StoreError> {
+        self.expect_pragma("journal_mode", "WAL", "wal")?;
         Ok(())
     }
 
@@ -298,27 +327,42 @@ impl Store {
         }
     }
 
-    /// Brings the schema to [`SCHEMA_VERSION`], one transaction per step.
-    fn migrate(&mut self) -> Result<(), StoreError> {
+    /// The schema version of a database that is taskd's, or 0 for a new
+    /// one. Reads only; nothing is written.
+    ///
+    /// A database is taskd's when its `application_id` is
+    /// [`APPLICATION_ID`]. Otherwise it is new when its `application_id`
+    /// and `user_version` are 0 and it holds no schema object, and another
+    /// program's in every other case.
+    fn applied_version(&self) -> Result<usize, StoreError> {
         let version: i64 = self
             .conn
             .pragma_query_value(None, "user_version", |r| r.get(0))?;
         let id: i32 = self
             .conn
             .pragma_query_value(None, "application_id", |r| r.get(0))?;
-        if version > 0 && id != APPLICATION_ID {
-            return Err(StoreError::NotOurs(id));
+        if id != APPLICATION_ID {
+            let objects: i64 =
+                self.conn
+                    .query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get(0))?;
+            if id != 0 || version != 0 || objects != 0 {
+                return Err(StoreError::NotOurs(id));
+            }
         }
-        let applied = usize::try_from(version).map_err(|_| StoreError::Newer {
+        let newer = || StoreError::Newer {
             found: version,
             known: SCHEMA_VERSION,
-        })?;
+        };
+        let applied = usize::try_from(version).map_err(|_| newer())?;
         if applied > SCHEMA_VERSION {
-            return Err(StoreError::Newer {
-                found: version,
-                known: SCHEMA_VERSION,
-            });
+            return Err(newer());
         }
+        Ok(applied)
+    }
+
+    /// Brings the schema from version `applied` to [`SCHEMA_VERSION`], one
+    /// transaction per step.
+    fn migrate(&mut self, applied: usize) -> Result<(), StoreError> {
         for (index, sql) in MIGRATIONS.iter().enumerate().skip(applied) {
             let tx = self.conn.transaction()?;
             tx.execute_batch(sql)?;
@@ -400,6 +444,26 @@ impl Store {
     }
 }
 
+/// Sets the file at `path` to mode `0600` if it exists; a symbolic link
+/// there is refused, as for the database itself.
+fn tighten_if_present(path: &Path) -> Result<(), StoreError> {
+    let failed = |source| StoreError::Io {
+        path: path.to_owned(),
+        source,
+    };
+    match OpenOptions::new()
+        .read(true)
+        .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
+        .open(path)
+    {
+        Ok(file) => file
+            .set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(failed),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(failed(e)),
+    }
+}
+
 /// A timestamp as SQLite stores it.
 pub(crate) fn sql_time(t: atenia_proto::time::Timestamp) -> Result<i64, StoreError> {
     i64::try_from(t.as_micros()).map_err(|e| StoreError::corrupt("timestamp", &e))
@@ -421,6 +485,13 @@ pub(crate) fn read_count(n: i64, what: &'static str) -> Result<u64, StoreError> 
 /// A count as SQLite stores it.
 pub(crate) fn sql_count(n: u64, what: &'static str) -> Result<i64, StoreError> {
     i64::try_from(n).map_err(|e| StoreError::corrupt(what, &e))
+}
+
+/// A caller's "after this sequence number" as SQLite compares it. Stored
+/// sequence numbers are at most `i64::MAX`, so a larger bound is that one:
+/// nothing comes after it, which is the right answer, not a failure.
+pub(crate) fn sql_after_seq(after_seq: u64) -> i64 {
+    i64::try_from(after_seq).unwrap_or(i64::MAX)
 }
 
 /// Parses a stored enumeration or identifier.
