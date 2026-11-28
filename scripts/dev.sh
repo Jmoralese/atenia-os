@@ -23,8 +23,10 @@ Commands:
   shell          Interactive shell in the dev container.
   check          Every local gate: rustfmt, clippy (-D warnings), tests,
                  cargo-deny, shellcheck, the ISO profile tests
-                 (tests/iso/run.sh), the packaging tests
-                 (tests/packaging/run.sh). Exits non-zero if any gate fails.
+                 (tests/iso/run.sh), the D-Bus introspection files against
+                 the DTD (tests/dbus/run.sh), the packaging tests
+                 (tests/packaging/run.sh). Exits non-zero if any gate
+                 fails.
   build [args]   cargo build --workspace --all-targets [args].
   test [args]    cargo test --workspace [args].
   packages       Build the signed [atenia] repository into out/repo/ with
@@ -241,6 +243,8 @@ run_gates() {
     # The tests of iso/ and scripts/build-iso.sh that need no root, no network
     # and no built ISO; checks of a built ISO are tests/iso/run.sh --image.
     gate iso-tests bash tests/iso/run.sh
+    # The D-Bus introspection files in data/dbus/ against the D-Bus DTD.
+    gate dbus-xml bash tests/dbus/run.sh
     # The tests of packaging/ and scripts/build-packages.sh that build no
     # real package; checks of built packages are tests/packaging/run.sh --built.
     gate packaging-tests bash tests/packaging/run.sh

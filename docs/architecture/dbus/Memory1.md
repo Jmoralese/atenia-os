@@ -50,11 +50,15 @@ ListEntities(in s kind, in s cursor, in u limit,
              out a(sss) entities, out s next_cursor)
 ```
 
-`(entity_id, kind, name)`.
+`(entity_id, kind, name)`. Entity kinds are `person`, `project`, `document`
+and `decision` (the entities of T026); any other kind is `InvalidArgument`.
 
 ```
 CreateEntity(in s kind, in s name, in a{sv} metadata, out s entity_id)
 ```
+
+Revision 1 defines no `metadata` keys, so any key is `InvalidArgument`; the
+argument exists for compatible additions.
 
 ```
 Forget(in as fact_ids)
@@ -64,8 +68,13 @@ Hard delete of the facts, their embeddings and index entries (T026 tests that no
 copy remains in memd's store: its database, indexes, write-ahead log and
 journal files, and home snapshots). Returns when the deletion is committed and the database and its
 write-ahead log are scrubbed (ADR-0015 §8). If the scrub cannot complete, the
-call fails although the facts are already deleted, and memd repeats the scrub
-before it answers any other call; the error name is fixed in T010's catalog.
+call fails with `ScrubPending` although the facts are already deleted, and memd
+repeats the scrub before it answers any other call and again at its next start.
+A client reads `ScrubPending` as "forgotten, not yet scrubbed": calling
+`Forget` again for the same IDs is not needed. How many times memd retries, and
+how it reports a scrub that stays pending, is left to T026 (follow-up #40).
+
+* Errors: `InvalidArgument` (a malformed fact ID), `ScrubPending`.
 
 `Forget` reaches memd's store only. A task that remembered a fact or got it
 back from `Search` keeps its text in that task's context and trace (Tasks1

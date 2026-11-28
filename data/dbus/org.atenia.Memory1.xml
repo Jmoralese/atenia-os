@@ -1,0 +1,67 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<!--
+  org.atenia.Memory1: personal memory (atenia-memd).
+  Bus: session. Name: org.atenia.Memory1. Object: /org/atenia/Memory1.
+  Memory content is never sent in signals.
+  Semantics: docs/architecture/dbus/Memory1.md. Rust: atenia_proto::dbus::memory.
+-->
+<node>
+  <interface name="org.atenia.Memory1">
+    <!-- Results (fact_id, score, text, metadata). Options: limit u, kinds as,
+         entity_id s, min_score d, task_id s. -->
+    <method name="Search">
+      <arg name="query" type="s" direction="in"/>
+      <arg name="options" type="a{sv}" direction="in"/>
+      <arg name="results" type="a(sdsa{sv})" direction="out"/>
+    </method>
+    <!-- Metadata: kind s, entity_ids as, source s, labels (ss), task_id s. -->
+    <method name="Remember">
+      <arg name="text" type="s" direction="in"/>
+      <arg name="metadata" type="a{sv}" direction="in"/>
+      <arg name="fact_id" type="s" direction="out"/>
+    </method>
+    <method name="GetFact">
+      <arg name="fact_id" type="s" direction="in"/>
+      <arg name="text" type="s" direction="out"/>
+      <arg name="metadata" type="a{sv}" direction="out"/>
+    </method>
+    <!-- Entities (entity_id, kind, name). -->
+    <method name="ListEntities">
+      <arg name="kind" type="s" direction="in"/>
+      <arg name="cursor" type="s" direction="in"/>
+      <arg name="limit" type="u" direction="in"/>
+      <arg name="entities" type="a(sss)" direction="out"/>
+      <arg name="next_cursor" type="s" direction="out"/>
+    </method>
+    <!-- No metadata keys are defined in revision 1. -->
+    <method name="CreateEntity">
+      <arg name="kind" type="s" direction="in"/>
+      <arg name="name" type="s" direction="in"/>
+      <arg name="metadata" type="a{sv}" direction="in"/>
+      <arg name="entity_id" type="s" direction="out"/>
+    </method>
+    <!-- Hard delete; returns when the deletion is committed and memd's store
+         is scrubbed. org.atenia.Error.ScrubPending: deleted, not yet
+         scrubbed (ADR-0015 section 8). -->
+    <method name="Forget">
+      <arg name="fact_ids" type="as" direction="in"/>
+    </method>
+    <method name="ForgetEntity">
+      <arg name="entity_id" type="s" direction="in"/>
+      <arg name="with_facts" type="b" direction="in"/>
+    </method>
+    <!-- JSON Lines (atenia.memory-export/1) to fd. Options: include_embeddings b. -->
+    <method name="Export">
+      <arg name="fd" type="h" direction="in"/>
+      <arg name="options" type="a{sv}" direction="in"/>
+    </method>
+    <property name="EmbeddingModel" type="s" access="read"/>
+    <property name="FactCount" type="t" access="read"/>
+    <property name="Status" type="s" access="read"/>
+    <property name="Version" type="u" access="read">
+      <annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="const"/>
+    </property>
+  </interface>
+</node>

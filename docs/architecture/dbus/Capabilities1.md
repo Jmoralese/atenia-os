@@ -60,9 +60,9 @@ assigns the grant ID, and computes each preapproved call's digest itself.
 
 ```
 Check(in s grant_id, in s tool, in s action, in s arguments_json, in (ss) labels,
-      out s verdict, out s reason, out as reasons, out s check_id,
-      out s args_digest, out s canonical_arguments, out a(ss) paths,
-      out as journal_paths)
+      out s verdict, out s reason, out as reasons, out b exact_match,
+      out s check_id, out s args_digest, out s canonical_arguments,
+      out a(ss) paths, out as journal_paths)
 ```
 
 Evaluates one call (ADR-0005, rules 1 to 7).
@@ -84,6 +84,12 @@ Evaluates one call (ADR-0005, rules 1 to 7).
   `deny` (`out_of_scope`, `protected_path`, `budget_exhausted`, `expired`, ...). `reasons`: codes
   for `needs_decision` (`irreversible`, `private_egress`, `declassify`). `check_id`
   identifies the audit record and, for `needs_decision`, the pending call.
+* `exact_match`: true only with `allow`, when the call consumed an exact match
+  (ADR-0005 rules 6 and 7): a recorded approval or one use of a `preapproved`
+  entry for this digest. False for an `allow` that the scope alone allowed, and
+  always false for `deny` and `needs_decision`; a client refuses any other
+  combination. taskd uses it to decide whether a call whose directories hold a
+  repository or a direnv file goes to `Escalate` (ADR-0015 §1).
 * `paths`: on `allow` and `needs_decision`, every path capd extracted from the
   canonical arguments, with its access (`read`, `write`, `create` or
   `delete`). taskd resolves each one before it forwards the call or raises a
@@ -127,6 +133,31 @@ consumed.
 * Allowed: taskd (never in-task).
 * Errors: `AccessDenied`, `NotFound`, `Expired`, `InvalidArgument` (`check_id`
   is not a pending `needs_decision` of this grant, or was already approved).
+
+```
+Escalate(in s grant_id, in s check_id, in s reason)
+```
+
+Turns the `allow` that `check_id` answered into a pending `needs_decision` with
+reason `irreversible` (ADR-0015 §1). taskd calls it instead of forwarding the
+call when the call has a `write` or `create` path and its walk of the call's
+directories finds an entry named `.git`, `.envrc` or `.direnv` at any depth, or
+reaches the walk's limit. The normal decision flow follows: taskd raises the
+decision for this `check_id`, and `RecordApproval` with the same `check_id`
+records the person's approval, which the agent's repeated call consumes as an
+exact match.
+
+* `reason`: `repository_in_subtree` (the only value in revision 1; any other is
+  `InvalidArgument`).
+* Allowed: taskd only; any other caller, owner included, is `AccessDenied`.
+* Only for an `allow` of this grant that consumed no exact match
+  (`exact_match` false), and only once per `check_id`: a second `Escalate` for
+  the same `check_id`, a `check_id` that answered `deny` or `needs_decision`,
+  and one that answered `allow` with an exact match are `InvalidArgument`. So
+  `Escalate` raises a verdict and never lowers one: a `deny` stays a `deny`.
+* The step the `Check` debited stays debited, and the `Check`'s audit record
+  is kept; `Escalate` writes its own.
+* Errors: `AccessDenied`, `NotFound`, `InvalidArgument`.
 
 ```
 Revoke(in s grant_id, in s reason)

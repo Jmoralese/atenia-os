@@ -144,6 +144,8 @@ host. The gates are:
 - `cargo deny check` (licence allow-list and security advisories)
 - `shellcheck` on every shell script
 - the ISO profile tests, `tests/iso/run.sh` (no root, no network, no built ISO)
+- the D-Bus introspection check, `tests/dbus/run.sh`: every file in `data/dbus/`
+  is valid against the D-Bus introspection DTD
 
 One command will run all of them inside the container:
 

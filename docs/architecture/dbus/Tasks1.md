@@ -9,22 +9,60 @@
 
 ## Task states
 
-The authoritative state machine (every legal transition, with tests) is T010's.
-This draft fixes the names:
+The authoritative state machine is `atenia_proto::task::TaskState` (T010);
+`crates/atenia-proto/tests/state_machine.rs` checks every ordered pair of
+states against the transitions below.
 
 | State | Meaning | Final |
 |---|---|---|
 | `created` | Stored, not yet planned. | |
 | `planning` | The agent is turning the request into a plan and a proposed grant. | |
-| `awaiting_approval` | A `grant` decision is pending. | |
+| `awaiting_approval` | A `grant` decision is pending; units stop after a grace period. | |
 | `running` | The task's units are running (ADR-0004). | |
-| `waiting_decision` | A call needs the person; units may be stopped meanwhile. | |
+| `waiting_decision` | A call needs the person; units stop after a grace period. | |
 | `done` | Finished successfully. | yes |
 | `failed` | Finished with an error; `StateReason` says which. | yes |
 | `cancelled` | Stopped by the person. | yes |
 | `timed_out` | Wall-time budget reached (`RuntimeMaxSec`). | yes |
 | `budget_exhausted` | Steps, tokens or money used up. | yes |
 | `interrupted` | taskd or the session stopped while it ran; can be resumed. | no |
+
+Legal transitions; every other one, including a state to itself, is refused
+with `IllegalTransition`:
+
+| From | To |
+|---|---|
+| `created` | `planning`, `failed`, `cancelled` |
+| `planning` | `awaiting_approval`, `failed`, `cancelled`, `timed_out`, `interrupted` |
+| `awaiting_approval` | `running`, `failed`, `cancelled`, `timed_out`, `interrupted` |
+| `running` | `awaiting_approval`, `waiting_decision`, `done`, `failed`, `cancelled`, `timed_out`, `budget_exhausted`, `interrupted` |
+| `waiting_decision` | `running`, `failed`, `cancelled`, `timed_out`, `interrupted` |
+| `interrupted` | `planning`, `running`, `failed`, `cancelled` |
+| final states | none |
+
+`running` is reached only after approval (`awaiting_approval`), an answered
+decision (`waiting_decision`) or a resume (`interrupted`); `running` goes back
+to `awaiting_approval` when the agent asks for a wider grant. A pending
+decision that expires fails the task (`decision_expired`).
+
+Both waiting states keep the task's units for a grace period before taskd
+stops them (ADR-0004, default 60 s); this includes `awaiting_approval` after
+`planning` or `running`, whose agent is still alive. Two consequences:
+
+* **Timeout.** `RuntimeMaxSec=` keeps counting while the units are alive, so
+  the grace period counts towards the wall-time budget; only the time after
+  taskd has stopped the units costs nothing. A `Result=timeout` during the
+  grace period ends the task as `timed_out` from either waiting state, and its
+  pending decisions are withdrawn.
+* **Interruption.** If taskd or the session stops during the grace period, the
+  units have no live channel on restart; taskd stops them and marks the task
+  `interrupted` from either waiting state, withdrawing its pending decisions
+  because the agent that asked is gone. A waiting task whose units taskd had
+  already stopped keeps its state and its pending decision.
+
+`Resume` takes an interrupted task to `planning` if no grant has been issued
+yet (the agent proposes it again) and to `running` otherwise; a withdrawn
+decision is raised again when the agent repeats its call.
 
 Undo does not change the state; it is reported by the `Undo` property.
 
