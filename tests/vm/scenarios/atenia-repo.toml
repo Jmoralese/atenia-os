@@ -1,8 +1,11 @@
 # The [atenia] repository on the live system (T008): the keyring service
 # trusts the medium's development key at boot, pacman syncs the signed
 # database and installs a package from it with its signature checked, and
-# refuses the repository once its database is changed. The format is the
-# one in ADR-0013; the harness is task T007.
+# refuses the repository once its database is changed, and a package signed
+# by a key it does not trust. No secret part of the atenia key is on the
+# system, and the image's own [atenia] packages were installed with their
+# signatures checked. The format is the one in ADR-0013; the harness is
+# task T007.
 #
 # /tmp/atenia.conf is the live system's /etc/pacman.conf without the Arch
 # repositories, so the scenario needs no network.
@@ -22,9 +25,13 @@ name = "reach the root shell"
 wait_for = "root@atenia"
 timeout_s = 180
 
+# The root shell can come up while the boot is still running the service
+# (it was still "activating" in one KVM run), so wait until it leaves
+# "activating", without starting it: a service the boot did not start stays
+# inactive and fails the step.
 [[step]]
 name = "the keyring service finished"
-run = "systemctl is-active atenia-pacman-keyring.service"
+run = "for i in $(seq 100); do s=$(systemctl is-active atenia-pacman-keyring.service); [ \"$s\" = activating ] || break; sleep 1; done; echo \"$s\"; [ \"$s\" = active ]"
 expect_stdout = "^active$"
 timeout_s = 120
 
@@ -37,6 +44,22 @@ expect_stdout = "^f$"
 name = "the atenia key says it is a development key"
 run = "gpg --homedir /etc/pacman.d/gnupg --batch --list-keys --with-colons \"$(cut -d: -f1 /usr/share/pacman/keyrings/atenia-trusted)\" 2>/dev/null | awk -F: '$1 == \"uid\" { print $10 }'"
 expect_stdout = "^AtenIA OS development signing key \\(DEVELOPMENT ONLY"
+
+[[step]]
+name = "the atenia key has no secret part in pacman's keyring"
+run = "gpg --homedir /etc/pacman.d/gnupg --batch --list-secret-keys \"$(cut -d: -f1 /usr/share/pacman/keyrings/atenia-trusted)\""
+expect_exit = 2
+
+[[step]]
+name = "the only secret key on the live system is the keyring master key made at boot"
+run = "gpg --homedir /etc/pacman.d/gnupg --batch --with-colons --list-secret-keys | awk -F: '$1 == \"uid\" { print $10 }'; find / \\( -path /proc -o -path /sys -o -path /dev \\) -prune -o -type d -name private-keys-v1.d -print 2>/dev/null || true"
+expect_stdout = "^Pacman Keyring Master Key <pacman@localhost>\n/etc/pacman.d/gnupg/private-keys-v1.d$"
+
+[[step]]
+name = "the [atenia] packages in the image were installed with their signatures checked"
+# "Validated By" lists every check pacman made, e.g. "SHA-256 Sum  Signature".
+run = "pacman -Qi atenia-common atenia-keyring 2>/dev/null | awk -F': ' '/^Name/ { n = $2 } /^Validated By/ { print n \": \" (($2 ~ /(^| )Signature( |$)/) ? \"Signature\" : $2) }' | paste -sd' '"
+expect_stdout = "^atenia-common: Signature atenia-keyring: Signature$"
 
 [[step]]
 name = "a pacman.conf with only [atenia]"
@@ -60,4 +83,19 @@ name = "pacman refuses a changed [atenia] database"
 run = "cp -R /usr/share/atenia-repo /tmp/tampered && printf x >>/tmp/tampered/atenia.db && sed 's|file:///usr/share/atenia-repo|file:///tmp/tampered|' /tmp/atenia.conf >/tmp/tampered.conf && mkdir -p /tmp/tampered-db && pacman --config /tmp/tampered.conf --dbpath /tmp/tampered-db -Sy --noconfirm"
 expect_exit = 1
 expect_stderr = "invalid or corrupted database \\(PGP signature\\)"
+timeout_s = 120
+
+# An attacker's copy: atenia-common signed by a key pacman knows but does not
+# trust, in a database that is not checked (as a mirror could serve it).
+[[step]]
+name = "a repository with atenia-common signed by another key"
+run = "set -e; h=$(mktemp -d); gpg --homedir $h --batch --quiet --pinentry-mode loopback --passphrase '' --quick-generate-key 'Someone else <other@example.invalid>' ed25519 sign never; mkdir -p /tmp/other /tmp/other-db /tmp/other-cache; cd /tmp/other; cp /usr/share/atenia-repo/atenia-common-*.pkg.tar.zst .; p=$(ls *.pkg.tar.zst); gpg --homedir $h --batch --quiet --detach-sign --no-armor -o $p.sig $p; repo-add -q atenia.db.tar.gz $p >/dev/null 2>&1; gpg --homedir $h --batch --armor --export >/tmp/other.asc; pacman-key --add /tmp/other.asc >/dev/null 2>&1; gpgconf --homedir $h --kill all; sed -e 's|file:///usr/share/atenia-repo|file:///tmp/other|' -e '/^\\[atenia\\]$/,$s|^SigLevel.*$|SigLevel = PackageRequired DatabaseNever|' /tmp/atenia.conf >/tmp/other.conf; pacman --config /tmp/other.conf --dbpath /tmp/other-db -Sy --noconfirm >/dev/null; pacman --config /tmp/other.conf --dbpath /tmp/other-db -Sl atenia | awk '{ print $2 }'"
+expect_stdout = "^atenia-common$"
+timeout_s = 120
+
+[[step]]
+name = "pacman refuses atenia-common signed by a key it does not trust"
+run = "pacman --config /tmp/other.conf --dbpath /tmp/other-db --cachedir /tmp/other-cache -Sw --noconfirm atenia-common"
+expect_exit = 1
+expect_stderr = "(?s)unknown trust.*invalid or corrupted package \\(PGP signature\\)"
 timeout_s = 120

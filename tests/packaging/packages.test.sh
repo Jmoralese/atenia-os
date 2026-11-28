@@ -144,6 +144,68 @@ pm "${WORK}/resigned.conf" resigned -Swdd atenia-common
 assert_ne 0 "${RUN_STATUS}" "pacman -Sw of a package signed by an untrusted key"
 assert_contains "${RUN_ERR}" "PGP signature" "stderr"
 
+t "pacman refuses a package whose signature is missing"
+cp -R "${REPO}" "${WORK}/unsigned-pkg"
+rm "${WORK}/unsigned-pkg/"atenia-common-*.pkg.tar.zst.sig
+pacman_conf "${WORK}/unsigned-pkg.conf" "${TRUST}" "${WORK}/unsigned-pkg"
+pm "${WORK}/unsigned-pkg.conf" unsigned-pkg -Sy
+assert_eq 0 "${RUN_STATUS}" "pacman -Sy (the database is still signed) (${RUN_ERR})"
+pm "${WORK}/unsigned-pkg.conf" unsigned-pkg -Swdd atenia-common
+assert_ne 0 "${RUN_STATUS}" "pacman -Sw of a package without its .sig"
+assert_contains "${RUN_ERR}" "atenia-common" "stderr names the package"
+
+t "pacman refuses the database when its signature is missing"
+cp -R "${REPO}" "${WORK}/unsigned-db"
+rm "${WORK}/unsigned-db/atenia.db.sig"
+pacman_conf "${WORK}/unsigned-db.conf" "${TRUST}" "${WORK}/unsigned-db"
+pm "${WORK}/unsigned-db.conf" unsigned-db -Sy
+assert_ne 0 "${RUN_STATUS}" "pacman -Sy of a database without its .sig"
+
+t "pacman refuses a package that was changed after it was signed"
+cp -R "${REPO}" "${WORK}/changed-pkg"
+pkg="$(find "${WORK}/changed-pkg" -name 'atenia-common-*.pkg.tar.zst' -printf '%f\n')"
+printf 'x' >>"${WORK}/changed-pkg/${pkg}"
+pacman_conf "${WORK}/changed-pkg.conf" "${TRUST}" "${WORK}/changed-pkg"
+pm "${WORK}/changed-pkg.conf" changed-pkg -Sy
+assert_eq 0 "${RUN_STATUS}" "pacman -Sy (the database is unchanged) (${RUN_ERR})"
+pm "${WORK}/changed-pkg.conf" changed-pkg -Swdd atenia-common
+assert_ne 0 "${RUN_STATUS}" "pacman -Sw of a changed package"
+assert_contains "${RUN_ERR}" "atenia-common" "stderr names the package"
+
+t "out/keyring trusts exactly one key, the one atenia.gpg holds, and revokes none"
+colons="$(gpg --batch --show-keys --with-colons "${KEYS}/atenia.gpg")"
+assert_eq 1 "$(grep -c '^pub:' <<<"${colons}")" "primary keys in atenia.gpg"
+assert_eq 0 "$(grep -c '^sub:' <<<"${colons}" || true)" "subkeys in atenia.gpg"
+assert_eq "${TRUSTED}" "$(awk -F: '$1 == "fpr" { print $10; exit }' <<<"${colons}")" \
+    "fingerprint in atenia.gpg and in atenia-trusted"
+assert_eq "${TRUSTED}:4:" "$(cat "${KEYS}/atenia-trusted")" "atenia-trusted"
+assert_eq "" "$(cat "${KEYS}/atenia-revoked")" "atenia-revoked"
+pub="$(grep '^pub:' <<<"${colons}")"
+assert_eq 22 "$(cut -d: -f4 <<<"${pub}")" "algorithm of the key (22 is EdDSA)"
+[[ "$(cut -d: -f12 <<<"${pub}")" != *e* ]] || fail "the key can encrypt"
+
+t "the packages name the development build as their packager"
+for pkg in "${PACKAGES[@]}"; do
+    assert_eq "packager = AtenIA OS development build <development-signing@atenia.invalid>" \
+        "$(bsdtar -xOf "${REPO}/${pkg}" .PKGINFO | grep '^packager = ')" "packager of ${pkg}"
+done
+
+t "nothing in out/ or in the packages holds a secret key, as gpg itself reads the files"
+SCAN="${WORK}/gnupg-scan"
+mkdir -m 700 "${SCAN}"
+mkdir -p "${WORK}/extracted"
+for pkg in "${PACKAGES[@]}"; do
+    mkdir -p "${WORK}/extracted/${pkg}"
+    bsdtar -xf "${REPO}/${pkg}" -C "${WORK}/extracted/${pkg}"
+done
+while IFS= read -r -d '' file; do
+    gpg --homedir "${SCAN}" --batch --quiet --import "${file}" >/dev/null 2>&1 || true
+done < <(find "${OUT}/repo" "${OUT}/keyring" "${WORK}/extracted" -type f -print0)
+assert_eq "" "$(gpg --homedir "${SCAN}" --batch --with-colons --list-secret-keys 2>/dev/null)" \
+    "secret keys gpg finds"
+assert_contains "$(gpg --homedir "${SCAN}" --batch --with-colons --list-keys 2>/dev/null)" ":${TRUSTED}:" \
+    "public keys gpg finds (the scan did read the files)"
+
 t "atenia-keyring ships exactly the public key out/keyring has"
 keyring_pkg="$(printf '%s\n' "${PACKAGES[@]}" | grep '^atenia-keyring-')"
 for file in atenia.gpg atenia-trusted atenia-revoked; do

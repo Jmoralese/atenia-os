@@ -198,15 +198,73 @@ assert_eq "" "$(grep -E ' /etc/pacman\.d/gnupg/.+' <<<"${LISTING}" || true)" "fi
 assert_eq "" "$(grep -E '/(private-keys-v1\.d|secring\.gpg|pubring\.kbx|trustdb\.gpg)(/|$)' <<<"${LISTING}" || true)" \
     "GnuPG homes on the live system"
 mkdir -p "${WORK}/full"
+# The armor line and the patterns are assembled here so that this file does
+# not contain them: any PEM or OpenSSH private key, and GnuPG's own format
+# for the keys in private-keys-v1.d.
+armor="-----BEGIN PGP PRIVATE"" KEY BLOCK-----"
+PRIVATE_PATTERNS=("-----BEGIN [A-Z0-9 ]*PRIVATE"" KEY( BLOCK)?-----" "\\((protected-|shadowed-)?private""-key *\\(")
 if unsquashfs -q -d "${WORK}/full/root" "${WORK}/airootfs.sfs" >/dev/null 2>&1; then
-    # The armor line is assembled here so that this file does not contain it.
-    armor="-----BEGIN PGP PRIVATE"" KEY BLOCK-----"
     assert_eq "" "$(grep -rlIxF -e "${armor}" "${WORK}/full/root" 2>/dev/null || true)" \
         "text files with an armored PGP private key"
+    # The shared MIME database recognises key files by these same header
+    # lines (<magic> rules), so it names them without holding a key.
+    for pattern in "${PRIVATE_PATTERNS[@]}"; do
+        assert_eq "" "$(grep -rlIE -e "${pattern}" "${WORK}/full/root" 2>/dev/null |
+            grep -vxF "${WORK}/full/root/usr/share/mime/packages/freedesktop.org.xml" || true)" \
+            "text files on the live system matching '${pattern}'"
+    done
+    # Every key file pacman can be told to trust, read by gpg itself.
+    mkdir -m 700 "${WORK}/gnupg-scan"
+    for file in "${WORK}/full/root/usr/share/pacman/keyrings/"*; do
+        gpg --homedir "${WORK}/gnupg-scan" --batch --quiet --import "${file}" >/dev/null 2>&1 || true
+    done
+    assert_eq "" "$(gpg --homedir "${WORK}/gnupg-scan" --batch --with-colons --list-secret-keys 2>/dev/null)" \
+        "secret keys in /usr/share/pacman/keyrings"
+    gpgconf --homedir "${WORK}/gnupg-scan" --kill all >/dev/null 2>&1 || true
     rm -rf "${WORK}/full"
 else
     fail "could not extract the live root file system"
 fi
+
+t "no private key material is on the ISO outside the live root file system"
+# The boot loaders, kernels, initramfs and the EFI image are on the ISO 9660
+# side, next to airootfs.sfs; the build's keyring must not be there either.
+iso_files="$(xorriso -indev "${IMAGE}" -find / -type f 2>/dev/null | tr -d "'")"
+assert_ne "" "${iso_files}" "files on the ISO (the listing worked)"
+assert_eq "" "$(grep -E '(private-keys-v1\.d|secring\.gpg|pubring\.kbx|trustdb\.gpg|gnupg|\.key$|\.asc$)' <<<"${iso_files}" || true)" \
+    "key files on the ISO"
+mkdir -p "${WORK}/iso9660"
+osirrox -indev "${IMAGE}" -extract / "${WORK}/iso9660" >/dev/null 2>&1 ||
+    fail "could not extract the ISO 9660 file system"
+# The ISO's directories are read-only; make the copy deletable.
+chmod -R u+w "${WORK}/iso9660"
+rm -f "${WORK}/iso9660/${INSTALL_DIR}/x86_64/airootfs.sfs"
+assert_eq "" "$(grep -rlIxF -e "${armor}" "${WORK}/iso9660" 2>/dev/null || true)" \
+    "text files on the ISO with an armored PGP private key"
+for pattern in "${PRIVATE_PATTERNS[@]}"; do
+    assert_eq "" "$(grep -rlIE -e "${pattern}" "${WORK}/iso9660" 2>/dev/null || true)" \
+        "text files on the ISO matching '${pattern}'"
+done
+rm -rf "${WORK}/iso9660"
+
+t "every package in the image was installed with its signature checked, ours included"
+# pacman records in the local database every check it made on each package
+# (%VALIDATION%, one per line: sha256, pgp, ...); a build that skipped
+# signature checks would leave no pgp line.
+mapfile -t local_descs < <(sed -n 's|^-.* /\(var/lib/pacman/local/[^/]*/desc\)$|\1|p' <<<"${LISTING}")
+((${#local_descs[@]} > 0)) || fail "no package in /var/lib/pacman/local"
+unsquashfs -q -d "${WORK}/localdb" "${WORK}/airootfs.sfs" var/lib/pacman/local >/dev/null 2>&1 ||
+    fail "could not extract /var/lib/pacman/local"
+not_pgp=""
+for desc in "${local_descs[@]}"; do
+    validation="$(sed -n '/^%VALIDATION%$/,/^$/{/^%/d;/^$/d;p;}' "${WORK}/localdb/${desc}" 2>/dev/null | paste -sd,)"
+    [[ ",${validation}," == *,pgp,* ]] || not_pgp+=" ${desc#var/lib/pacman/local/}(${validation:-none})"
+done
+assert_eq "" "${not_pgp}" "packages not validated by signature"
+for pkg in atenia-common atenia-keyring; do
+    grep -qE "^var/lib/pacman/local/${pkg}-[^/-]+-[^/-]+/desc$" < <(printf '%s\n' "${local_descs[@]}") ||
+        fail "${pkg} is not in the image's local database"
+done
 
 t "the udev rule that keeps systemd-loop@ off the boot CD-ROM is on the live system"
 assert_contains "$(root_file etc/udev/rules.d/98-atenia-live-no-cdrom-loop.rules)" \
