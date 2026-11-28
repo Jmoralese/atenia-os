@@ -15,6 +15,7 @@
 //! | [`provider`] | The provider trait and its adapters. |
 //! | [`http`], [`sse`], [`egress`] | HTTPS and UNIX-socket transport, event streams, the egress gate (C50). |
 //! | [`keys`] | Provider keys (C48). |
+//! | [`process`] | The process is made non-dumpable before anything else (C49). |
 //! | [`capd`] | `atenia.model` checks and charges. |
 //! | [`local`] | The local runtime. |
 //! | [`config`] | `routerd.toml` and provider definitions. |
@@ -31,6 +32,7 @@ pub mod ids;
 pub mod keys;
 pub mod local;
 pub mod policy;
+pub mod process;
 pub mod provider;
 pub mod router;
 pub mod selfcheck;

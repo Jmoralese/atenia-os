@@ -13,22 +13,28 @@ use atenia_routerd::config::{CONFIG_NAME, ModeFile, RouterConfig};
 use atenia_routerd::http::HttpsTransport;
 use atenia_routerd::keys::SystemdCredsStore;
 use atenia_routerd::local::{LlamaServer, LocalRuntime, MockLocal};
+use atenia_routerd::process::{protect_process, protected};
 use atenia_routerd::provider::mock::MockProvider;
 use atenia_routerd::router::{Router, RouterParts};
 use atenia_routerd::service::RouterService;
-use rustix::process::{DumpableBehavior, set_dumpable_behavior};
 
 /// Where `systemd-creds` is installed.
 const SYSTEMD_CREDS: &str = "/usr/bin/systemd-creds";
 
 fn main() -> ExitCode {
-    // C49: no core dumps and no ptrace by other processes of the person
-    // before any key is decrypted. Fail closed: a router that cannot protect
-    // its memory does not start.
-    if let Err(e) = set_dumpable_behavior(DumpableBehavior::NotDumpable) {
-        eprintln!("atenia-routerd: cannot clear the dumpable flag: {e}");
-        return ExitCode::FAILURE;
+    // C49: not dumpable before anything else, so before any key is
+    // decrypted. Fail closed: a router that cannot protect its memory does
+    // not start.
+    match protected(protect_process, run) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("atenia-routerd: {e}");
+            ExitCode::FAILURE
+        }
     }
+}
+
+fn run() -> ExitCode {
     if let Err(e) = atenia_common::logging::init("atenia-routerd") {
         eprintln!("atenia-routerd: cannot set up logging: {e}");
         return ExitCode::FAILURE;

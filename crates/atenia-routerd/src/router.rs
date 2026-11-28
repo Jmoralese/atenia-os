@@ -15,9 +15,11 @@
 //! * capd is asked before every provider call, the retry and the
 //!   escalation included, and every call that reported usage is charged
 //!   (tokens, and money from the provider's dated price table).
-//! * Every decision is kept (the last [`MAX_RECORDS`] calls, for
-//!   `GetRoutingDecision`), written to the stream as a `routing` event (the
-//!   task's trace) and logged to the journal as fields only, never content.
+//! * Every decision is written to the stream as a `routing` event (taskd
+//!   records it in the task's trace, the durable record), logged to the
+//!   journal as fields only, never content, and kept in memory for
+//!   `GetRoutingDecision`: best effort, the last [`MAX_RECORDS`] calls since
+//!   routerd started.
 
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -56,7 +58,9 @@ use crate::provider::openai::{Flavour, OpenAiCompatible};
 use crate::provider::{EventStream, Provider, ProviderError, ProviderEvent};
 use crate::selfcheck::{self, Answer};
 
-/// How many routing decisions are kept for `GetRoutingDecision`.
+/// How many routing decisions are kept, in memory, for
+/// `GetRoutingDecision`. They do not survive a restart of routerd; the
+/// durable record is the `routing` event in the task's trace.
 pub const MAX_RECORDS: usize = 10_000;
 
 /// How long writing one event to the caller's stream may take. A caller

@@ -79,7 +79,13 @@ Stops a running call; the stream ends with `error` `cancelled`.
 GetRoutingDecision(in s call_id, out s routing_json)
 ```
 
-The stored `RoutingDecision` for a call (kept as long as the task's trace).
+The stored `RoutingDecision` for a call, best effort: routerd keeps the last
+10 000 decisions since it started, in memory only, so a call that is older, or
+that ran before routerd last restarted, gives `NotFound`. The durable record of
+every decision is the `routing` event that taskd writes to the task's trace
+(threat model C52).
+
+Errors: `NotFound`.
 
 ### Providers
 
