@@ -559,7 +559,7 @@ tasks:
     role: integrator
     area: [packaging/arch/atenia-session, data/session, iso/airootfs/etc/greetd]
     deps: [T006, T008]
-    security_review: false
+    security_review: true
     vm_test: true
     description: >
       labwc with AtenIA configuration, greetd login, Wayland session file,
@@ -704,7 +704,7 @@ tasks:
     role: integrator
     area: [scripts/run-vm.sh, docs/user/virtual-machines.md]
     deps: [T006]
-    security_review: false
+    security_review: true
     vm_test: false
     description: >
       scripts/run-vm.sh: boots the ISO or an installed disk with QEMU + KVM and
