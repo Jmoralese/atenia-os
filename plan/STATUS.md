@@ -6,7 +6,7 @@ Repository private until Javier says "launch".
 ## Now
 
 - Phase: F0 foundations.
-- Wave: 3 (T003 threat model, T007 QEMU harness, T008 signed packages, T010 atenia-proto).
+- Wave: 3 (T003 threat model, T007 QEMU harness, T008 signed packages, T010 atenia-proto). Paused at 93 % of the 5-hour window; resumes after the reset.
 
 ## How the loop works
 
@@ -19,8 +19,11 @@ where required) → fix up to three rounds → integrate. After the wave it upda
 - A task that fails three fix rounds becomes `blocked` with its diagnosis.
 - A task that needs Javier becomes `needs_decision` and goes to
   [DECISIONS.md](DECISIONS.md). The loop continues with other tasks.
-- The loop stops only when tokens run out or every remaining task waits for
-  Javier. State lives in files, so "resume" continues where it stopped.
+- The loop stops when the Claude plan usage reaches **90 %** of the 5-hour or
+  the 7-day window (Javier's rule, 2026-11-28, so he keeps capacity for other
+  work), when every remaining task waits for Javier, or when tokens run out. It
+  checks before each wave, watches during the wave, and resumes after the
+  window resets. State lives in files, so "resume" continues where it stopped.
 
 ## Wave log
 
