@@ -1,0 +1,119 @@
+# Pull request CI: every local gate (`scripts/dev.sh check`) in the same dev
+# container image developers use. See docs/process/ENGINEERING.md.
+#
+# The repository is private and Actions minutes are limited, so the dev
+# container image is built at most once per set of image inputs and kept in
+# the Actions cache as a `docker save` tarball. A run with a cached image only
+# loads it and runs the gates.
+#
+# Cache scope: an entry saved by a pull request is visible to that pull
+# request only; an entry saved on main is visible to every pull request. So a
+# change to the image inputs builds the image once in its pull request and
+# once more on main after the merge; every other run reuses it.
+#
+# Every action is pinned by the commit SHA of a release (ADR-0011); the
+# `pins` step below fails the run if a workflow uses an unpinned action.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# The gates only read the repository. The cache needs no token permission.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # A new push to a pull request makes its older run pointless. Runs on main
+  # are not cancelled, so each one gets to save the image it built.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-24.04
+    # A run with a cached image takes a few minutes. The limit leaves room for
+    # the one run that builds the image after its inputs change.
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check that every action is pinned by commit SHA
+        id: pins
+        run: |
+          set -euo pipefail
+          # Every `uses:` must name owner/repo[/path]@<40 hex digits>.
+          # Local actions (./path) and docker:// references are not used here.
+          unpinned="$(grep -rnE --include='*.yml' --include='*.yaml' \
+            '^[[:space:]-]*uses:' .github/workflows |
+            grep -vE 'uses:[[:space:]]*[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}([[:space:]]|$)' || true)"
+          if [[ -n "${unpinned}" ]]; then
+            printf '::error::actions not pinned by commit SHA:\n%s\n' "${unpinned}"
+            exit 1
+          fi
+          echo "every action is pinned by commit SHA"
+
+      # The key covers exactly the inputs scripts/dev.sh hashes into the image
+      # tag (image_ref): the Dockerfile and rust-toolchain.toml.
+      - name: Restore the dev container image
+        id: image-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/atenia-dev-image.tar
+          key: atenia-dev-image-${{ runner.os }}-${{ hashFiles('tools/dev-container/Dockerfile', 'rust-toolchain.toml') }}
+
+      - name: Load the cached image
+        if: steps.image-cache.outputs.cache-hit == 'true'
+        run: |
+          set -euo pipefail
+          docker load --input "${RUNNER_TEMP}/atenia-dev-image.tar"
+          rm -f "${RUNNER_TEMP}/atenia-dev-image.tar"
+
+      # Builds the image only when no image with dev.sh's tag exists.
+      - name: Build the dev container image if needed
+        run: scripts/dev.sh image
+
+      - name: Export the image for the cache
+        id: export
+        if: steps.image-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mapfile -t images < <(docker image ls --filter reference='atenia-dev:*' \
+            --format '{{.Repository}}:{{.Tag}}')
+          if ((${#images[@]} != 1)); then
+            printf '::error::expected one atenia-dev image, found %d: %s\n' \
+              "${#images[@]}" "${images[*]}"
+            exit 1
+          fi
+          docker save --output "${RUNNER_TEMP}/atenia-dev-image.tar" "${images[0]}"
+          ls -l "${RUNNER_TEMP}/atenia-dev-image.tar"
+
+      # Saved before the gates run, so a red pull request still keeps the image.
+      - name: Save the dev container image
+        if: steps.export.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/atenia-dev-image.tar
+          key: ${{ steps.image-cache.outputs.cache-primary-key }}
+
+      - name: Warn if the cached image did not match dev.sh's tag
+        if: steps.image-cache.outputs.cache-hit == 'true'
+        run: |
+          set -euo pipefail
+          count="$(docker image ls --filter reference='atenia-dev:*' --quiet | sort -u | wc -l)"
+          if ((count != 1)); then
+            echo "::warning::scripts/dev.sh built a new image although the cache hit; the cache key no longer covers the inputs of image_ref in scripts/dev.sh"
+          fi
+
+      - name: Run every gate
+        run: scripts/dev.sh check

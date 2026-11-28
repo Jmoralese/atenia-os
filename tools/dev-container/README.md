@@ -55,6 +55,18 @@ To start from empty caches, remove the volumes:
 `docker volume rm atenia-cargo-home-<uid> atenia-target-<id>-<uid>`
 (`docker volume ls --filter name=atenia-` lists them).
 
+## In CI
+
+`.github/workflows/ci.yml` runs `scripts/dev.sh check` on every pull request
+and every push to `main`, with this same image. The image is kept in the
+GitHub Actions cache as a `docker save` tarball, keyed on the same two inputs
+the image tag hashes (the `Dockerfile` and `rust-toolchain.toml`), so it is
+built only when one of them changes: once in that pull request and once on
+`main` after the merge, because a pull request cannot read another pull
+request's cache entries. If you change which files `image_ref` in
+`scripts/dev.sh` hashes, change the cache key in the workflow too; the
+workflow warns when a cache hit still made `dev.sh` build a new image.
+
 ## Pinned inputs
 
 The image is rebuilt from pinned inputs only:
