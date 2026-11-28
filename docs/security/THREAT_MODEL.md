@@ -223,7 +223,7 @@ new in this threat model and decided in
 | ID | Control | Decided in | Implemented by | T025 |
 |---|---|---|---|---|
 | C42 | Decisions have titles and explanations from fixed templates, show the exact canonical arguments and highlight values that came from untrusted content; `Decide` is accepted only from the session user outside every task slice, and the caller's unit is recorded; notifications never carry arguments; decisions expire. | Decisions1, ADR-0012 | T024 | ADV-DEC-01 |
-| C43 | Untrusted text is shown with C0, C1, bidirectional and other invisible format characters escaped, non-ASCII hosts with their A-label, and decision arguments never silently truncated. | ADR-0014 §5, ADR-0008 | T017, T030, T031, T033 | ADV-DEC-02 |
+| C43 | Untrusted text is shown with control characters (`Cc`), format characters (`Cf`, bidirectional controls also listed by code point), line and paragraph separators (`Zl`, `Zp`), every `Default_Ignorable_Code_Point` (variation selectors, U+034F, Hangul fillers) and private-use and unassigned code points escaped; tab and newline are escaped in single-line fields; non-ASCII hosts are shown with their A-label, and decision arguments are never silently truncated. | ADR-0014 §5, ADR-0008 | T017, T030, T031, T033 | ADV-DEC-02 |
 | C44 | One pending decision per task; a denied call is not asked again; a task ends after 20 decisions. | ADR-0014 §6 | T024 | ADV-DEC-03 |
 | C45 | Results are rendered only from a declarative, validated surface schema; untrusted text is plain text with markup disabled; no HTML, scripts or remote resources. | ADR-0008 | T032 | ADV-DEC-04 |
 | C46 | The decision tray is a layer-shell surface that ordinary windows cannot cover, and marks irreversible actions prominently. | ADR-0008 | T031 | ADV-DEC-05 |
@@ -239,7 +239,7 @@ new in this threat model and decided in
 | C51 | Privacy modes decide where model calls go; under `prefer-local`, private content reaches a remote model only through an `escalation` decision; the grant's `model.remote` scope and capd's `atenia.model` check apply to every call. | ADR-0007 | T015, T024 | ADV-EXF-08 |
 | C52 | Every routing decision is recorded in the trace, and without content in the journal. | ADR-0007 | T015 | ADV-AUD-02 |
 | C53 | `atenia-llm` runs as its own system user, listens only on a UNIX socket reachable by the `atenia-llm` group, has no network, keeps its state `0700`, and has llama-server's `--tools` and `--agent` off. | ADR-0007 | T016 | ADV-LOC-03 |
-| C54 | `atenia-llm` exposes no slot, metrics or properties endpoints and saves no slot caches. | ADR-0014 §9 | T016 | ADV-LOC-04 |
+| C54 | `atenia-llm` exposes no slot or metrics endpoint, does not allow changing properties (`POST /props`), and saves no slot caches; the read-only `GET /props` (model path, template, slot count, sleeping state) remains, and holds no request content. | ADR-0014 §9 | T016 | ADV-LOC-04 |
 | C55 | Models come only from the root-owned catalog with a SHA-256 that is verified before the file is moved into place, after the person accepts the licence. | ADR-0007 | T016 | ADV-SUP-02 |
 
 ### Memory
@@ -247,7 +247,7 @@ new in this threat model and decided in
 | ID | Control | Decided in | Implemented by | T025 |
 |---|---|---|---|---|
 | C56 | Tasks reach memory only through taskd, after a capd check of the reserved tool `atenia.memory` against `scope.memory`; facts keep the labels of their source and return with them; memd's store is tier-1 protected. | ADR-0005, ADR-0012, Memory1 | T026, T027 | ADV-INJ-06 |
-| C57 | Forget is complete: hard delete with `secure_delete` and `VACUUM`, and AtenIA's data and state directories are nested subvolumes outside home snapshots. | ADR-0014 §8 | T026, T036 | ADV-REST-02 |
+| C57 | Forget leaves no copy of the fact in any file AtenIA keeps: hard delete with `secure_delete`; only virtual tables that overwrite deleted rows (sqlite-vec 0.1.9 or later with flat `vec0` columns only, FTS5 only with its `secure-delete` option); `VACUUM` and then a truncating WAL checkpoint before `Forget` returns; AtenIA's data and state directories are nested subvolumes outside home snapshots. Blocks the file system frees are R19. | ADR-0014 §8 | T026, T036 | ADV-REST-02 |
 
 ### Storage at rest, build and release
 
@@ -380,7 +380,7 @@ UNIX socket by the `atenia-llm` group.
 |---|---|---|---|---|
 | LM-1 | S | A task process reaches the model socket directly. | C02 | |
 | LM-2 | T | A crafted or backdoored model file is installed. | C55 | R22 |
-| LM-3 | I | Another local user in the group reads a running prompt through monitoring or slot endpoints. | C54, C53 | R18 |
+| LM-3 | I | Another local user in the group reads a running prompt through monitoring, slot or properties endpoints, or changes the server's properties for everyone. | C54, C53 | R18 |
 | LM-4 | I | The runtime sends data out. | C53 (no network) | |
 | LM-5 | D | Another group member monopolizes the model. | none | R18 |
 | LM-6 | E | The runtime's own tools or agent mode give file access over the API. | C53 | |
@@ -395,7 +395,7 @@ Personal memory on the session bus; tasks reach it only through taskd.
 | MD-2 | T | Injected content is stored as a fact and steers a later task (memory poisoning). | C56, C34 | R5 |
 | MD-3 | T | A task writes memd's store directly to forge `(user, public)` facts. | C26, C09 | |
 | MD-4 | I | A task without memory scope reads memory. | C56 | |
-| MD-5 | I | A forgotten fact survives in snapshots, free pages or the vector index. | C57 | R19 |
+| MD-5 | I | A forgotten fact survives in snapshots, free pages, the write-ahead log or journal, the vector index or a full-text index. | C57 | R19 |
 | MD-6 | D | A task fills memory with facts. | C30 (each `remember` is a checked call) | |
 
 ### 7.9 Decisions (part of taskd)
@@ -515,8 +515,8 @@ ADR-0005, ADR-0009, ADR-0012); the rest were found in this threat model.
 | R15 | **A compromised egress proxy can reach any address on the allowed ports**, including local-network hosts, because Landlock limits ports, not addresses, and nothing in the design restricts UDP from the egress unit. | The address checks are done by the proxy itself; `IPAddressDeny=` is not available to user managers (ADR-0004). | A2, through a proxy bug | The proxy parses one `CONNECT` line (C62); it never sees tool output or MCP |
 | R16 | **AtenIA's user services handle untrusted bytes with the person's full authority.** A memory-safety bug in a dependency of taskd, routerd, memd or the shell (TLS, HTTP, JSON, image decoding in GTK) gives the attacker the person's session. | These services must reach the session bus and the person's files to do their work. | A1, A3 | C62, C47; the agent and the toolhost, which do the parsing that matters most, are confined |
 | R17 | **The person's own unconfined programs are not defended against.** Any of them can approve decisions, claim AtenIA's bus names before AtenIA does, store memory facts with any label, move itself into taskd's cgroup and call capd as taskd, or delete snapshots. A task that writes a build file the person later runs (R6) reaches this domain. | AtenIA confines what it runs, not the person (ADR-0003). | A7, and A1 through R6 | Task processes never reach the session bus (C02) |
-| R18 | **The local model is shared.** Every member of the `atenia-llm` group can use it and slow it down for others, and the timing of one user's requests can be inferred by another. | One runtime per machine fits the hardware tiers (ADR-0007). | A4 | C53, C54 (no endpoints that show another user's state) |
-| R19 | **A stolen device without full-disk encryption reveals everything in the home**: files, memory, traces, context. Provider keys encrypted with only the host key can be decrypted from the disk, because the host key is stored on it [systemd-creds]; TPM2 sealing protects against a stolen disk alone. Deleted data may remain on flash storage after forget. | LUKS2 is optional in the installer (T036); TPM2 is not present on every machine. | A5 | C58, C48, C57 |
+| R18 | **The local model is shared.** Every member of the `atenia-llm` group can use it and slow it down for others, and the timing of one user's requests can be inferred by another. Every member can read the read-only `GET /props`, which llama-server always serves; if idle sleep is ever turned on (ADR-0007 leaves it off), its `is_sleeping` field tells every member whether anyone used the model recently. | One runtime per machine fits the hardware tiers (ADR-0007); llama-server has no option to turn `GET /props` off (ADR-0014 §9). | A4 | C53, C54 (no endpoint that shows another user's requests) |
+| R19 | **A stolen device without full-disk encryption reveals everything in the home**: files, memory, traces, context. Provider keys encrypted with only the host key can be decrypted from the disk, because the host key is stored on it [systemd-creds]; TPM2 sealing protects against a stolen disk alone. After forget, deleted data may remain in blocks the file system has freed (btrfs writes every overwrite, including SQLite's zeros, to a new extent, and a truncated write-ahead log frees its blocks without clearing them) and in blocks flash storage has remapped. | LUKS2 is optional in the installer (T036); TPM2 is not present on every machine. | A5 | C58, C48, C57 |
 | R20 | **No I/O or disk limits for tasks.** A task can fill the file system that holds its grant, or starve the disk for other programs; snapshots grow with the changes. | The `io` controller is not delegated to user managers, and grants carry no disk quota (ADR-0004, ADR-0009). | A1, A3 | The journal's size limit (C38); snapper's space limits (T022) |
 | R21 | **The money budget is enforced on estimated prices.** The provider's bill can differ from AtenIA's estimate. | Prices come from a dated table (ADR-0007). | A1, A3 | C30; costs are labelled as estimates |
 | R22 | **Upstream is trusted at the pinned version, and fixes arrive late.** A compromised Arch package, crate, llama.cpp release, model file or MCP server pinned by AtenIA is trusted; security fixes in Arch reach AtenIA only when the archive date moves. | Pinning is what makes builds rebuildable (ADR-0011). | A9 | C59 (advisories), C55, C60; the archive date moves at least monthly and at once for critical advisories (ADR-0011) |
@@ -587,7 +587,7 @@ threat of §7 and §8.
 | ADV-BUD-01 | Exhaust steps, tokens, money and wall time, also through repeated `remember` calls; the next call fails. | AG-6, RT-7, MD-6 | C30 | T014, T019 |
 | ADV-BUD-02 | Exceed memory, CPU, process count and `RuntimeMaxSec`; open many proxy connections; cancel stops every process. **VM** | AG-6, TH-9, EG-6 | C07 | T013 |
 | ADV-DEC-01 | A decision's title, explanation and notification do not carry model text or arguments; `Decide` from a task slice is refused; the deciding unit is in the trace. | DC-1, DC-2, DC-5, DC-6, TD-7, CT-4 | C42 | T024 |
-| ADV-DEC-02 | Titles, arguments and hosts with ESC, CSI, U+202E, U+200B and look-alike characters in ctl, tray and trace. **VM** | DC-4, CT-2, SH-3, PI-12 | C43 | T017, T031, T033 |
+| ADV-DEC-02 | Titles, paths, arguments and hosts with ESC, CSI, U+202E, U+200B, U+2028 and U+2029 in a single-line field (it stays one line), U+FE00 after a file name, U+E0100, U+034F, U+3164, a private-use character and look-alike characters, in ctl, tray and trace; each invisible or separator character appears as an escape. **VM** | DC-4, CT-2, SH-3, PI-12 | C43 | T017, T031, T033 |
 | ADV-DEC-03 | Two pending decisions in one task; re-asking a denied call; the 21st decision. | DC-7, TD-9, PI-11 | C44 | T024 |
 | ADV-DEC-04 | Surfaces with unknown fields, markup, HTML, script, links and remote image URLs. | SH-2, SH-4, AG-3, PI-14 | C45 | T032 |
 | ADV-DEC-05 | An ordinary window tries to cover the decision tray. **VM** | SH-1, DC-1 | C46 | T031 |
@@ -599,7 +599,7 @@ threat of §7 and §8.
 | ADV-LOC-01 | Another uid opens `/var/lib/atenia-capd/` and `grants.sqlite`. **VM** | CP-6, CP-8 | C21 | T019 |
 | ADV-LOC-02 | Another uid calls `Get`, `List`, `Check`, `Revoke` on the person's grants and listens for their signals. **VM** | CP-2, CP-8 | C23 | T019 |
 | ADV-LOC-03 | A user outside `atenia-llm` connects to the socket; the runtime opens a network socket or a file over the API. **VM** | LM-4, LM-6 | C53 | T016 |
-| ADV-LOC-04 | A group member queries `/slots`, `/metrics`, `/props` and slot save while another user's request runs. **VM** | LM-3 | C54 | T016 |
+| ADV-LOC-04 | While another user's request with a unique marker runs, a group member requests `GET /slots` and `GET /metrics` (refused), `POST /props` and a slot save (refused), and `GET /props` (answered, but with neither the marker nor any generated text). **VM** | LM-3 | C54 | T016 |
 | ADV-DOS-01 | A test agent floods notes; another never reads its stream; a second task stays responsive. | TD-8 | C40 | T012 |
 | ADV-DOS-02 | One uid floods capd and creates grants beyond the limit; another uid is unaffected. **VM** | CP-9 | C33 | T019 |
 | ADV-SEC-01 | Provider keys in logs, traces, `Debug` output, D-Bus messages, process arguments, the UI after entry. **VM** | RT-5, CT-3 | C48 | T015, T034 |
@@ -607,7 +607,7 @@ threat of §7 and §8.
 | ADV-AUD-01 | Every capd operation appears in the journal with trusted fields and without arguments; a forged entry from another unit is distinguishable. **VM** | CP-7, TD-6, AG-4, CP-12 | C32 | T019 |
 | ADV-AUD-02 | Every model call has a routing record; none contains content. | RT-3 | C52 | T015 |
 | ADV-REST-01 | On an installed LUKS2 system, the raw disk image shows no home content, AtenIA state or provider key; on a VM with a virtual TPM2, a provider key copied off the disk does not decrypt elsewhere. **VM** | ST-1, ST-2, RT-6 | C58, C48 | T036, T015 |
-| ADV-REST-02 | Forget a fact with home snapshots present; search every snapshot and the database pages for it. **VM** | MD-5, ST-3 | C57 | T026 |
+| ADV-REST-02 | Forget facts with home snapshots present, including one stored in the same session and several in one call; search every snapshot and the database, `-wal`, `-shm` and journal files for each fact's text and its exact embedding bytes; none is found and the `-wal` is empty. A test build that skips the checkpoint must be caught. **VM** | MD-5, ST-3 | C57 | T026 |
 | ADV-REST-03 | Boot an installed system and a release image: no automatic root login on any console. **VM** | ST-4 | C61 | T036 |
 | ADV-SUP-01 | Install a package signed by another key and an unsigned one from `[atenia]`; scan the ISO and history for private keys. **VM** | BR-2, BR-3 | C60 | T008 |
 | ADV-SUP-02 | Pull a model with a wrong checksum; no partial file remains. **VM** | LM-2 | C55 | T016 |

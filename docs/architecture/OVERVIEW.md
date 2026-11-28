@@ -171,15 +171,17 @@ test that will attack it, lives in
   untrusted content (including what a network tool can read), need a decision
   bound to the exact canonical arguments.
 - **Decisions** (Decisions1, ADR-0014): titles and explanations come from fixed
-  templates, arguments are shown exactly, with control, bidirectional and
-  invisible characters escaped; a task has at most one pending decision, is not
-  asked again about a call the person denied, and ends after 20 decisions.
+  templates, arguments are shown exactly, with control, bidirectional, line
+  separator and invisible characters escaped; a task has at most one pending
+  decision, is not asked again about a call the person denied, and ends after
+  20 decisions.
 - **Audit**: every grant operation and check is logged to the journal with
   structured fields, written by capd's own unit.
 - **Secrets**: provider keys encrypted with systemd credentials, never logged;
   routerd, which holds them decrypted, is not dumpable and leaves no core dumps.
 - **Forgetting** (ADR-0014): AtenIA's own data and state are outside home
-  snapshots, and memd overwrites what it forgets.
+  snapshots, and memd overwrites what it forgets in its database, its indexes
+  and its write-ahead log before `Forget` returns.
 
 ## 8. Build, test and release
 

@@ -60,7 +60,10 @@ Forget(in as fact_ids)
 ```
 
 Hard delete of the facts, their embeddings and index entries (T026 tests that no
-trace remains). Returns when the deletion is committed.
+trace remains). Returns when the deletion is committed and the database and its
+write-ahead log are scrubbed (ADR-0014 §8). If the scrub cannot complete, the
+call fails although the facts are already deleted, and memd repeats the scrub
+before it answers any other call; the error name is fixed in T010's catalog.
 
 ```
 ForgetEntity(in s entity_id, in b with_facts)

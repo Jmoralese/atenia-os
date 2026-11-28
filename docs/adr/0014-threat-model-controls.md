@@ -221,7 +221,7 @@ T020: a test tool gets `EPERM` from `io_uring_setup`. T025 (`ADV-ESC-10`):
 neither a hard link nor an IP socket can be created through io_uring from a
 tool or from the toolhost.
 
-### 5. Untrusted text is shown with its control, bidirectional and invisible characters escaped
+### 5. Untrusted text is shown with its control, bidirectional, separator and invisible characters escaped
 
 **Problem.** ADR-0008 renders untrusted text as plain text, but plain text can
 still deceive. Bidirectional controls reorder what the person reads (the
@@ -233,16 +233,42 @@ screen; and a host name can use characters that look like another's
 canonical arguments of a decision can still carry C1 controls and
 bidirectional overrides.
 
+Escaping general category `Cf` is not enough. U+2028 LINE SEPARATOR and U+2029
+PARAGRAPH SEPARATOR are categories `Zl` and `Zp`, and Unicode makes both
+mandatory line breaks (line-break class `BK`) [uax14], so a path or argument in
+a single-line field could still be drawn as several lines and imitate extra
+rows of a decision. Other characters render as nothing but change the bytes
+without being `Cf`: the variation selectors U+FE00 to U+FE0F and U+E0100 to
+U+E01EF and U+034F COMBINING GRAPHEME JOINER are `Mn`, and the Hangul fillers
+U+115F, U+1160, U+3164 and U+FFA0 are `Lo`; Unicode lists all of them as
+`Default_Ignorable_Code_Point` [ucd-dicp]. A write to `report.pdf` followed by
+U+FE00 would look like a write to `report.pdf`.
+
 **Rule.** Every AtenIA client that shows text which may come from a model, a
 tool, a file or the web (task titles, results, trace payloads, decision
-arguments and highlights, origins named in explanations):
+arguments and highlights, origins named in explanations) shows the following
+characters as visible escapes such as `\u{202E}`, and `atenia-ctl` does so in
+human and `--json` output alike (both are valid JSON escapes in `--json`):
 
-* shows C0 controls other than tab and newline, DEL, C1 controls (U+0080 to
-  U+009F), the bidirectional controls (U+061C, U+200E, U+200F, U+202A to U+202E,
-  U+2066 to U+2069) [uax9] and every other character of general category `Cf`
-  (for example U+200B, U+2060, U+FEFF) as visible escapes such as `\u{202E}`;
-  `atenia-ctl` does so in human and `--json` output alike (both are valid JSON
-  escapes in `--json`);
+* every character of general category `Cc` (C0 controls, DEL and the C1
+  controls U+0080 to U+009F) except tab and newline, which the next rule
+  covers;
+* every character of general category `Cf`, which includes U+200B, U+2060 and
+  U+FEFF; the bidirectional controls U+061C, U+200E, U+200F, U+202A to U+202E
+  and U+2066 to U+2069 [uax9] are also listed by code point, so that a client
+  whose character tables are older still escapes them;
+* every character of general category `Zl` (U+2028) and `Zp` (U+2029), in
+  every field;
+* every code point with the property `Default_Ignorable_Code_Point` [ucd-dicp],
+  whatever its category, which adds among others the variation selectors, U+034F
+  and the Hangul fillers above;
+* every code point of general category `Co` (private use) and `Cn` (unassigned,
+  which includes the noncharacters), because a font may draw them as nothing
+  and a later Unicode version may assign them as invisible. `Cn` is judged with
+  the client's character tables; T017 states which Unicode version they are.
+
+In addition, each client:
+
 * shows tab and newline literally only in multi-line fields, and as escapes in
   single-line fields (titles, hosts, paths);
 * shows every host name that is not plain ASCII in its A-label form
@@ -255,9 +281,11 @@ that something was there, and changes the bytes the person approves. (b) Leave
 it to GTK: GTK lays out bidirectional text as Unicode says it should, which is
 the problem.
 
-**Confirmation.** T017: snapshot tests of `atenia-ctl` output for titles and
-arguments that contain ESC, CSI (U+009B), U+202E and U+200B. T031 and T033: the
-same in the tray and the trace. T025 (`ADV-DEC-02`).
+**Confirmation.** T017: snapshot tests of `atenia-ctl` output for titles,
+paths and arguments that contain ESC, CSI (U+009B), U+202E, U+200B, U+2028 and
+U+2029 in a single-line field (the field stays one line), U+FE00 after a file
+name, U+E0100, U+034F, U+3164 and a private-use character; each appears as an
+escape. T031 and T033: the same in the tray and the trace. T025 (`ADV-DEC-02`).
 
 ### 6. Limits on how often a task can ask the person
 
@@ -321,8 +349,32 @@ from one uid are refused, and another uid is unaffected. T025 (`ADV-DOS-01`,
 `$XDG_STATE_HOME/atenia`) lie in the person's home. On btrfs, every task with
 write access takes pre and post snapshots of the home (ADR-0009), so a fact the
 person forgets (T026) or a task they delete stays readable in older snapshots
-until cleanup removes them. A promise that "forget removes all traces" would be
-false.
+until cleanup removes them. Inside the database, three more places can keep a
+forgotten fact:
+
+* **Free pages and deleted cells** of ordinary tables, unless SQLite overwrites
+  them.
+* **The journal.** In WAL mode "changes are appended into a separate WAL file"
+  [sqlite-wal], so the frames written when the fact was stored, and the frames
+  of every page that held it, stay in `<db>-wal` after the `DELETE`, after a
+  `VACUUM` and after an ordinary checkpoint: "The checkpoint does not normally
+  truncate the WAL file … it merely causes SQLite to start overwriting the WAL
+  file from the beginning" [sqlite-wal]. `secure_delete` overwrites deleted
+  content in database pages; the zeroed page is a new frame, and the old frames
+  are not touched. In rollback mode, `PERSIST` only overwrites the journal's
+  header with zeros [sqlite-journal], so the pre-images of the changed pages,
+  which hold the fact, stay in `<db>-journal`.
+* **Virtual tables.** SQLite states that `secure_delete` "only causes deleted
+  content to be scrubbed from ordinary tables. If virtual tables store content
+  in shadow tables, then deleting content from the virtual table does not
+  necessarily remove forensic traces from the shadow tables" [sqlite-pragma].
+  A `VACUUM` does not help: it rebuilds the file from live rows, and a shadow
+  table that still holds a deleted vector or a full-text index entry holds it in
+  a live row. Whether a fact survives depends on whether each virtual table
+  overwrites the data on delete.
+
+A promise that "forget removes all traces" would be false without rules for
+each of them.
 
 **Rule.**
 
@@ -332,44 +384,127 @@ false.
   snapshot does not include nested subvolumes (ADR-0009), so home snapshots
   never contain them. Undo is unaffected: both are never-grantable paths that no
   task writes (ADR-0005).
-* memd opens its database with `PRAGMA secure_delete = ON`, and after a
-  `Forget` it runs `VACUUM` before returning. SQLite overwrites deleted content
-  "with zeros" with that setting, but states that virtual tables may keep
-  "forensic traces in their shadow tables" [sqlite-pragma]; the vector index
-  (sqlite-vec) is such a table, so the `VACUUM` is not optional.
+* **Ordinary tables.** memd sets `PRAGMA secure_delete = ON` on every
+  connection before any write; SQLite then "overwrites deleted content with
+  zeros" [sqlite-pragma] in the b-tree and freelist pages of ordinary tables.
+* **Virtual tables.** memd uses only virtual tables whose delete path
+  overwrites the deleted row's content in their shadow tables, and T026 proves
+  it for the pinned version (confirmation below). For 0.1 that means:
+  * The vector index is a sqlite-vec `vec0` table, **version 0.1.9 or later**,
+    whose vector columns all use the default flat index (no `INDEXED BY`
+    clause). Read in the source [sqlite-vec]: from v0.1.7, a delete writes zeros
+    over the row's bytes in the `_vector_chunks` shadow tables
+    (`vec0Update_Delete_ClearVectors`), zeroes its metadata columns in place and
+    deletes its long metadata text and auxiliary columns from ordinary shadow
+    tables, which `secure_delete` scrubs; v0.1.6 leaves the vector bytes in
+    place (the step is a comment pointing to upstream issue #54). v0.1.7 and
+    v0.1.8 have a bug in that same path, fixed in v0.1.9: deleting a row with
+    long text metadata returned `SQLITE_DONE` as an error, which "aborts the
+    DELETE scan and silently drops remaining rows" (upstream issue #274, quoted
+    from the fix's comment), so a `Forget` of several facts could leave some of
+    them stored. On the
+    current main branch the zeroing skips every non-flat column ("Non-FLAT
+    columns (rescore, IVF, DiskANN) don't use _vector_chunks"), and their own
+    delete paths were not reviewed for this ADR, so another index type needs a
+    new ADR with its own check.
+  * No FTS3 or FTS4 table. An FTS5 table is allowed only with its
+    `secure-delete` option set to 1 before its first row is written (SQLite
+    3.42.0 or later); with it "full-text entries are actually removed from the
+    database when existing FTS5 table rows are updated or deleted", together
+    with the core `secure_delete` [sqlite-fts5]. Without the option, FTS5 keeps
+    old entries "until they are eventually removed by merge operations", and
+    "anyone with access to the database can use these entries to trivially
+    reconstruct the contents of deleted FTS5 table rows" [sqlite-fts5].
+* **Journal.** memd opens its database with `PRAGMA journal_mode = WAL`, and
+  no other AtenIA component opens it (the store is tier-1 protected, so no task
+  reaches it, ADR-0005). After the transaction that deletes a fact commits,
+  memd runs `VACUUM`, then
+  `PRAGMA wal_checkpoint(TRUNCATE)`, which truncates the WAL "to zero bytes upon
+  successful completion" [sqlite-pragma]. memd first finishes or resets its own
+  read transactions, because readers can stop a checkpoint from completing
+  [sqlite-wal]. `Forget` succeeds only when the checkpoint reports that it was
+  not blocked (`busy` is 0) and `<db>-wal` is zero bytes. Otherwise it fails
+  with an error saying that the fact is deleted but not yet scrubbed, and memd
+  repeats the checkpoint before it answers any other call and again at its next
+  start. The `VACUUM` is defence in depth: with `secure_delete` on it is not
+  what scrubs ordinary rows, but it rebuilds the file without free pages, so a
+  delete that ever ran without the setting leaves nothing behind either. It
+  removes nothing that a virtual table still keeps in a live row; the
+  virtual-table rule above covers that. A later design that uses a rollback
+  journal instead sets `journal_mode` to `DELETE` or `TRUNCATE`, never
+  `PERSIST`.
 * memd and taskd check at start whether their directory is inside a snapshotted
   subvolume, and if so they log a warning and the user guide (T040) says that
   forgotten facts may survive in snapshots.
 
-**What remains.** Deleted blocks may remain physically on flash storage; only
-full-disk encryption (LUKS2, T036) protects a stolen device (residual risk R19).
+**What remains.** These rules cover the files AtenIA keeps, not the blocks the
+file system frees. On btrfs every overwrite, including `secure_delete`'s zeros,
+is written to a new extent, because data copy-on-write is the default
+[btrfs-mount], and the blocks of a truncated `-wal` file are freed, not
+cleared; flash storage also keeps blocks it has remapped. Someone with the raw
+device can read them until they are reused; only full-disk encryption (LUKS2,
+T036) protects a stolen device (residual risk R19).
 
 **Alternatives.** (a) Delete every snapshot that contains a forgotten fact:
 destroys the undo of every task since. (b) Encrypt memd's store with a per-fact
-key and drop the key on forget: correct, but a key-management design that 0.1
-does not need once the store is outside snapshots.
+key and drop the key on forget: correct, also against freed blocks, but a
+key-management design that 0.1 does not need once the store is outside
+snapshots. (c) Rollback journal instead of WAL: with `TRUNCATE` it needs no
+checkpoint step, but open readers then block every commit; memd serves taskd
+and the person's own clients at once (Memory1), and the WAL rule above is as
+strict.
 
 **Confirmation.** T036: on an installed system, both directories are
-subvolumes. T026: with a pre snapshot of the home present, a forgotten fact
-appears in no file under `~/.snapshots` and in no page of the database file.
-T025 (`ADV-REST-02`).
+subvolumes. T026, with a pre snapshot of the home present: memd's database
+reports `journal_mode` `wal` and `secure_delete` 1, and its vector table uses
+the pinned sqlite-vec with flat columns only. A test stores a fact with a unique
+marker text and a known embedding, forgets it, and then searches the database
+file, `<db>-wal`, `<db>-shm`, any `<db>-journal` and every file under
+`~/.snapshots` for the marker text and for the embedding's exact stored bytes
+(little-endian `float32`); neither is found, and `<db>-wal` is zero bytes. The
+same test runs with the fact stored and forgotten in the same session, so that
+its frames are still in the WAL when `Forget` starts, and with several facts
+forgotten in one call, the first of them with metadata text longer than
+sqlite-vec keeps inline (issue #274); none of them is found. A control case, in
+a test build that skips the checkpoint step, must find the marker in
+`<db>-wal`, which shows that the search can detect the gap. T025 (`ADV-REST-02`).
 
-### 9. The shared local model exposes no monitoring or slot endpoints
+### 9. The shared local model exposes no slot or metrics endpoint
 
 **Problem.** `atenia-llm` is shared by every member of the `atenia-llm` group
 (ADR-0007). llama-server's `/slots` endpoint is "enabled by default" and
 reports per-slot processing state [llama-server]; whether it includes prompt
 text in the pinned release was not verified. Saving and restoring a slot's
 prompt cache (`/slots/{id}?action=save|restore`) would let one member restore
-another's.
+another's. `POST /props` changes the server's global properties for every
+member.
 
 **Rule.** `atenia-llm.service` runs llama-server with `--no-slots`, without
-`--slot-save-path` (default disabled), without `--metrics` and without
-`--props` (both default disabled) [llama-server], in addition to the `--tools`
+`--slot-save-path` (default disabled), without `--metrics` (default disabled)
+and without `--props`, which is what enables "changing global properties via
+POST /props (default: disabled)" [llama-server], in addition to the `--tools`
 and `--agent` options that ADR-0007 already keeps off.
 
+**What remains.** `GET /props` is always served and no option turns it off:
+"By default, it is read-only. To make POST request to change global
+properties, you need to start server with `--props`" [llama-server]. On the
+current master branch it is built from the server's start-up parameters, not
+from any slot [llama-server-src], and returns among others the model path, the
+chat template, the number of slots, the default sampling settings, the build
+information and `is_sleeping`. None of these is request content, but every
+group member can read them. `is_sleeping` changes only when idle sleep
+(`--sleep-idle-seconds`, default -1, disabled) is on; ADR-0007 does not turn it
+on, and if a later release or configuration does, it tells every member whether
+anyone has used the model recently (residual risk R18). The README's example
+response shows a `prompt` field inside `default_generation_settings`; it is
+empty there, and the master source no longer builds that field, so T016 checks
+the pinned release.
+
 **Confirmation.** T016: on the pinned release, `GET /slots` and `GET /metrics`
-answer 501 and `POST /slots/0?action=save` fails. T025 (`ADV-LOC-04`).
+answer 501, `POST /props` answers 501 and `POST /slots/0?action=save` fails.
+`GET /props`, requested by another uid while a request with a unique marker
+string runs, contains neither the marker nor any of the generated text. T025
+(`ADV-LOC-04`).
 
 ### 10. Images in generated surfaces
 
@@ -408,8 +543,8 @@ T025 (`ADV-ESC-14`).
 * Bad, because granting a local-network address needs administrator
   authentication.
 * Bad, because escaped characters make some legitimate text (right-to-left
-  file names, emoji sequences with zero-width joiners) harder to read in
-  decisions.
+  file names, emoji sequences with zero-width joiners or variation selectors,
+  private-use icon glyphs) harder to read in decisions.
 * Bad, because `Capabilities1` gains a method (`Escalate`) and `Check` a
   field, which T010 must add to the draft and the XML.
 
@@ -455,17 +590,59 @@ Sources (retrieved 2026-11-28):
   (confusables): <https://www.unicode.org/reports/tr39/>
 * [rfc5890] RFC 5890, IDNA: Definitions (A-label, U-label):
   <https://www.rfc-editor.org/rfc/rfc5890>
-* [sqlite-pragma] SQLite `PRAGMA secure_delete` ("overwrites deleted content
-  with zeros"; virtual tables "might leave forensic traces in their shadow
-  tables"): <https://www.sqlite.org/pragma.html#pragma_secure_delete>
+* [uax14] Unicode Standard Annex #14, Unicode Line Breaking Algorithm, and
+  `LineBreak.txt` (U+2028 and U+2029, like U+000B and U+000C, have class `BK`,
+  mandatory break): <https://www.unicode.org/reports/tr14/>,
+  <https://www.unicode.org/Public/UCD/latest/ucd/LineBreak.txt>
+* [ucd-dicp] Unicode Character Database 18.0.0, `DerivedCoreProperties.txt`,
+  property `Default_Ignorable_Code_Point` (lists U+034F as `Mn`, U+115F..U+1160,
+  U+3164 and U+FFA0 as `Lo`, U+FE00..U+FE0F and U+E0100..U+E01EF as `Mn`):
+  <https://www.unicode.org/Public/UCD/latest/ucd/DerivedCoreProperties.txt>
+* [sqlite-pragma] SQLite pragmas: `secure_delete` ("overwrites deleted content
+  with zeros"; "only causes deleted content to be scrubbed from ordinary
+  tables"; FTS3 and FTS5 "might leave forensic traces in their shadow tables
+  even if the secure_delete pragma is enabled"), `wal_checkpoint(TRUNCATE)`
+  ("the WAL file is truncated to zero bytes upon successful completion"):
+  <https://www.sqlite.org/pragma.html#pragma_secure_delete>,
+  <https://www.sqlite.org/pragma.html#pragma_wal_checkpoint>
+* [sqlite-journal] SQLite `PRAGMA journal_mode` (`PERSIST`: "the header of the
+  journal is overwritten with zeros"; `TRUNCATE`: the journal is truncated to
+  zero length): <https://www.sqlite.org/pragma.html#pragma_journal_mode>
+* [sqlite-wal] SQLite, Write-Ahead Logging ("changes are appended into a
+  separate WAL file"; "The checkpoint does not normally truncate the WAL file";
+  a checkpoint resets the WAL only "if there are no other database connections
+  using the WAL file"): <https://www.sqlite.org/wal.html>
+* [sqlite-fts5] SQLite FTS5, §6.13 "The 'secure-delete' Configuration Option"
+  (SQLite 3.42.0 or later): <https://www.sqlite.org/fts5.html>
+* [sqlite-vec] sqlite-vec `sqlite-vec.c`, function `vec0Update_Delete` and
+  `vec0Update_Delete_ClearVectors`, and `vec0Update_Delete_ClearMetadata` with
+  the fix for issue #274, read at tags v0.1.6 (2024-11-20), v0.1.7
+  (2026-03-17) and v0.1.9 (2026-03-31) and on the main branch, 2026-11-28:
+  <https://github.com/asg017/sqlite-vec/blob/v0.1.7/sqlite-vec.c>,
+  <https://github.com/asg017/sqlite-vec/blob/main/sqlite-vec.c>
+* [btrfs-mount] btrfs documentation, mount options (`datacow`, `nodatacow`;
+  data copy-on-write is on by default):
+  <https://btrfs.readthedocs.io/en/latest/ch-mount-options.html>
 * [llama-server] llama.cpp `tools/server/README.md` (`--slots, --no-slots`:
   "expose slots monitoring endpoint (default: enabled)"; `--slot-save-path`
-  "default: disabled"; `--metrics` and `--props` "default: disabled"; `GET
-  /slots` "enabled by default and can be disabled with `--no-slots`"):
+  "default: disabled"; `--metrics` "default: disabled"; `--props` "enable
+  changing global properties via POST /props (default: disabled)"; `GET /slots`
+  "enabled by default and can be disabled with `--no-slots`"; `GET /props`
+  "By default, it is read-only"; `--sleep-idle-seconds` "default: -1; -1 =
+  disabled"):
   <https://github.com/ggml-org/llama.cpp/blob/master/tools/server/README.md>
+* [llama-server-src] llama.cpp `tools/server/server-context.cpp`,
+  `get_res_props()` and the `get_props` and `post_props` handlers (`POST /props`
+  without `--props` answers `ERROR_TYPE_NOT_SUPPORTED`, which
+  `server-common.cpp` maps to HTTP 501), master branch read 2026-11-28:
+  <https://github.com/ggml-org/llama.cpp/blob/master/tools/server/server-context.cpp>
 
 **Not verified:** whether llama-server's `/slots` response contains prompt or
 generated text in the release T016 pins (the README's example shows empty
-`generation_prompt` fields); the rule above does not depend on it. The io_uring
-groups were read from systemd 255, not from the pinned systemd. dbus-broker's
-quota model was not read.
+`generation_prompt` fields); the rule above does not depend on it. The contents
+of `GET /props` were read from llama.cpp master, not from the release T016
+pins. The sqlite-vec delete path was read in source, not run; T026 runs it on
+the pinned version. Pango's line breaking at U+2028 was not checked; the rule
+escapes the character whatever the renderer does. The io_uring groups were read
+from systemd 255, not from the pinned systemd. dbus-broker's quota model was not
+read.
