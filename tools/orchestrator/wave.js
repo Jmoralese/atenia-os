@@ -16,6 +16,8 @@ Before anything else read ${REPO}/CLAUDE.md and ${REPO}/docs/process/ENGINEERING
 Task definitions live in ${REPO}/plan/backlog.yaml. Never edit anything under plan/.
 Architecture decisions: ${REPO}/docs/adr/ on main. ${args.adr_note || ''}
 A gate or tool that does not exist yet is skipped and you say so explicitly; never pretend a gate ran.
+Open GitHub issues labelled "follow-up" (gh issue list --label follow-up --state open) record real problems raised in earlier reviews. Builders: resolve the ones that belong to your task's area and reference them with "Closes #N" in the PR. Reviewers: an unresolved follow-up that this task was the right place to fix counts as a missing acceptance check.
+The WSL VM has 15 GB of RAM shared by up to four parallel tasks: give QEMU guests at most 2 GB and avoid running more than one ISO build at a time if you can (check docker ps).
 Write files with the editor tools rather than shell heredocs (Windows host; backslashes in heredocs get mangled). Keep LF line endings.`
 
 const FINDING = { type: 'object', properties: { file: { type: 'string' }, line: { type: 'number' }, problem: { type: 'string' }, fix: { type: 'string' } }, required: ['problem', 'fix'] }

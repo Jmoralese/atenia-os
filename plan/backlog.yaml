@@ -39,8 +39,8 @@ tasks:
 
   - id: T002
     title: Founding ADRs and D-Bus interface sketch
-    status: in_progress
-    note: "PR #3 open; 3 fix rounds done, 5 findings left; resumed in wave 2"
+    status: done
+    note: "PR #3; follow-ups #6-#9"
     phase: F0
     role: architect
     area: [docs/adr, docs/architecture]
@@ -74,6 +74,7 @@ tasks:
 
   - id: T003
     title: Threat model
+    status: in_progress
     phase: F0
     role: architect
     area: [docs/security]
@@ -120,7 +121,8 @@ tasks:
 
   - id: T005
     title: CI for pull requests
-    status: in_progress
+    status: done
+    note: "PR #4; follow-ups #15 #16"
     phase: F0
     role: integrator
     area: [.github/workflows/ci.yml]
@@ -139,7 +141,8 @@ tasks:
 
   - id: T006
     title: archiso profile that boots
-    status: in_progress
+    status: done
+    note: "PR #17"
     phase: F0
     role: integrator
     area: [iso, scripts/build-iso.sh]
@@ -161,6 +164,7 @@ tasks:
 
   - id: T007
     title: QEMU test harness
+    status: in_progress
     phase: F0
     role: tester
     area: [tests/vm]
@@ -180,6 +184,7 @@ tasks:
 
   - id: T008
     title: Packaging and signed local repository
+    status: in_progress
     phase: F0
     role: integrator
     area: [packaging, scripts/build-packages.sh]
@@ -217,6 +222,7 @@ tasks:
   # ---------------------------------------------------------------- F1 core
   - id: T010
     title: atenia-proto — domain types and D-Bus interfaces
+    status: in_progress
     phase: F1
     role: architect
     area: [crates/atenia-proto, data/dbus]
@@ -238,7 +244,8 @@ tasks:
 
   - id: T011
     title: atenia-common — config, paths, logging, credentials
-    status: in_progress
+    status: done
+    note: "PR #5"
     phase: F1
     role: implementer
     area: [crates/atenia-common]
