@@ -1,0 +1,44 @@
+name: Feature request
+description: Propose something AtenIA OS should do that it does not plan to do yet.
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Check plan/backlog.yaml first: the feature may already be planned.
+
+        Large changes (a new component, service, D-Bus interface or tool protocol, a change
+        to the security model, or anything that breaks users) need an RFC instead. Use the
+        RFC template. See GOVERNANCE.md.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What you are trying to do and why it is hard or impossible today. Describe the need, not only the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: What you would like AtenIA OS to do.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives
+      description: Other ways to solve the problem, including existing Linux tools or mechanisms, and why they are not enough.
+  - type: textarea
+    id: security
+    attributes:
+      label: Security and privacy impact
+      description: Does the feature need new permissions, network access, irreversible actions or access to personal data?
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched the existing issues and the backlog and this is not already planned.
+          required: true

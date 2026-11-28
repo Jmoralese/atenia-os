@@ -1,0 +1,71 @@
+name: Bug report
+description: Something in AtenIA OS does not behave as documented.
+title: "bug: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a bug. AtenIA OS is pre-alpha, so please check that the
+        behaviour you expected is documented or covered by a test.
+
+        **Security problems do not go here.** Follow SECURITY.md and report them privately.
+
+        Remove personal data and secrets (user names, host names, home paths, e-mail
+        addresses, API keys, tokens) from everything you paste.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you saw, including exact error messages.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+      description: What should have happened, and where it is documented if you know.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The smallest sequence of commands or actions that shows the problem.
+      placeholder: |
+        1. Boot the ISO in QEMU with ...
+        2. Run ...
+        3. See ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Commit hash, package version or ISO file name you used.
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Physical machine or virtual machine (which hypervisor), CPU, RAM, GPU, and any non-default configuration.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant output, for example from `journalctl -b` for the current boot. It is rendered as code.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched the existing issues and this is not a duplicate.
+          required: true
+        - label: I removed personal data and secrets from everything I pasted.
+          required: true
+        - label: This is not a security vulnerability (those go through SECURITY.md).
+          required: true
