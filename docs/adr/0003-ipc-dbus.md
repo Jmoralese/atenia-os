@@ -46,6 +46,7 @@ Chosen option: **D-Bus with zbus**, with the following topology and rules.
 | Capabilities | system | `org.atenia.Capabilities1` | `atenia-capd` |
 | Task runtime (internal) | peer-to-peer | none | `atenia-taskd` ↔ `atenia-agent` |
 | Tool host (internal) | peer-to-peer | none | `atenia-taskd` ↔ `atenia-toolhost` |
+| Egress (internal) | peer-to-peer | none | `atenia-taskd` ↔ `atenia-egress` |
 
 * **Session bus** for everything that acts as the user and belongs to the user's
   session. Services are D-Bus-activatable through systemd (`SystemdService=` in
@@ -62,8 +63,12 @@ Chosen option: **D-Bus with zbus**, with the following topology and rules.
   bus: a process on the user's session bus can ask the user's systemd manager to
   start any command outside every AtenIA limit (`StartTransientUnit` on
   `org.freedesktop.systemd1`), so session-bus access would void the sandbox.
-* `atenia-toolhost` additionally connects to the **system bus** to reach capd.
-  Tool servers inside the sandbox see neither bus (ADR-0006).
+* **No task process connects to the system bus either.** The toolhost parses
+  output from tool servers that may be malicious; on the system bus it would
+  reach every service the person can reach (snapperd, polkit-mediated services,
+  logind). taskd calls capd for every tool call instead (ADR-0005), and the task
+  units hide `/run` entirely (ADR-0004). Only AtenIA's user services (taskd,
+  routerd) and clients (ctl) talk to capd.
 
 ### Caller identity
 
@@ -76,10 +81,16 @@ Chosen option: **D-Bus with zbus**, with the following topology and rules.
   `ConnectionCredentials::process_fd` [zbus-creds].
 * With the pidfd, a service reads the caller's cgroup (and so its systemd unit)
   from `/proc/<pid>/cgroup` and then checks the pidfd is still alive, which rules
-  out PID reuse. capd uses this to tell a task unit from a user service
-  (ADR-0005).
-* On peer-to-peer connections the kernel provides the same facts directly
-  through `SO_PEERCRED` and `SO_PEERPIDFD`.
+  out PID reuse. capd does this at every call and recognises taskd and routerd
+  by their exact units (ADR-0005). The unit is only meaningful because task
+  processes cannot write the cgroup file system (ADR-0004).
+* On the peer-to-peer connections to task units, **identity comes from
+  construction**: taskd creates the socket pair and hands one end only to the
+  unit it starts (ADR-0004). The kernel does not identify that peer:
+  `SO_PEERCRED` and `SO_PEERPIDFD` on a socket pair return the credentials "in
+  effect at the time of the call to ... socketpair(2)" [unix7], which are
+  taskd's own. Where taskd needs the unit's process, it asks systemd for the
+  unit's `MainPID` and confirms the pidfd with `GetUnitByPIDFD`.
 * **Fail closed:** if the bus does not return `ProcessFD`, capd refuses every
   method that depends on the caller's unit. AtenIA OS ships dbus-broker, so this
   only happens on unsupported setups.
@@ -100,6 +111,9 @@ Chosen option: **D-Bus with zbus**, with the following topology and rules.
   [polkit8]. capd calls `CheckAuthorization` with a `system-bus-name` subject
   (the caller's unique name) and passes `AllowUserInteraction` only when the
   request comes from a user action, as the polkit API requires [polkit-api].
+  Because capd is not root and the subject belongs to another user, the action
+  sets the `org.freedesktop.policykit.owner` annotation to
+  `unix-user:atenia-capd` [polkit8].
 * AtenIA ships **no root daemon** in 0.1. Privileged effects go through the
   existing mechanisms that already have polkit actions (systemd's
   `org.freedesktop.systemd1`, `hostname1`, `timedate1` and similar), so the
@@ -137,7 +151,7 @@ In short:
 * Bad, because the D-Bus type system is awkward for deeply nested documents
   (chat messages, tool schemas); those travel as versioned JSON strings, which
   moves part of the type checking to serde (see the interface conventions).
-* Bad, because two internal peer-to-peer interfaces add surface that `busctl`
+* Bad, because three internal peer-to-peer interfaces add surface that `busctl`
   cannot see on a bus; taskd exposes their state through `Tasks1` instead.
 
 ### Confirmation
@@ -146,7 +160,8 @@ In short:
   signals; the VM scenario runs `busctl --user introspect org.atenia.Tasks1`.
 * T019: a test proves that a process in one task unit cannot use another task's
   grant, and that capd refuses when `ProcessFD` is missing.
-* T013: a VM test proves that a task unit cannot connect to the session bus.
+* T013: a VM test proves that no task unit can connect to the session bus or
+  the system bus.
 
 ## Pros and Cons of the Options
 
@@ -206,6 +221,8 @@ Sources (retrieved 2026-11-28):
 * systemd `StartTransientUnit`:
   <https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.systemd1.html>
 * [zlink] <https://docs.rs/crate/zlink/latest>
+* [unix7] `unix(7)`, `SO_PEERCRED`:
+  <https://man7.org/linux/man-pages/man7/unix.7.html>
 
 **Not verified:** the exact dbus-broker release notes for v34 were not read; the
 version comes from the two secondary sources above, which agree. T019 checks the

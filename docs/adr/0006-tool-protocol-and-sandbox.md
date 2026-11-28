@@ -74,8 +74,8 @@ empty network namespace)**.
 
 Each tool has a TOML manifest. Vendor manifests live in
 `/usr/share/atenia/tools/`, administrator manifests in `/etc/atenia/tools/`
-(same file name overrides). Both directories are root-owned. capd and the
-toolhost both read them (ADR-0005).
+(same file name overrides). Both directories are root-owned. capd, taskd and the
+toolhost read them (ADR-0005).
 
 ```toml
 schema = 1
@@ -84,6 +84,7 @@ name = "Files"
 exec = "/usr/lib/atenia/tools/atenia-tool-fs"
 protocol = ["2026-07-28"]
 output_integrity = "untrusted"        # label of everything the tool returns (ADR-0012)
+output_confidentiality = "private"    # default "private"; "public" only here, never at run time
 
 [sandbox]
 network = "none"                      # "none" | "proxy"
@@ -98,10 +99,24 @@ paths = [{ pointer = "/path", access = "read" }]   # RFC 6901 pointers into the 
 [[action]]
 name = "delete"
 effect = "reversible_if_undo"
+journal = true                        # changes only the paths its pointers name (ADR-0009)
 paths = [{ pointer = "/path", access = "delete" }]
 ```
 
 * A manifest with an action that has no `effect` is **rejected** as a whole.
+* `output_integrity` defaults to `untrusted` and `output_confidentiality` to
+  `private`. Confidentiality is never taken from what a tool returns; a
+  `public` marking in a result is ignored (ADR-0012).
+* `journal = true` states that the action changes only the paths its pointers
+  name, so copying those paths before the call is a complete undo record. It
+  defaults to `false`; without it, a `reversible_if_undo` action is reversible
+  only on paths covered by a snapshot (ADR-0009).
+* **Network makes every action egress-capable.** For a tool with
+  `network = "proxy"`, capd treats every action as egress-capable whatever its
+  declared `effect` (ADR-0005 rule 5): a "read-only" fetch still sends its URL,
+  query, headers and name lookups to a host the model chose. A tool that holds
+  both paths and network can also send any of its paths, so its calls count as
+  private egress unless every one of its paths is marked public.
 * An action the server lists but the manifest does not declare is hidden from
   the model and refused if called.
 * Resources (paths, hosts) are extracted from the arguments with the declared
@@ -122,7 +137,8 @@ has the grant's paths mounted. The launch is:
    read-only `/usr` and the usual symlinks, a fresh `/proc` and minimal `/dev`,
    a private `/tmp`, read-only CA certificates when `network = "proxy"`, and a
    bind (read-only or read-write) for each grant path the tool's actions can use.
-   Nothing from `/run`, `$XDG_RUNTIME_DIR` or the rest of `/home` is visible.
+   Nothing from `/run`, `$XDG_RUNTIME_DIR` or the rest of `/home` is visible,
+   except the tool's own egress socket when `network = "proxy"` (step 4).
    bubblewrap is "not a complete, ready-made sandbox": the protection "is
    entirely determined by the arguments passed" [bwrap], which is why the
    arguments are generated from the grant by one audited function in the
@@ -143,15 +159,24 @@ has the grant's paths mounted. The launch is:
    lower than the manifest's `landlock_min_abi` (default 6, Linux 6.12
    [landlock7]). Landlock's own guidance is best-effort use of newer ABIs; we
    raise the floor because these properties are what we promise.
-4. **Network**: the tool's network namespace has only its own loopback. With
-   `network = "proxy"`, the launcher runs a tiny forwarder on the sandbox's
-   loopback port 3128 to a UNIX socket bound in from the toolhost, and sets
-   `HTTPS_PROXY=http://127.0.0.1:3128`. The **egress proxy** in the toolhost
-   accepts only `CONNECT host:port`, checks the host against the grant's host
-   scope, resolves the name itself, refuses loopback, private (RFC 1918 and
-   unique-local), link-local and multicast addresses unless the grant names that
-   address literally, connects to the address it resolved (no second lookup), and
-   logs each connection. TLS stays end-to-end; the proxy never decrypts.
+4. **Network**: the tool's network namespace has only its own loopback, and so
+   does the tools unit around it (ADR-0004). With `network = "proxy"`, the
+   launcher runs a tiny forwarder on the sandbox's loopback port 3128 to that
+   tool's own socket, `/run/atenia-egress/<tool>.sock`, bound into the sandbox,
+   and sets `HTTPS_PROXY=http://127.0.0.1:3128`. The socket is served by the
+   **egress proxy**, `atenia-egress`, which runs in its own unit of the task
+   (`atenia-egress-<id>.service`), never in the toolhost. It:
+   * learns from taskd, over `Egress1`, the hosts each tool may reach (the
+     grant's host entries whose `tools` include it);
+   * accepts connections on a tool's socket **only while taskd has an allowed
+     call to that tool in flight**;
+   * accepts only `CONNECT host:port`, checks it against that tool's hosts,
+     resolves the name itself through the configured resolver, refuses loopback,
+     private (RFC 1918 and unique-local), link-local and multicast addresses
+     unless the grant names that address literally, connects to the address it
+     resolved (no second lookup), and logs each connection;
+   * then copies bytes in both directions without parsing them. TLS stays
+     end-to-end; the proxy never decrypts.
 
 Why three mechanisms: bubblewrap decides what exists, Landlock decides what may
 be done with what exists (and covers abstract sockets, signals and TCP ports),
@@ -159,15 +184,17 @@ seccomp shrinks the kernel attack surface. Each one covers a mistake in another.
 
 ### The toolhost
 
-* Validates every MCP message against the schema for the negotiated revision,
-  with a size limit per message (default 4 MiB) and a timeout per call (default
-  60 s, overridable per action in the manifest). A server that violates the
-  protocol is killed and the call fails.
-* Before each `tools/call`, extracts the resources and calls capd `Check`
-  (ADR-0005). On `Allow` it forwards the call; on `Deny` or `NeedsDecision` it
-  returns that result to taskd without contacting the tool.
-* Labels each result with the manifest's `output_integrity` and returns it to
-  taskd (ADR-0012).
+* Has no bus and no authority of its own: it runs calls that taskd forwards.
+  taskd calls capd `Check` for each call first (ADR-0005) and forwards only
+  allowed ones, with capd's `check_id` and the **canonical arguments** capd
+  returned. The toolhost places those bytes verbatim as `params.arguments` of
+  the `tools/call` request; it never re-serializes them.
+* Validates every MCP message from a server against the schema for the
+  negotiated revision, with a size limit per message (default 4 MiB) and a
+  timeout per call (default 60 s, overridable per action in the manifest). A
+  server that violates the protocol is killed and the call fails.
+* Returns each result to taskd **without labels**. taskd labels it from the
+  manifest (ADR-0012), so a compromised toolhost cannot launder a result.
 
 ### Consequences
 
@@ -176,11 +203,15 @@ seccomp shrinks the kernel attack surface. Each one covers a mistake in another.
 * Good, because what an action does is declared by whoever installed the tool,
   never by the tool at run time.
 * Good, because a malicious tool can read and write only the grant's paths, can
-  reach only the grant's hosts through the proxy, and cannot see buses, the
-  desktop, other tasks or other processes.
+  reach only its own granted hosts through the proxy, and only during one of its
+  calls, and cannot see buses, the desktop, other tasks or other processes.
+* Good, because the process that parses untrusted MCP output (the toolhost) and
+  the process that holds a host network connection (the egress proxy) are
+  different, and neither reaches a bus.
 * Bad, because hostname-based egress needs a proxy, and tools that ignore
   `HTTPS_PROXY` get no network at all. That fails closed, which is the right
-  direction, but some third-party servers will need configuration.
+  direction, but some third-party servers will need configuration. Tools that
+  open connections outside a call (for example to prefetch) get none either.
 * Bad, because a single server process per tool holds every path the grant gives
   that tool for the task; per-call narrowing is done by capd, not by the kernel.
 * Bad, because a Landlock ABI floor of 6 excludes kernels older than 6.12 for
@@ -191,6 +222,13 @@ seccomp shrinks the kernel attack surface. Each one covers a mistake in another.
 * T020: a test tool cannot read a path outside its grant, cannot open a socket
   without network scope, cannot connect to an abstract UNIX socket or signal a
   process outside its sandbox; a manifest action without `effect` is rejected.
+* T020: from the tools unit and from a sandboxed tool, the system bus,
+  `/run/atenia-llm/llm.sock`, snapperd and an abstract socket created in the
+  host network namespace are unreachable; a network tool reaches no host outside
+  its own host entries, and none at all while no call to it is in flight.
+* T020: the bytes a test server receives as `arguments` equal capd's canonical
+  bytes, including for inputs with duplicate keys (rejected before) and number
+  edge cases.
 * T020: VM scenario with the test tool proves the sandbox inside the real system.
 * T025: malformed MCP messages, oversized messages, symlink and `/proc` escapes.
 

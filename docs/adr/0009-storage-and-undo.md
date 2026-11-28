@@ -79,32 +79,62 @@ fallback**.
 ### Fallback: undo journal
 
 Where the path is not on a snapper-managed btrfs subvolume (the live ISO,
-ext4 installs, removable media):
+ext4 installs, removable media), undo relies on a copy-before-write journal.
+**The journal is written by taskd, outside every task unit, never by a tool**:
 
-* The fs tool copies a file before overwriting, moving or deleting it, into
-  `$XDG_STATE_HOME/atenia/undo/<task>/`, with a manifest entry: original path,
-  SHA-256, mode, owner, timestamps, and the action. Created files are recorded so
-  undo can remove them.
-* The journal has a per-task size limit (default 1 GiB, configurable). The fs
-  tool refuses an action that would exceed it (tool error `undo_capacity`), so
-  nothing irreversible happens silently. The model can then use the explicitly
-  irreversible variant of the action (for example `delete_permanently`), which
-  needs a decision.
-* Undo restores from the journal and verifies checksums; the same conflict check
-  applies.
+* A tool cannot be trusted to journal. A third-party tool may keep no journal at
+  all, and anything written from inside a tool sandbox can be truncated or
+  forged by the code it is meant to undo. Nor can a tool reach the journal
+  directory: the tools unit and the tool sandboxes see only the grant's paths
+  (ADR-0004, ADR-0006), and `$XDG_STATE_HOME/atenia/undo/` is bound into no task
+  unit.
+* Journal coverage applies only to actions whose manifest declares
+  `journal = true` ("this action changes only the paths its pointers name",
+  ADR-0006). For such a call, capd's `Allow` lists the paths to journal
+  (ADR-0005 rule 5). Before forwarding the call, taskd (through `atenia-undo`)
+  copies each of them into `$XDG_STATE_HOME/atenia/undo/<task>/`, with a
+  manifest entry: original path, SHA-256, mode, owner, timestamps, and the
+  action. A path that does not exist yet is recorded so undo can remove what the
+  call creates.
+* taskd opens each path relative to a directory descriptor of the grant's scope
+  entry with `openat2(2)` and `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS` [openat2],
+  so a symlink planted by a tool cannot make taskd copy a file from outside the
+  grant into the journal. A path it cannot open that way is not journaled, and
+  the call is not forwarded (tool error `undo_unavailable`).
+* The journal has a per-task size limit (default 1 GiB, configurable). taskd
+  refuses to forward a call that would exceed it (tool error `undo_capacity`),
+  so nothing irreversible happens silently. The model can then use the
+  explicitly irreversible variant of the action (for example
+  `delete_permanently`), which needs a decision.
+* Every other `reversible_if_undo` call on a path without a snapshot is
+  **irreversible** and needs a decision: in particular any action whose manifest
+  does not declare `journal = true`, whatever the grant says.
+* Undo restores from the journal and verifies each file against the SHA-256
+  that taskd recorded when it copied it; the same conflict check applies.
 
 ### How this feeds the capability check
 
 The manifest declares `reversible_if_undo` for actions such as write, move and
 delete (ADR-0006). When taskd asks capd to issue a grant, it declares the grant's
-`undo` coverage (ADR-0005): the snapper configs and paths it will snapshot, or
-that the journal is in use. taskd takes the pre snapshots after the grant is
-issued and **before** starting the task's units; if a snapshot fails, the units
-are not started. At check time capd treats a `reversible_if_undo` call as
-reversible only if the coverage includes every path of the call; otherwise it is
-irreversible and needs a decision. Anything that leaves the machine (sending,
-publishing, paying) is `irreversible` or `egress` by declaration: no snapshot
-can bring it back.
+`undo` coverage (ADR-0005), **per path**:
+
+* `snapshots`: for each snapper config it will snapshot, the subvolume's path
+  and, as `excluded`, every nested subvolume and other mount below it (from
+  `/proc/self/mountinfo` and the btrfs subvolume list), because a btrfs snapshot
+  does not include nested subvolumes;
+* `journal`: the grant's write roots that are not covered by a snapshot.
+
+taskd takes the pre snapshots after the grant is issued and **before** starting
+the task's units; if a snapshot fails, the units are not started. At check time
+capd treats a `reversible_if_undo` call as reversible only if every path it
+writes, creates or deletes is covered by a snapshot, or by the journal for an
+action declared `journal = true`; otherwise it is irreversible and needs a
+decision. Anything that leaves the machine (sending, publishing, paying) is
+`irreversible` or egress-capable: no snapshot can bring it back.
+
+Snapshots are taken and deleted only by taskd, over the system bus. No task unit
+can reach snapperd (ADR-0004), so a compromised tool cannot delete the pre
+snapshots that make its own changes reversible.
 
 ### Consequences
 
@@ -114,6 +144,13 @@ can bring it back.
   concurrent work safe.
 * Good, because the fallback keeps undo working on the live ISO and on ext4, with
   an honest downgrade to "irreversible" when it cannot.
+* Good, because the journal is written by a component the task cannot reach,
+  and only actions whose manifest promises to change only the named paths count
+  as covered by it.
+* Bad, because the journal only covers the paths a call names. A tool that
+  breaks its manifest's `journal = true` promise, or a compromised toolhost
+  (ADR-0005, residual risk), can change other grant paths that no journal
+  covers; on btrfs the snapshot still covers them, elsewhere it does not.
 * Bad, because per-user home subvolumes are a less common layout; tools that
   expect `/home` as one subvolume (for example some backup scripts) need care.
 * Bad, because undo cannot restore state outside the file system (sent mail,
@@ -128,6 +165,12 @@ can bring it back.
 * T022: a test where the person edits another file during the task proves undo
   does not revert it; a test where the person edits a task-changed file proves
   undo stops with a decision.
+* T022: on ext4, a third-party tool whose `delete` is `reversible_if_undo`
+  without `journal = true` gets `NeedsDecision`; with `journal = true`, taskd's
+  journal restores the file even though the tool kept no journal; a symlink in
+  the grant pointing outside it is not copied.
+* T022: on btrfs, a path inside a nested subvolume of the home is treated as not
+  covered.
 
 ## Pros and Cons of the Options
 
@@ -164,6 +207,8 @@ Sources (retrieved 2026-11-28):
   snapshots of LVM logical volumes with thin-provisioning"):
   <https://github.com/openSUSE/snapper/blob/master/doc/snapper.xml.in>
 * [snapper-readme] <https://github.com/openSUSE/snapper/blob/master/README.md>
+* [openat2] `openat2(2)` (`RESOLVE_BENEATH`, `RESOLVE_NO_SYMLINKS`):
+  <https://man7.org/linux/man-pages/man2/openat2.2.html>
 * [snapper-configs] `snapper-configs(5)` manual source (`ALLOW_USERS`: "List of
   users allowed to operate with the config"; `NUMBER_LIMIT`, `SPACE_LIMIT`,
   `FREE_LIMIT`, `TIMELINE_CREATE`):

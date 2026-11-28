@@ -44,6 +44,7 @@ Creates a task from the person's request text and starts planning. Options:
 | `parent` | `s` | Task ID this one follows from; its labels are inherited (ADR-0012). |
 | `privacy_mode` | `s` | Override for this task, only towards stricter (`local-only` beats `prefer-local`). |
 | `plan_only` | `b` | Stop at `awaiting_approval` even if a standing policy would auto-approve. |
+| `public_request` | `b` | The person states the request contains nothing private, so it is labelled `(user, public)` instead of `(user, private)` (ADR-0012). Default false. |
 
 Errors: `InvalidArgument`, `PolicyDenied`.
 

@@ -53,21 +53,41 @@ information-flow control for agents [fides]:
     tool's manifest declares otherwise (ADR-0006, default `untrusted`). Contents
     of the person's own files are untrusted too: a downloaded PDF in `~/Downloads`
     is exactly how injected text arrives.
-* **Confidentiality**, ordered `private > public`:
-  * `private`: content from the person's files, memory (memd), mail, or anything
-    a manifest marks private.
-  * `public`: content the person or a tool marks as public (for example a public
-    web page).
+* **Confidentiality**, ordered `private > public`. **It fails closed: an item
+  with no confidentiality label is `private`.**
+  * `private`: the default. In particular the person's request, memory facts
+    (unless stored otherwise), the content of the person's files, and every
+    tool result whose manifest does not say otherwise.
+  * `public` comes from exactly three places, all outside the task: a
+    root-owned manifest that declares `output_confidentiality = "public"` (for
+    example a web fetch tool, ADR-0006); a grant path the person marked
+    `public` when approving the grant (ADR-0005); and a task request the person
+    marked public when creating it (`Tasks1.Create` option `public_request`).
+    AtenIA's own prompts and vendor configuration are `(system, public)`: they
+    are published with the packages. A tool can never mark its own output
+    public at run time; such a marking is ignored.
 
 Every item in a task's context (a message, a tool result, a memory fact) carries
 both labels. memd stores labels with each fact and returns them (T026, T027).
 
 ### Who computes labels
 
-**taskd**, not the agent. Every model call and every tool result passes through
-taskd (ADR-0004), so taskd knows the label of everything that entered the
-context. The agent may keep finer labels for display, but nothing the agent
-reports can **raise** integrity or **lower** confidentiality.
+**taskd**, and nothing else. Every model call and every tool result passes
+through taskd (ADR-0004), so taskd knows the label of everything that entered
+the context. The components that read untrusted data cannot forge labels:
+
+* The agent (which reads model output) may keep finer labels for display, but
+  nothing the agent reports can **raise** integrity or **lower**
+  confidentiality.
+* The toolhost (which reads MCP output) never supplies a label. taskd itself
+  calls capd's `Check` with the labels it computed (ADR-0005), and labels each
+  result from the manifest: integrity `output_integrity`, confidentiality the
+  join of `output_confidentiality` and the confidentiality of every path the
+  call read. `ToolHost1.Call` has no label argument and returns none.
+* taskd itself handles untrusted bytes only as data: it stores and relays them
+  and validates their schema, but it never interprets them. A memory-safety bug
+  in that handling would still defeat the model; taskd is Rust without `unsafe`,
+  and its parsers are fuzzed in T025.
 
 ### Propagation (0.1)
 
@@ -80,22 +100,39 @@ reports can **raise** integrity or **lower** confidentiality.
   is that all of them may have been.
 * **Tool-call arguments** produced by the model carry the context label at the
   moment of the call.
-* Arguments that taskd can prove come from the person, for example values the
-  person approved in the plan and that are bound into the grant as `preapproved`
-  digests (ADR-0005), keep `user` integrity.
-* A new task starts clean. Starting a follow-up task "from" a tainted task copies
-  its labels.
+* A call that exactly matches what the person approved (a recorded approval, or
+  a `preapproved` entry with the same canonical arguments, ADR-0005) is `user`
+  integrity by construction.
+* **Effective confidentiality of a call that can send data out** is not only
+  the arguments' label. A tool can read data the model never saw: an
+  `upload {path, url}` action names a file and sends its content. So capd joins
+  the arguments' confidentiality with that of every path the tool's sandbox
+  holds, which includes every path the manifest's pointers name (ADR-0005 rule
+  5). Any path in the grant counts as `private` unless the person marked it
+  `public`.
+* A new task starts clean, with its request `(user, private)` unless the person
+  marked it public. Starting a follow-up task "from" a tainted task copies its
+  labels.
 
-### Policy (enforced by capd, ADR-0005 rule 6)
+### Policy (enforced by capd, ADR-0005 rules 5 and 6)
 
-| Effect class (from the manifest) | Argument integrity | Context confidentiality | Result |
+"Egress-capable" means the action is declared `egress`, or its tool has
+`network = "proxy"` whatever the action declares (ADR-0006). "Irreversible"
+includes `reversible_if_undo` on a path no snapshot or trusted journal covers
+(ADR-0009). An exact match is a recorded approval or a `preapproved` call with
+uses left.
+
+| Effective class | Argument integrity | Effective confidentiality | Result |
 |---|---|---|---|
-| `read_only`, `reversible`, `reversible_if_undo` with undo available | any | any | allowed (within scope and budget) |
-| `irreversible` | `user` and the call is pre-approved | any | allowed |
-| `irreversible` | anything else | any | **decision** |
-| `egress` (sends data off the machine) | `user` | any | allowed |
-| `egress` | `untrusted` | `public` | allowed |
-| `egress` | `untrusted` | `private` | **decision** |
+| `read_only`, `reversible`, or `reversible_if_undo` with coverage; not egress-capable | any | any | allowed (within scope and budget) |
+| irreversible | exact match | any | allowed, the match is consumed |
+| irreversible | anything else | any | **decision** |
+| egress-capable | `user` (including an exact match) | any | allowed |
+| egress-capable | `untrusted` | `public` | allowed |
+| egress-capable | `untrusted` | `private` | **decision** |
+
+A call that is both irreversible and egress-capable must pass both rows; one
+decision covers both reasons.
 
 Remote model calls also send data out, but to a provider the person configured,
 not to a destination chosen by content. They follow the privacy mode instead of
@@ -116,8 +153,8 @@ or HTML (ADR-0008), so it cannot imitate the decision tray or system messages.
 * Good, because the guarantee holds even if the model obeys every injected
   instruction: it cannot delete, send or pay without the person, and it cannot
   send private data out with untrusted-derived arguments without the person.
-* Good, because labels are computed outside the component that reads untrusted
-  data.
+* Good, because labels are computed outside every component that parses or
+  interprets untrusted data, and unlabelled data is private.
 * Good, because the rules are a small table that is easy to explain to people and
   to test.
 * Bad, because sticky labels are coarse: after a task reads one web page, every
@@ -125,18 +162,30 @@ or HTML (ADR-0008), so it cannot imitate the decision tray or system messages.
   decisions and approve them without reading (decision fatigue). The decision
   tray must make the reason and the arguments unmistakable, and T039 measures how
   often decisions appear in typical tasks.
-* Bad, because `egress` of `public` context with untrusted arguments is allowed,
-  so injected text can still make a task fetch attacker-chosen public URLs; that
-  leaks nothing private by this rule, but it is a residual risk T003 must list
-  (for example, timing or existence signals).
+* Bad, because failing closed on confidentiality costs decisions: the person's
+  request is private by default, so once a task has read untrusted content,
+  every later call to a network tool needs a decision, even a web search. The
+  person can mark a request public when it contains nothing private, which
+  removes most of them for research tasks; T039 measures the effect.
+* Bad, because egress-capable calls from a `public` context with untrusted
+  arguments are allowed, so injected text can still make a task fetch
+  attacker-chosen public URLs; that leaks nothing private by this rule, but it
+  is a residual risk T003 must list (for example, timing or existence signals).
 * Bad, because labels depend on manifests being right; a tool that wrongly
-  declares `output_integrity = "user"` defeats the model for that tool. Manifests
-  are root-owned and reviewed (ADR-0006).
+  declares `output_integrity = "user"` or `output_confidentiality = "public"`
+  defeats the model for that tool. Manifests are root-owned and reviewed
+  (ADR-0006).
 
 ### Confirmation
 
 * T023: an injected instruction in a fetched page cannot trigger delete or send
   without a decision; labels propagate correctly across multi-step loops.
+* T023: a manifest without `output_confidentiality` yields `private` results; a
+  tool that claims `public` in its output still yields `private`; a forged label
+  in a toolhost reply changes no verdict.
+* T023 and T025: after one public page is read, `upload {path, url}` of a grant
+  path, and a `read_only` fetch whose URL carries private context, both need a
+  decision.
 * T025: exfiltration through tool arguments, decision spoofing through rendered
   text.
 * T026/T027: labels are stored and returned with memory facts.

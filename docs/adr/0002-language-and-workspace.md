@@ -66,6 +66,7 @@ crates/
   atenia-capd/             capability broker (binary, system service)
   atenia-routerd/          model router (binary)
   atenia-toolhost/         MCP host and sandbox launcher (binary)
+  atenia-egress/           egress proxy for one task (binary, ADR-0006)
   atenia-tools/            built-in MCP tool servers (one binary per tool)
   atenia-undo/             snapshots and undo journal (library + helper)
   atenia-memd/             personal memory (binary)

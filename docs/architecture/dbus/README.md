@@ -12,7 +12,7 @@ in the same pull request.
 | `org.atenia.Capabilities1` | system | `atenia-capd` | [Capabilities1.md](Capabilities1.md) |
 | `org.atenia.Router1` | session | `atenia-routerd` | [Router1.md](Router1.md) |
 | `org.atenia.Memory1` | session | `atenia-memd` | [Memory1.md](Memory1.md) |
-| `org.atenia.TaskRuntime1`, `org.atenia.ToolHost1` | peer-to-peer | `atenia-taskd` | [internal.md](internal.md) (internal, may change between releases) |
+| `org.atenia.TaskRuntime1`, `org.atenia.ToolHost1`, `org.atenia.Egress1` | peer-to-peer | `atenia-taskd` | [internal.md](internal.md) (internal, may change between releases) |
 
 ## Notation
 
@@ -60,8 +60,9 @@ string.
 | Streams and bulk data | `h` | The caller passes a file descriptor (usually a pipe's write end); the service writes JSON Lines to it and closes it. |
 
 Security-relevant inputs that capd evaluates are plain D-Bus types or JSON that
-capd itself parses and canonicalizes; capd never trusts a digest or a resource
-list computed by its caller (ADR-0005).
+capd itself parses strictly (I-JSON) and canonicalizes; capd never trusts a
+digest or a resource list computed by its caller, and the canonical bytes it
+returns are the ones that run (ADR-0005).
 
 ### Signals
 
@@ -91,7 +92,6 @@ drafts:
 | `BindingMismatch` | A decision was answered for arguments other than the ones bound to it. |
 | `Expired` | Grant or decision past its expiry. |
 | `Revoked` | Grant revoked. |
-| `NotAttached` | Grant used by a connection that is not attached to it. |
 | `BudgetExhausted` | A budget dimension is used up. |
 | `Unavailable` | A dependency (local model, provider, snapper) is not available. |
 | `PolicyDenied` | The person's policy (for example `local-only`) forbids it. |
@@ -99,8 +99,8 @@ drafts:
 ### Who may call
 
 * Session-bus services accept calls from the session user. Task processes never
-  reach the session bus (ADR-0004), so "a task called it" cannot happen there;
-  task requests arrive through taskd.
+  reach the session bus or the system bus (ADR-0004), so "a task called it"
+  cannot happen there; task requests arrive through taskd.
 * capd's per-method rules are in [Capabilities1.md](Capabilities1.md).
 
 ### Activation and policy files (T010, T012, T015, T019, T026)

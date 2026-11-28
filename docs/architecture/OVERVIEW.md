@@ -45,10 +45,11 @@ zbus (ADR-0003).
 
 | Component | Runs as | Talks over | Responsibility |
 |---|---|---|---|
-| `atenia-taskd` | systemd user service | session bus `org.atenia.Tasks1`, `org.atenia.Decisions1`; peer-to-peer to each task | Task lifecycle: create, plan, run, wait for decisions, cancel, undo. Starts each task as transient units (ADR-0004). Sees all traffic of a task and computes its taint labels (ADR-0012). Persistent (SQLite under `$XDG_STATE_HOME/atenia`), survives restarts. |
-| `atenia-agent` | `atenia-agent-<id>.service`, transient user unit in the task's slice | peer-to-peer `TaskRuntime1` with taskd only | The agent loop for one task: model call → tool call → observation → … under the task's budget. No network, no home, no buses (ADR-0004). |
-| `atenia-toolhost` | `atenia-tools-<id>.service`, transient user unit in the task's slice | peer-to-peer `ToolHost1` with taskd; system bus to capd; MCP over stdio to tools | Runs tool servers, each under bubblewrap, Landlock and seccomp in an empty network namespace, with network only through its egress proxy. Checks every call with capd first (ADR-0006). |
-| `atenia-capd` | systemd system service, user `atenia-capd` | system bus `org.atenia.Capabilities1` | Capability broker: issues, attaches, checks and revokes grants; applies the irreversibility and taint policy; asks polkit for privileged grants; writes the audit log. Identifies callers by pidfd and systemd unit (ADR-0003, ADR-0005). |
+| `atenia-taskd` | systemd user service | session bus `org.atenia.Tasks1`, `org.atenia.Decisions1`; system bus to capd; peer-to-peer to each task | Task lifecycle: create, plan, run, wait for decisions, cancel, undo. Starts each task as transient units (ADR-0004). Sees all traffic of a task, computes its taint labels (ADR-0012), checks every tool call with capd and forwards only allowed ones, and writes the undo journal (ADR-0009). Persistent (SQLite under `$XDG_STATE_HOME/atenia`), survives restarts. |
+| `atenia-agent` | `atenia-agent-<id>.service`, transient user unit in the task's slice | peer-to-peer `TaskRuntime1` with taskd only | The agent loop for one task: model call → tool call → observation → … under the task's budget. No network, no home, no buses, no `/run`, its own PID namespace and a Landlock domain, so it cannot see or reach any other process (ADR-0004). |
+| `atenia-toolhost` | `atenia-tools-<id>.service`, transient user unit in the task's slice | peer-to-peer `ToolHost1` with taskd; MCP over stdio to tools | Runs the calls taskd forwards, on tool servers each under bubblewrap, Landlock and seccomp. No buses, no `/run`, never the host network; tools reach the network only through the egress proxy (ADR-0006). |
+| `atenia-egress` | `atenia-egress-<id>.service`, transient user unit in the task's slice, only with host scopes | peer-to-peer `Egress1` with taskd; HTTPS `CONNECT` to granted hosts | Outbound half of the egress proxy: each tool reaches only its own granted hosts, only while one of its calls is in flight (ADR-0006). |
+| `atenia-capd` | systemd system service, user `atenia-capd` | system bus `org.atenia.Capabilities1` | Capability broker: issues, checks and revokes grants; applies the irreversibility and taint policy; asks polkit for privileged grants; writes the audit log. Accepts issue, check and approval only from taskd's unit (and model checks from routerd's), identified by pidfd (ADR-0003, ADR-0005). |
 | `atenia-routerd` | systemd user service | session bus `org.atenia.Router1`; system bus to capd | Chooses the model for each call from task class, confidentiality, privacy mode and local self-check; records every routing decision. Adapters: OpenAI-compatible Chat Completions, Anthropic Messages API, local, mock. Keys encrypted with `systemd-creds --user` (ADR-0007). |
 | `atenia-llm` | systemd system service, user `atenia-llm` | HTTP on the UNIX socket `/run/atenia-llm/llm.sock` only; no network | Local model runtime (llama.cpp `llama-server`), CPU, Vulkan or CUDA. Model chosen by hardware tier (ADR-0007). |
 | `atenia-memd` | systemd user service | session bus `org.atenia.Memory1` | Personal memory: entities and facts with provenance and labels; vector search; forgetting and export. Tasks reach it only through taskd. |
@@ -57,9 +58,10 @@ zbus (ADR-0003).
 | `atenia-shell` | GTK4 + gtk4-layer-shell client on labwc, login through greetd | session bus | Four surfaces: task board, decision tray, generated surfaces per task, expandable trace. Renders untrusted text as plain text and results from a declarative schema only. Classic windows remain available ("manual mode") (ADR-0008). |
 
 Each running task is a slice `app-atenia-task-<id>.slice` with the budget's
-memory, CPU and process limits, containing the agent and tools services
+memory, CPU and process limits, containing the agent, tools and egress services
 (diagram: [task execution](diagrams/task-execution.svg)). Task processes never
-reach the session bus, the user's systemd manager or the Wayland socket.
+reach the session bus, the system bus, the user's systemd manager, the Wayland
+socket, the cgroup file system or any process outside their own unit.
 
 ## 4. Paths (FHS and XDG)
 
@@ -108,23 +110,31 @@ per person's home (`@home/<user>`), `@snapshots`, and `@var_log` and
 write access runs, snapper takes a pre snapshot of the affected config
 (`home-<user>` or `root`), and a post snapshot when it ends. Undo restores only
 the files the task changed, and stops with a decision if the person changed them
-since. Where btrfs is not available (the live ISO, ext4), the fs tool keeps an
-undo journal (copy before write) with a size limit; what cannot be undone is
-treated as irreversible. `atenia-ctl task undo <id>` reverts a task.
+since. Where btrfs is not available (the live ISO, ext4), taskd keeps an undo
+journal (copy before write, outside every task unit) with a size limit, for
+actions whose manifest declares they change only the paths they name; what
+cannot be undone is treated as irreversible. `atenia-ctl task undo <id>` reverts a task.
 
 ## 7. Security model (summary)
 
 The full threat model lives in `docs/security/THREAT_MODEL.md` (T003). In short:
 
 - **Grants** (ADR-0005): default deny, never widened, checked per call by capd
-  outside the user's trust domain; a task cannot issue or approve anything.
-- **Containment** (ADR-0004, ADR-0006): the agent has no file, network or bus
-  access; tools see only the grant's paths and hosts, under bubblewrap, Landlock
-  and seccomp; nothing in a task reaches the session bus or the desktop.
+  outside the user's trust domain; a task cannot issue or approve anything, and
+  each approval allows its exact call once.
+- **Containment** (ADR-0004, ADR-0006): the agent has no file, network, bus or
+  process access; tools see only the grant's paths, and reach only their granted
+  hosts through the egress proxy during their own calls, under bubblewrap,
+  Landlock and seccomp. No task process reaches a bus, the desktop, the cgroup
+  file system or another process of the person: `/run` is empty, each unit has
+  its own PID namespace and a Landlock domain. The residual risk is stated
+  honestly: a toolhost compromised by a malicious tool server can act within the
+  grant without decisions (ADR-0005); T003 lists it.
 - **Labels** (ADR-0012): integrity and confidentiality labels, computed by taskd
-  and sticky per task; irreversible actions after untrusted content, and private
-  data leaving after untrusted content, need a decision bound to the exact
-  arguments.
+  only, sticky per task, private unless a trusted source says public;
+  irreversible actions after untrusted content, and private data leaving after
+  untrusted content (including what a network tool can read), need a decision
+  bound to the exact canonical arguments.
 - **Audit**: every grant operation and check is logged to the journal with
   structured fields, written by capd's own unit.
 - **Secrets**: provider keys encrypted with systemd credentials, never logged.

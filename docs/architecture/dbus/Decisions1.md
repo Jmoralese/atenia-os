@@ -15,7 +15,7 @@ when it concerns an action, a **binding** to the exact call it would allow
 | Kind | Raised when | Approving does |
 |---|---|---|
 | `grant` | A task's plan and proposed grant are ready. | taskd asks capd to issue the grant; the task starts. |
-| `action` | capd answered `NeedsDecision` for a call (irreversible, or private egress from untrusted context, ADR-0012). | taskd calls `Capabilities1.RecordApproval` for the bound digest; the call runs once. |
+| `action` | capd answered `NeedsDecision` for a call (irreversible, or private egress from untrusted context, ADR-0012). | taskd calls `Capabilities1.RecordApproval` with that verdict's `check_id`; capd allows the call with the bound digest once. |
 | `escalation` | routerd would send private content to a remote provider under `prefer-local` (ADR-0007). | That one call may go to the named provider. |
 | `undo_conflict` | Undo found files changed after the task (ADR-0009). | The chosen option applies to the listed files. |
 
@@ -64,8 +64,8 @@ screen, so they never contain arguments.
 | `Reasons` | `as` | Codes: `irreversible`, `untrusted_origin`, `private_egress`, `remote_escalation`, `grant_approval`, `undo_conflict`. |
 | `Options` | `a(sssb)` | `(option_id, label, description, recommended)`. `approve` and `deny` always exist for `grant`, `action` and `escalation`. |
 | `Recommendation` | `s` | The recommended `option_id`, with the reason in that option's description. |
-| `Binding` | `a{sv}` | For `action`: `grant_id` `s`, `tool` `s`, `action` `s`, `args_digest` `s`. For `grant`: `grant_request_digest` `s`. For `escalation`: `provider` `s`, `model` `s`, `call_id` `s`. |
-| `Arguments` | `s` | For `action`: the exact arguments as canonical JSON (RFC 8785), the same bytes the digest covers. For `grant`: the proposed grant. Clients display them verbatim as plain text. |
+| `Binding` | `a{sv}` | For `action`: `grant_id` `s`, `tool` `s`, `action` `s`, `args_digest` `s`, `check_id` `s`. For `grant`: `grant_request_digest` `s`. For `escalation`: `provider` `s`, `model` `s`, `call_id` `s`. |
+| `Arguments` | `s` | For `action`: the exact arguments as canonical JSON (RFC 8785), the bytes capd returned, digested and will let run. For `grant`: the proposed grant as canonical JSON, including every preapproved call with its tool, action, full canonical arguments and number of `uses`, never a bare digest. `grant_request_digest` is the SHA-256 of these bytes. Clients display them verbatim as plain text. |
 | `Highlights` | `a(ss)` | `(json_pointer, origin)`: argument values that appeared in untrusted content, and where from, so the shell can mark them. |
 
 ### Methods

@@ -19,7 +19,9 @@ task execute?
 * **Reuse the init system** for process lifetime, limits and logging instead of
   writing a process supervisor (hard limit 6).
 * **Containment**: code that runs for a task, and the tools it uses, must not
-  gain more authority than the grant gives (ADR-0005).
+  gain more authority than the grant gives (ADR-0005). In particular, no task
+  process may reach a bus, the desktop, the user's service manager, another
+  process of the person, or the cgroup file system.
 * **Clean cancellation**: stopping a task must stop every process it started.
 * **Observability**: `systemctl --user status` and `journalctl --user` should
   show what a task is doing and what limits it has.
@@ -38,7 +40,7 @@ task execute?
 
 Chosen option: **1, transient units in the user service manager, one slice per
 task**, because it reuses systemd for lifetime, limits, logs and cancellation,
-needs no privileged component, and lets us split each task into two units with
+needs no privileged component, and lets us split each task into units with
 different confinement.
 
 ### Shape of a running task
@@ -53,9 +55,10 @@ instance [sd-dbus]) to create:
 
 | Unit | Contains | Purpose |
 |---|---|---|
-| `app-atenia-task-<id>.slice` | both services below | Budget limits for the whole task. |
+| `app-atenia-task-<id>.slice` | the services below | Budget limits for the whole task. |
 | `atenia-agent-<id>.service` | `atenia-agent` | The agent loop. Talks only to taskd. |
-| `atenia-tools-<id>.service` | `atenia-toolhost` and the sandboxed tool servers | Runs tool calls after capd allows them. |
+| `atenia-tools-<id>.service` | `atenia-toolhost` and the sandboxed tool servers | Runs the tool calls that taskd forwards after capd allowed them. |
+| `atenia-egress-<id>.service` | `atenia-egress` | Outbound half of the egress proxy (ADR-0006). Started only when the grant has host scopes. |
 
 * **Task IDs** are lowercase ULIDs (26 characters of Crockford base32, no
   dashes). A dash in a slice name means nesting: `app-atenia-task-<id>.slice`
@@ -71,58 +74,146 @@ instance [sd-dbus]) to create:
 * **Wall time** is `RuntimeMaxSec=` on the agent service. When it expires
   systemd stops the unit and reports `Result=timeout`; taskd maps that to the
   task state `timed_out`.
-* The tools service has `BindsTo=` and `After=` on the agent service, so it never
-  outlives the agent.
-* Both services have `CollectMode=inactive-or-failed`, so finished units do not
-  accumulate; taskd stores the outcome first.
+* The tools and egress services have `BindsTo=` and `After=` on the agent
+  service, so they never outlive the agent.
+* All services have `Type=exec` and `CollectMode=inactive-or-failed`, so
+  finished units do not accumulate; taskd stores the outcome first.
 
 ### Communication
 
 * taskd creates a connected `AF_UNIX` socket pair per service and passes one end
   as the service's standard input and output, using the transient-unit
   properties `StandardInputFileDescriptor` and `StandardOutputFileDescriptor`,
-  as `systemd-run --pipe` does [sd-run-src]. Standard error goes to the journal.
+  as `systemd-run --pipe` does [sd-run-src]. Standard error goes to the journal;
+  task services log there, because the journal's own sockets under `/run` are
+  hidden from them (below).
 * Over that socket runs a **peer-to-peer D-Bus** connection (ADR-0003):
   `org.atenia.TaskRuntime1` between taskd and the agent, `org.atenia.ToolHost1`
-  between taskd and the toolhost (see
-  [internal interfaces](../architecture/dbus/internal.md)).
-* The agent asks taskd for model calls (forwarded to routerd), tool calls
-  (forwarded to the toolhost), and decisions; it reports trace events. taskd is
-  the single place that sees all traffic of a task, which is what lets it compute
-  taint labels outside the agent (ADR-0012).
-* The toolhost additionally talks to capd on the system bus (ADR-0005) and checks
-  every call there before running it.
+  between taskd and the toolhost, `org.atenia.Egress1` between taskd and the
+  egress proxy (see [internal interfaces](../architecture/dbus/internal.md)).
+* **The peer's identity comes from construction**, not from the socket: taskd
+  created the pair and gave the other end only to the unit it started.
+  `SO_PEERCRED` and `SO_PEERPIDFD` on a `socketpair(2)` return the credentials
+  "in effect at the time of the call to ... socketpair(2)" [unix7], that is,
+  taskd's own, so they say nothing about the unit and are not used for this.
+* The agent asks taskd for model calls (forwarded to routerd), tool calls,
+  and decisions; it reports trace events. For each tool call **taskd itself**
+  calls capd's `Check` with the labels it computed, and forwards only allowed
+  calls to the toolhost, with the canonical arguments capd returned (ADR-0005).
+  taskd is the single place that sees all traffic of a task, which is what lets
+  it compute taint labels outside every component that reads untrusted data
+  (ADR-0012).
+* **No task unit talks to capd or to any other bus.** The toolhost receives the
+  grant's scope from taskd and never sees the system bus.
 
 ### Confinement
 
-Both services get a baseline of systemd hardening: `NoNewPrivileges=yes`,
-`PrivateTmp=yes`, `ProtectSystem=strict`, `ProtectHome=tmpfs`,
-`LockPersonality=yes`, `RestrictRealtime=yes`, `RestrictSUIDSGID=yes`,
-`MemoryDenyWriteExecute=yes` (agent only; tools may embed JITs),
-`SystemCallArchitectures=native`, an empty environment except what taskd sets,
-and `InaccessiblePaths=%t` (the user's runtime directory).
+Every task service gets the same baseline. Settings marked † are documented as
+available in per-user managers only together with a user namespace: systemd then
+enables `PrivateUsers=` implicitly, which "requires unprivileged user namespaces
+support to be enabled in the kernel" [sd-exec]. AtenIA OS requires unprivileged
+user namespaces; bubblewrap needs them too, since its setuid mode was removed
+upstream [bwrap].
 
-`%t` hides the session bus socket, the user manager's private socket, and the
-Wayland and PipeWire sockets. **This is the key containment rule:** a process
+| Setting | Why |
+|---|---|
+| `NoNewPrivileges=yes`, `RestrictSUIDSGID=yes`, `LockPersonality=yes`, `RestrictRealtime=yes`, `SystemCallArchitectures=native`, `UMask=0077` | Standard hardening. |
+| `ProtectSystem=strict`†, `ProtectHome=tmpfs`†, `PrivateTmp=yes`† | Read-only system, empty home, private `/tmp` (which also hides the path-based X11 socket `/tmp/.X11-unix/X0`). |
+| `TemporaryFileSystem=/run`† | Empty `/run`. Hides the system bus (`/run/dbus`), the user's runtime directory `/run/user/<uid>` (session bus, the user manager's private socket, Wayland and PipeWire sockets), `/run/atenia-llm/llm.sock`, and systemd's Varlink and journal sockets under `/run/systemd`. Only what a unit needs is bound back (table below). |
+| `PrivatePIDs=yes` | Own PID namespace with its own `/proc`, which shows only the unit's processes (systemd 257 or later) [sd-exec]. |
+| `InaccessiblePaths=/sys/fs/cgroup`† | No access to the cgroup file system (see below). |
+| `ProtectKernelTunables=yes`†, `ProtectKernelModules=yes`†, `ProtectKernelLogs=yes`†, `ProtectHostname=yes`†, `ProtectClock=yes`†, `PrivateIPC=yes`† | Read-only `/proc/sys` and `/sys`, no module loading, no kernel log, private UTS and IPC namespaces. |
+| An empty environment except what taskd sets | No inherited `DBUS_SESSION_BUS_ADDRESS`, `WAYLAND_DISPLAY` or `XDG_RUNTIME_DIR`. |
+| `ExecStart=/usr/lib/atenia/atenia-sandbox-exec ...` | A **Landlock domain** on the service's main process, before `exec` (below). |
+
+`%t` (the runtime directory) is the reason for the strongest rule: **a process
 that can reach the session bus can call `StartTransientUnit` on the user's
-systemd manager and run anything outside every AtenIA limit. A process that can
-reach the Wayland socket can read or inject input into the desktop.
+systemd manager and run anything outside every AtenIA limit**, and a process
+that can reach the Wayland socket can read or inject input into the desktop.
+`TemporaryFileSystem=/run` removes both, together with every other socket under
+`/run`.
+
+**Other processes of the person.** Task services run as the person's uid, so
+without further measures `/proc` would list the shell, taskd and labwc, and a
+same-uid process may follow `/proc/<pid>/root` and `/proc/<pid>/cwd` into
+another process's mount namespace: dereferencing them "is governed by a ptrace
+access mode `PTRACE_MODE_READ_FSCREDS` check" [proc-root], which Yama
+`ptrace_scope=1` does not restrict. That would reach the whole home and
+`/run/user/<uid>/bus` despite the settings above, and `kill(2)` of taskd would be
+possible. Two independent layers close it:
+
+1. **PID namespace** (`PrivatePIDs=yes`): processes outside the unit have no
+   PID in its namespace, so there is no `/proc/<pid>` to open and no PID to
+   signal. `ProtectProc=` and `ProcSubset=` would add little and are not
+   available: both are documented as "only available for system services"
+   [sd-exec].
+2. **Landlock domain** (ABI 6 or later, the floor set in ADR-0006):
+   `atenia-sandbox-exec` restricts the main process before `exec` with
+   `LANDLOCK_SCOPE_SIGNAL` and `LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET`. Every
+   Landlock domain also restricts ptrace-class access: "the tracee must be in a
+   sub-domain of the tracer" [landlock-doc], and the kernel's ptrace access check
+   calls the LSM hook `security_ptrace_access_check()` [ptrace2], which covers
+   `/proc/<pid>/root`, `cwd`, `fd`, `environ` and `mem` of processes outside the
+   domain. The agent's and the egress proxy's domains also handle file-system
+   access (read-only `/usr` and the few files they need). The toolhost's domain
+   handles **no** file-system access, because Landlock forbids `mount(2)` and
+   `pivot_root(2)` to threads restricted on file systems [landlock-doc], and
+   bubblewrap needs both; its tool servers get their own nested file-system
+   domain (ADR-0006).
+
+**Cgroup file system.** `ProtectSystem=strict` leaves `/sys` writable, and
+`ProtectKernelTunables=` deliberately keeps `/sys/fs/cgroup` writable (systemd
+leaves that path to `ProtectControlGroups=`) [sd-namespace-src]. The person's uid
+owns the delegated subtree of `user@<uid>.service`, so without further measures a
+task process could write its PID into the `cgroup.procs` of
+`atenia-taskd.service` (it has write access to the common ancestor, which is what
+the kernel requires [cgroup-v2]): it would escape the slice's limits and be
+classified as taskd by capd. The control:
+
+* `InaccessiblePaths=/sys/fs/cgroup`† hides the hierarchy. Without a path there
+  is also no directory descriptor for `clone3(CLONE_INTO_CGROUP)`.
+* `ProtectControlGroups=` is **not** relied on: its documentation says it "is
+  not supported for services running in per-user instances of the service
+  manager" [sd-exec], although systemd's source lists the cgroup mount among the
+  settings that imply `PrivateUsers=` in user managers [sd-exec-src]. T013 checks
+  whether `ProtectControlGroups=strict` is honoured by the pinned systemd and
+  adds it as an extra layer only if it is.
+* A new `cgroup2` mount does not help an attacker. Mounting it needs
+  `CAP_SYS_ADMIN` in the user namespace that owns the current cgroup namespace,
+  so a task process must first create its own cgroup namespace, which is rooted
+  at its own cgroup; migrations need "both the source and destination cgroups"
+  to be "reachable from the namespace of the process which is attempting the
+  migration" [cgroup-v2]. The agent cannot create namespaces at all.
+* Mounts inherited from a more privileged mount namespace are locked in a less
+  privileged one and cannot be unmounted or remounted read-write to reveal what
+  is beneath [mount-ns]; T013 tests this for bubblewrap inside the tools unit.
 
 Per service:
 
-| Setting | Agent | Tools |
-|---|---|---|
-| Network | `PrivateNetwork=yes`, `RestrictAddressFamilies=AF_UNIX` | `PrivateNetwork=yes` unless the grant has host scopes; tool servers always get an empty network namespace and reach the network only through the egress proxy (ADR-0006) |
-| Home | empty tmpfs | empty tmpfs plus `BindPaths=` / `BindReadOnlyPaths=` for exactly the paths in the grant |
-| System bus | `InaccessiblePaths=/run/dbus` | allowed (needs capd) |
-| Namespaces | `RestrictNamespaces=yes` | user, mount, pid, net, ipc, uts allowed (bubblewrap needs them) |
-| System calls | `SystemCallFilter=@system-service` | `@system-service @mount`, tuned by T020 |
+| Setting | Agent | Tools | Egress |
+|---|---|---|---|
+| Network | `PrivateNetwork=yes`, `RestrictAddressFamilies=none` | `PrivateNetwork=yes` **always**, `RestrictAddressFamilies=AF_UNIX` | host network namespace, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`; Landlock TCP `connect` only to port 53 and the grant's ports, no TCP `bind` |
+| Home | empty tmpfs | empty tmpfs plus `BindPaths=` / `BindReadOnlyPaths=` for exactly the paths in the grant | empty tmpfs |
+| Bound back into `/run` | nothing | `%t/atenia/egress/<id>/` at `/run/atenia-egress` (only with host scopes) | `%t/atenia/egress/<id>/` at `/run/atenia-egress`; `/run/systemd/resolve/stub-resolv.conf` read-only |
+| Namespaces | `RestrictNamespaces=yes` | user, mount, pid, net, ipc, uts, cgroup allowed (bubblewrap needs them) | `RestrictNamespaces=yes` |
+| System calls | `SystemCallFilter=@system-service` | `@system-service @mount`, tuned by T020 | `@system-service` |
+| `MemoryDenyWriteExecute=` | yes | no (tools may embed JITs) | yes |
 
-In the user manager, file-system namespacing and `PrivateNetwork=` are available
-only together with a user namespace: systemd enables `PrivateUsers=`
-implicitly, which "requires unprivileged user namespaces support to be enabled in
-the kernel" [sd-exec]. AtenIA OS requires unprivileged user namespaces; bubblewrap
-needs them too, since its setuid mode was removed upstream [bwrap].
+* The **agent** has no file, network, bus or process access: it holds only its
+  socket to taskd. Its address-family list is `none` [sd-exec], because it never
+  creates a socket.
+* The **tools** unit never shares the host network namespace. Abstract UNIX
+  sockets belong to a network namespace, so the host's (for example Xwayland's
+  `@/tmp/.X11-unix/X0`) are unreachable from it, and `LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET`
+  blocks them a second time. The only way out of it is the per-tool sockets in
+  `/run/atenia-egress`.
+* The **egress** unit is the only task unit in the host network namespace. It
+  runs AtenIA's own small proxy, which reads one `CONNECT` line per connection
+  and then copies bytes without parsing them; it never sees tool output or MCP.
+  Its Landlock domain blocks abstract sockets and limits TCP ports; the address
+  filtering (no loopback, private or link-local destinations except the
+  configured resolver) is done by the proxy itself (ADR-0006), because
+  `IPAddressDeny=` is not available to unprivileged user managers.
 
 ### Lifecycle
 
@@ -135,6 +226,13 @@ needs them too, since its setuid mode was removed upstream [bwrap].
 | Person cancels | taskd calls `StopUnit` on the slice | `cancelled` |
 | taskd dies | the socket closes; the agent exits | `interrupted` on taskd restart |
 
+* Each service's main process is PID 1 in its namespace. It must install
+  handlers for the signals it expects (PID 1 ignores signals without one) and
+  the toolhost must reap its children. `PrivatePIDs=` is not supported with
+  `Type=forking` [sd-exec], which these units do not use.
+* For monitoring, taskd reads each unit's `MainPID`, opens a pidfd for it and
+  confirms with `GetUnitByPIDFD` [sd-dbus] that it belongs to the expected unit,
+  which rules out PID reuse.
 * **Waiting for a decision** stops the task's units after a short grace period
   (default 60 s). Waiting costs no memory and does not consume `RuntimeMaxSec`.
   When the person decides, taskd starts new units and the agent resumes from the
@@ -151,30 +249,46 @@ needs them too, since its setuid mode was removed upstream [bwrap].
 * Good, because systemd provides limits, accounting, cancellation (stopping a
   slice stops every process in it), logs per unit, and `systemctl --user status`
   for free.
-* Good, because the agent, which parses model output, has no file, network or
-  bus access at all. A compromised agent can only ask taskd for things that capd
-  checks.
-* Good, because the tools unit's file-system view is exactly the grant's paths,
-  set by taskd from the grant, before any tool runs.
+* Good, because the agent, which parses model output, has no file, network, bus
+  or process access at all. A compromised agent can only ask taskd for things
+  that capd checks.
+* Good, because the component that parses untrusted MCP output (the toolhost)
+  has no bus, no host network and no view of other processes; its authority is
+  the grant's paths and, while a network tool's call is in flight, the grant's
+  hosts.
+* Good, because each barrier (empty `/run`, PID namespace, Landlock scoping,
+  hidden cgroup file system) is a separate kernel mechanism, so one
+  misconfiguration does not open a path by itself.
 * Bad, because there is no I/O limit (the `io` controller is not delegated to
   user managers by default).
 * Bad, because it depends on unprivileged user namespaces, which some hardened
-  kernels disable; AtenIA OS controls its kernel configuration, other
-  distributions running AtenIA packages may not.
-* Bad, because two units per task means more moving parts than one; the split is
-  what keeps the agent without file access.
+  kernels disable, on systemd 257 or later (`PrivatePIDs=`), and on Landlock ABI
+  6; AtenIA OS controls these, other distributions running AtenIA packages may
+  not. `PrivatePIDs=yes` also fails in user services when `/proc` is masked, as
+  inside `systemd-nspawn` [sd-exec], so AtenIA tasks do not run in such
+  containers.
+* Bad, because three units per task means more moving parts than one; the split
+  is what keeps the agent without file access and the toolhost without network.
 * Bad, because a task cannot keep running after logout unless lingering is
   enabled.
 
 ### Confirmation
 
 * T013: VM scenario: a task runs in its slice, `systemctl --user status` shows
-  the limits, cancel stops both services; exceeding `RuntimeMaxSec` ends the task
+  the limits, cancel stops every service; exceeding `RuntimeMaxSec` ends the task
   as `timed_out`.
-* T013: a test proves a process in a task unit cannot connect to the session bus
-  or the Wayland socket, and cannot see paths outside the grant.
-* `systemd-analyze --user security atenia-agent-<id>.service` is recorded in the
-  T013 pull request.
+* T013: from inside each task unit, each of these fails: connecting to the
+  session bus, the system bus, the Wayland socket, `/run/atenia-llm/llm.sock`
+  and an abstract UNIX socket created in the host network namespace; opening
+  `/proc/<pid>/root/home/...` and connecting to
+  `/proc/<pid>/root/run/user/<uid>/bus` for the PID (in the host namespace) of a
+  session process; `kill(2)` of taskd; seeing paths outside the grant.
+* T013: writing to any `cgroup.procs` from each unit fails, and bubblewrap
+  inside the tools unit cannot remount `/sys/fs/cgroup` read-write or unmount
+  what hides it.
+* T013 records `systemctl --version` of the pinned systemd (257 or later is
+  required) and `systemd-analyze --user security` for each service in its pull
+  request.
 
 ## Pros and Cons of the Options
 
@@ -182,8 +296,9 @@ needs them too, since its setuid mode was removed upstream [bwrap].
 
 * Good, because it needs no privilege and reuses systemd fully.
 * Bad, because sandboxing in the user manager needs user namespaces, and some
-  settings are system-only (for example `IPAccounting=` and `NFTSet=` are "only
-  available for system services" [sd-resource]).
+  settings are system-only (for example `IPAccounting=`, `NFTSet=` [sd-resource],
+  `ProtectProc=`, `ProcSubset=` and, per its documentation,
+  `ProtectControlGroups=` [sd-exec]); the design above does not depend on them.
 
 ### 2. Transient system units with `User=`
 
@@ -209,15 +324,28 @@ needs them too, since its setuid mode was removed upstream [bwrap].
 
 ## More Information
 
-Sources (retrieved 2026-11-28, systemd 262 documentation):
+Sources (retrieved 2026-11-28; systemd documentation of version 262 and the
+source on its main branch):
 
 * [sd-dbus] `org.freedesktop.systemd1(5)`, `StartTransientUnit`, `GetUnitByPIDFD`
   (added in version 253): <https://www.freedesktop.org/software/systemd/man/latest/org.freedesktop.systemd1.html>
 * [sd-resource] `systemd.resource-control(5)`:
   <https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html>
-* [sd-exec] `systemd.exec(5)`, Sandboxing section and `PrivateTmp=`, `ProtectHome=`,
-  `PrivateNetwork=` notes on per-user managers:
+* [sd-exec] `systemd.exec(5)`: Sandboxing section; per-user availability notes
+  ("only available for system services, or for services running in per-user
+  instances of the service manager in which case `PrivateUsers=` is implicitly
+  enabled"; "only available for system services and is not supported for
+  services running in per-user instances" for `ProtectProc=`,
+  `ProtectControlGroups=`; `ProcSubset=` "is only available to system
+  services"); `PrivatePIDs=` (version 257, `Type=forking` and masked `/proc`
+  caveats); `RestrictAddressFamilies=none`:
   <https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html>
+* [sd-namespace-src] systemd `src/core/namespace.c`, table
+  `protect_kernel_tunables_sys_table` (`/sys/fs/cgroup` is
+  `MOUNT_READ_WRITE_IMPLICIT`, "READ_ONLY is set by ProtectControlGroups=
+  option"): <https://github.com/systemd/systemd/blob/main/src/core/namespace.c>
+* [sd-exec-src] systemd `src/core/exec-invoke.c`, `exec_needs_cap_sys_admin()`:
+  <https://github.com/systemd/systemd/blob/main/src/core/exec-invoke.c>
 * [sd-user] upstream `units/user@.service.in` (`Delegate=pids memory cpu`):
   <https://github.com/systemd/systemd/blob/main/units/user%40.service.in>
 * [sd-desktop] "Desktop Environment Integration" (`app.slice`, `app-` prefix):
@@ -225,9 +353,27 @@ Sources (retrieved 2026-11-28, systemd 262 documentation):
 * [sd-run-src] `systemd-run` sends `StandardInputFileDescriptor`,
   `StandardOutputFileDescriptor`, `StandardErrorFileDescriptor` for `--pipe`:
   <https://github.com/systemd/systemd/blob/main/src/run/run.c>
+* [unix7] `unix(7)`, `SO_PEERCRED`: "The returned credentials are those that were
+  in effect at the time of the call to connect(2), listen(2), or socketpair(2)":
+  <https://man7.org/linux/man-pages/man7/unix.7.html>
+* [proc-root] `proc_pid_root(5)`: <https://man7.org/linux/man-pages/man5/proc_pid_root.5.html>
+* [ptrace2] `ptrace(2)`, "Ptrace access mode checking", step 5:
+  <https://man7.org/linux/man-pages/man2/ptrace.2.html>
+* [landlock-doc] Landlock userspace API ("Ptrace restrictions", "IPC scoping",
+  "Current limitations: Filesystem topology modification"):
+  <https://docs.kernel.org/userspace-api/landlock.html>
+* [cgroup-v2] "Control Group v2", Delegation Containment:
+  <https://docs.kernel.org/admin-guide/cgroup-v2.html>
+* [mount-ns] `mount_namespaces(7)`, "Restrictions on mount namespaces":
+  <https://man7.org/linux/man-pages/man7/mount_namespaces.7.html>
 * [bwrap] bubblewrap README ("this has been removed" about setuid mode):
   <https://github.com/containers/bubblewrap>
 
 **To verify in T013:** that Arch's `user@.service` keeps the upstream `Delegate=`
-line, and that nested user namespaces (bubblewrap inside a unit with implicit
-`PrivateUsers=`) work with the chosen system-call filter.
+line; that the pinned systemd is 257 or later and applies every † setting in the
+user manager; whether it honours `ProtectControlGroups=strict` there (the
+documentation and the source disagree); that nested user namespaces (bubblewrap
+inside a unit with implicit `PrivateUsers=`) work with the chosen system-call
+filter; that a Landlock domain without file-system rules still restricts ptrace
+access and does not block bubblewrap's mounts; and that `PrivatePIDs=` works
+together with `TemporaryFileSystem=/run`.
