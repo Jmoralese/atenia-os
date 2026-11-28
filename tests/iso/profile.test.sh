@@ -52,12 +52,52 @@ t "staging writes the pinned date into the build's pacman.conf, and only it"
 stage "${REPO_ROOT}" "${WORK}/staged"
 assert_eq 0 "${RUN_STATUS}" "exit status (stderr: ${RUN_ERR})"
 conf="${WORK}/staged/pacman.conf"
-assert_eq "[core]|[extra]|" "$(grep '^\[' "${conf}" | grep -v '^\[options\]' | tr '\n' '|')" \
+assert_eq "[core]|[extra]|[atenia]|" "$(grep '^\[' "${conf}" | grep -v '^\[options\]' | tr '\n' '|')" \
     "repositories"
-assert_eq "Server = ${URL}|Server = ${URL}|" \
+assert_eq "Server = ${URL}|Server = ${URL}|Server = file://${REPO_ROOT}/out/repo|" \
     "$(grep -E '^(Server|Include)' "${conf}" | tr '\n' '|')" "repository servers"
 assert_line "${conf}" "CacheDir    = /work/pkg/${DATE//\//-}"
+assert_line "${conf}" "GPGDir      = /work/gnupg"
 assert_line "${conf}" "SigLevel    = Required DatabaseOptional"
+
+t "the build accepts [atenia] only with a signed database and signed packages"
+assert_eq "SigLevel    = Required" \
+    "$(sed -n '/^\[atenia\]$/,/^\[/p' "${conf}" | grep '^SigLevel')" "SigLevel of [atenia]"
+if command -v pacman-conf >/dev/null 2>&1; then
+    # pacman-conf insists that GPGDir exists; /work/gnupg is made by the build.
+    mkdir -p "${WORK}/gnupg"
+    sed "s|^GPGDir .*\$|GPGDir = ${WORK}/gnupg|" "${conf}" >"${WORK}/pacman-conf-check.conf"
+    assert_eq "file://${REPO_ROOT}/out/repo" \
+        "$(pacman-conf --config "${WORK}/pacman-conf-check.conf" --repo atenia Server 2>&1)" \
+        "[atenia] server, read by pacman-conf"
+    assert_eq "PackageRequired|PackageTrustedOnly|DatabaseRequired|DatabaseTrustedOnly|" \
+        "$(pacman-conf --config "${WORK}/pacman-conf-check.conf" --repo atenia SigLevel 2>&1 | tr '\n' '|')" \
+        "SigLevel of [atenia], read by pacman-conf"
+else
+    skip "pacman-conf is not installed (it is in the dev container)"
+fi
+
+t "the live system has [atenia] on the medium, with signatures required, after Arch's repositories"
+live="${ISO}/airootfs/etc/pacman.conf"
+assert_eq "[options]|[core]|[extra]|[atenia]|" "$(grep '^\[' "${live}" | tr '\n' '|')" "sections"
+assert_eq "Include = /etc/pacman.d/mirrorlist|Include = /etc/pacman.d/mirrorlist|Server = file:///usr/share/atenia-repo|" \
+    "$(grep -E '^(Server|Include)' "${live}" | tr '\n' '|')" "repository servers"
+assert_eq "SigLevel    = Required" \
+    "$(sed -n '/^\[atenia\]$/,/^\[/p' "${live}" | grep '^SigLevel')" "SigLevel of [atenia]"
+assert_line "${live}" "SigLevel    = Required DatabaseOptional"
+assert_eq "/usr/share/atenia-repo" \
+    "/$(sed -n 's/^readonly LIVE_REPO_DIR="\(.*\)"$/\1/p' "${REPO_ROOT}/scripts/build-iso.sh")" \
+    "where build-iso.sh puts the repository"
+if command -v pacman-conf >/dev/null 2>&1; then
+    assert_eq "PackageRequired|PackageTrustedOnly|DatabaseRequired|DatabaseTrustedOnly|" \
+        "$(pacman-conf --config "${live}" --repo atenia SigLevel 2>&1 | tr '\n' '|')" \
+        "SigLevel of [atenia], read by pacman-conf"
+fi
+
+t "the live system installs the [atenia] packages and its keyring"
+for pkg in atenia-common atenia-keyring; do
+    grep -qxF "${pkg}" "${ISO}/packages.x86_64" || fail "${pkg} is not in packages.x86_64"
+done
 
 t "staging writes the same date into the live system's mirror list"
 mirrors="${WORK}/staged/airootfs/etc/pacman.d/mirrorlist"
@@ -119,11 +159,30 @@ for bad in "/work dir" "/a&b" "/a|b" "work"; do
 done
 
 t "stage_profile itself refuses a cache directory pacman.conf cannot hold"
-run bash -c 'source "$1/scripts/build-iso.sh" && stage_profile "$1" "$2" 2026/01/01 "/a b"' \
+run bash -c 'source "$1/scripts/build-iso.sh" && stage_profile "$1" "$2" 2026/01/01 "/a b" /repo /gnupg' \
     _ "${REPO_ROOT}" "${WORK}/staged-cache"
 assert_ne 0 "${RUN_STATUS}" "exit status"
 assert_contains "${RUN_ERR}" "the package cache directory must be an absolute path" "stderr"
 [[ ! -e "${WORK}/staged-cache" ]] || fail "stage_profile wrote ${WORK}/staged-cache"
+
+t "stage_profile itself refuses a repository or keyring directory pacman.conf cannot hold"
+for args in "/a&b /gnupg" "/repo /a|b"; do
+    # shellcheck disable=SC2086 # two words on purpose
+    run bash -c 'source "$1/scripts/build-iso.sh" && stage_profile "$1" "$2" 2026/01/01 /cache "$3" "$4"' \
+        _ "${REPO_ROOT}" "${WORK}/staged-repo" ${args}
+    assert_ne 0 "${RUN_STATUS}" "exit status for ${args}"
+    assert_contains "${RUN_ERR}" "must be an absolute path" "stderr for ${args}"
+    [[ ! -e "${WORK}/staged-repo" ]] || fail "stage_profile wrote ${WORK}/staged-repo"
+done
+
+t "staging refuses a work directory that is /, has a .. component or is the checkout (#21)"
+for bad in "/" "/var/../tmp" "/var/./tmp" "${REPO_ROOT}" "${REPO_ROOT}/work"; do
+    run env ATENIA_ISO_WORK_DIR="${bad}" \
+        bash "${REPO_ROOT}/scripts/build-iso.sh" --stage "${WORK}/staged-bad"
+    assert_ne 0 "${RUN_STATUS}" "exit status for '${bad}'"
+    assert_contains "${RUN_ERR}" "ATENIA_ISO_WORK_DIR must" "stderr for '${bad}'"
+    [[ ! -e "${WORK}/staged-bad" ]] || fail "staging wrote ${WORK}/staged-bad for '${bad}'"
+done
 
 t "staging refuses a directory that is not empty"
 stage "${REPO_ROOT}" "${WORK}/staged"
@@ -303,6 +362,9 @@ gnupg_mount="${ISO}/airootfs/etc/systemd/system/etc-pacman.d-gnupg.mount"
 assert_line "${keyring}" "RequiresMountsFor=/etc/pacman.d/gnupg"
 assert_line "${keyring}" "ExecStart=/usr/bin/pacman-key --init"
 assert_line "${keyring}" "ExecStart=/usr/bin/pacman-key --populate archlinux"
+assert_eq "--init|--populate archlinux|--populate atenia|" \
+    "$(sed -n 's|^ExecStart=/usr/bin/pacman-key ||p' "${keyring}" | tr '\n' '|')" \
+    "pacman-key steps, in order (the atenia key from the atenia-keyring package)"
 assert_line "${gnupg_mount}" "Where=/etc/pacman.d/gnupg"
 assert_line "${gnupg_mount}" "Type=tmpfs"
 assert_contains ",$(sed -n 's/^Options=//p' "${gnupg_mount}")," ",noswap," "mount options"

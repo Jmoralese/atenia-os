@@ -75,10 +75,21 @@ chmod 755 "${SRC}/tests/iso/run.sh"
 mkdir -p "${SRC}/tests/dbus"
 cat >"${SRC}/tests/dbus/run.sh" <<'EOF2'
 #!/usr/bin/env bash
-printf 'dbus-xml %s\n' "$*" >>/log/calls
+printf 'dbus-xml %s
+' "$*" >>/log/calls
 [[ " ${FAKE_FAIL:-} " != *" dbus "* ]]
 EOF2
 chmod 755 "${SRC}/tests/dbus/run.sh"
+
+# Fake packaging tests in the fixture: the packaging-tests gate runs this file.
+mkdir -p "${SRC}/tests/packaging"
+cat >"${SRC}/tests/packaging/run.sh" <<'EOF2'
+#!/usr/bin/env bash
+printf 'packaging-tests %s
+' "$*" >>/log/calls
+[[ " ${FAKE_FAIL:-} " != *" packaging "* ]]
+EOF2
+chmod 755 "${SRC}/tests/packaging/run.sh"
 
 # in_container [FAKE_FAIL] -- <dev.sh args...>: run the fixture's dev.sh in
 # the dev container image, as the calling user, with no network.
@@ -94,34 +105,31 @@ in_container() {
         "${IMAGE}" bash -c 'PATH="/fake:${PATH}"; exec bash /src/scripts/dev.sh "$@"' dev.sh "$@"
 }
 
-# The fake tests/iso/run.sh and tests/dbus/run.sh log their arguments after
-# their names; the gates pass none, hence the trailing spaces (written as
-# printf arguments, so that no line of this file ends in a space).
-GATE_CALLS="$(printf '%s\n' \
-    "cargo fmt --all --check" \
-    "cargo clippy --workspace --all-targets --locked -- -D warnings" \
-    "cargo test --workspace --locked" \
-    "cargo deny --locked check" \
-    "shellcheck" \
-    "iso-tests " \
-    "dbus-xml ")"
+# The fake tests/iso/run.sh, tests/dbus/run.sh and tests/packaging/run.sh log
+# their arguments after their names; the gates pass none, hence the trailing
+# spaces (written as printf arguments, so that no line of this file ends in a
+# space).
+GATE_CALLS="$(printf '%s
+'     "cargo fmt --all --check"     "cargo clippy --workspace --all-targets --locked -- -D warnings"     "cargo test --workspace --locked"     "cargo deny --locked check"     "shellcheck"     "iso-tests "     "dbus-xml "     "packaging-tests ")"
+
+GATES="rustfmt clippy tests cargo-deny shellcheck iso-tests dbus-xml packaging-tests"
 
 # --- check: gates and reporting --------------------------------------------
 
-t "check runs the seven gates of ENGINEERING.md, in order, and exits 0 when all pass"
+t "check runs every gate of ENGINEERING.md, in order, and exits 0 when all pass"
 in_container "" -- check
 assert_eq 0 "${RUN_STATUS}" "exit status"
 assert_eq "${GATE_CALLS}" "$(cat "${LOGDIR}/calls")" "gate commands"
 assert_contains "${RUN_OUT}" "dev.sh check: all gates passed" "stdout"
-for gate in rustfmt clippy tests cargo-deny shellcheck iso-tests dbus-xml; do
+for gate in ${GATES}; do
     assert_contains "${RUN_OUT}" "==> ${gate}: passed" "stdout"
 done
 assert_not_contains "${RUN_ERR}" "FAILED" "stderr"
 
 # fake name of each gate, as FAKE_FAIL takes it.
-declare -A FAKE_NAME=([rustfmt]=fmt [clippy]=clippy [tests]=test [cargo-deny]=deny [shellcheck]=shellcheck [iso-tests]=iso [dbus-xml]=dbus)
+declare -A FAKE_NAME=([rustfmt]=fmt [clippy]=clippy [tests]=test [cargo-deny]=deny [shellcheck]=shellcheck [iso-tests]=iso [dbus-xml]=dbus [packaging-tests]=packaging)
 
-for gate in rustfmt clippy tests cargo-deny shellcheck iso-tests dbus-xml; do
+for gate in ${GATES}; do
     t "check: a failing ${gate} gate fails check, is named, and every other gate still runs"
     in_container "${FAKE_NAME[${gate}]}" -- check
     assert_eq 1 "${RUN_STATUS}" "exit status"
@@ -135,9 +143,9 @@ t "check: several failing gates are all named, in gate order"
 in_container "deny fmt" -- check
 assert_eq 1 "${RUN_STATUS}" "exit status"
 assert_contains "${RUN_ERR}" "FAILED gates: rustfmt cargo-deny" "stderr"
-in_container "fmt clippy test deny shellcheck iso dbus" -- check
+in_container "fmt clippy test deny shellcheck iso dbus packaging" -- check
 assert_eq 1 "${RUN_STATUS}" "exit status"
-assert_contains "${RUN_ERR}" "FAILED gates: rustfmt clippy tests cargo-deny shellcheck iso-tests dbus-xml" "stderr"
+assert_contains "${RUN_ERR}" "FAILED gates: ${GATES}" "stderr"
 assert_eq "${GATE_CALLS}" "$(cat "${LOGDIR}/calls")" "gate commands"
 
 t "check takes no arguments and then runs no gate"
@@ -181,7 +189,8 @@ expected="./a.sh
 ./scripts/dev.sh
 ./sub/target/nested.sh
 ./tests/dbus/run.sh
-./tests/iso/run.sh"
+./tests/iso/run.sh
+./tests/packaging/run.sh"
 actual="$(grep -v '^--' "${LOGDIR}/shellcheck-args" | sort)"
 assert_eq "${expected}" "${actual}" "files given to shellcheck"
 assert_line "${LOGDIR}/shellcheck-args" "--external-sources" "shellcheck arguments"
@@ -234,6 +243,12 @@ assert_eq "iso:--profile|iso:a b|" "${RUN_OUT}" "stdout"
 in_container "" -- vm scenario-1
 assert_eq 0 "${RUN_STATUS}" "exit status"
 assert_eq "vm:scenario-1|" "${RUN_OUT}" "stdout"
+
+t "packages runs scripts/build-packages.sh with the given arguments"
+printf '#!/usr/bin/env bash\nprintf "packages:%%s|" "$@"\nexit 4\n' >"${SRC}/scripts/build-packages.sh"
+in_container "" -- packages --help
+assert_eq 4 "${RUN_STATUS}" "exit status of build-packages.sh"
+assert_eq "packages:--help|" "${RUN_OUT}" "stdout"
 
 # --- end to end from the host -----------------------------------------------
 

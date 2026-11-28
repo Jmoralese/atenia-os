@@ -1,0 +1,36 @@
+# Maintainer: Javier Morales <155529581+Jmoralese@users.noreply.github.com>
+#
+# PKGBUILD of the AtenIA OS DEVELOPMENT keyring (PKGBUILD(5)): the public key
+# that pacman trusts for the [atenia] repository of one local build.
+#
+# scripts/build-packages.sh generates a new signing key for every build,
+# exports its public half as the three files below into makepkg's source
+# directory (SRCDEST), and destroys the private half when the build ends. The
+# files are not in Git and this PKGBUILD has no fixed checksums for them:
+# they differ on every build. Built on its own, it stops at once because the
+# sources are missing. See packaging/README.md and
+# docs/process/package-signing.md for how release keys will differ.
+#
+# The files follow pacman-key(8)'s keyring format, so `pacman-key --populate
+# atenia` trusts the key, as `--populate archlinux` does for Arch's.
+
+pkgname=atenia-keyring
+pkgver=0.0.0
+pkgrel=1
+pkgdesc="AtenIA OS DEVELOPMENT keyring: trusts the signing key of one local build, never a release"
+arch=(any)
+url="https://github.com/Jmoralese/atenia-os"
+license=(Apache-2.0)
+# The keys are for pacman, and the install script runs pacman-key; depending
+# on pacman also makes pacman install this package after pacman and its shell
+# when it fills a new root (mkarchiso, pacstrap), so the script can run.
+depends=(pacman)
+install=atenia-keyring.install
+source=(atenia.gpg atenia-trusted atenia-revoked)
+# Generated per build (see above), so there is no checksum to pin.
+sha256sums=(SKIP SKIP SKIP)
+
+package() {
+    install -Dm644 -t "${pkgdir}/usr/share/pacman/keyrings/" \
+        atenia.gpg atenia-trusted atenia-revoked
+}

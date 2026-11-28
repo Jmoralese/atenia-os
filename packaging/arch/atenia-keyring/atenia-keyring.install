@@ -1,0 +1,18 @@
+# Install script of atenia-keyring (alpm(5) .INSTALL). When the system has a
+# pacman keyring, trust the keys this package ships, as archlinux-keyring does
+# for Arch's. Without one (a root that pacstrap or mkarchiso is still
+# filling), there is nothing to update: `pacman-key --init` followed by
+# `pacman-key --populate archlinux atenia` creates it later.
+
+post_upgrade() {
+    if usr/bin/pacman-key -l >/dev/null 2>&1; then
+        usr/bin/pacman-key --populate atenia
+        usr/bin/pacman-key --updatedb
+    fi
+}
+
+post_install() {
+    if [ -x usr/bin/pacman-key ]; then
+        post_upgrade
+    fi
+}

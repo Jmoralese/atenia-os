@@ -34,6 +34,7 @@ LABEL org.opencontainers.image.title="atenia-dev" \
 # afterwards to keep the image small.
 #   rustup, cargo-deny, shellcheck, git   gates and builds
 #   archiso                               ISO builds
+#   namcap                                package checks (packaging/)
 #   qemu-base, edk2-ovmf                  VM tests (BIOS and UEFI)
 #   gtk4, gtk4-layer-shell                atenia-shell
 #   dbus, systemd-libs, sqlite            daemons
@@ -52,6 +53,7 @@ RUN set -eu; \
             git \
             gtk4 \
             gtk4-layer-shell \
+            namcap \
             python \
             qemu-base \
             rustup \

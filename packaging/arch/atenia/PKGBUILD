@@ -1,0 +1,66 @@
+# Maintainer: Javier Morales <155529581+Jmoralese@users.noreply.github.com>
+#
+# PKGBUILD of the AtenIA OS workspace (PKGBUILD(5)). It builds the Cargo
+# workspace of the local checkout, not a downloaded release: run it through
+# `scripts/dev.sh packages` (scripts/build-packages.sh), which packs the
+# checkout into atenia-workspace.tar in makepkg's source directory (SRCDEST),
+# signs the packages with a development key and puts them in the [atenia]
+# repository. Built on its own, it stops at once because that source is
+# missing. See packaging/README.md.
+#
+# One split package per installable part of the workspace. Today the workspace
+# has one product crate, atenia-common, a library that the daemons will link
+# statically, so its package carries what they will share at run time rather
+# than code: the NOTICE that Apache-2.0 asks to ship with the binaries and the
+# configuration reference. Each daemon gets its own package_<name>() as its
+# crate appears.
+
+pkgbase=atenia
+pkgname=(atenia-common)
+# The workspace version in /Cargo.toml; tests/packaging/build.test.sh checks
+# that the two agree.
+pkgver=0.0.0
+pkgrel=1
+pkgdesc="AtenIA OS, an agent layer on Arch Linux (pre-alpha)"
+arch=(x86_64)
+url="https://github.com/Jmoralese/atenia-os"
+license=(Apache-2.0)
+# rustup provides cargo; the toolchain is the one rust-toolchain.toml pins.
+makedepends=(cargo)
+# The checkout as scripts/build-packages.sh packs it, different on every
+# build, so there is no checksum to pin.
+source=(atenia-workspace.tar)
+sha256sums=(SKIP)
+
+prepare() {
+    cd atenia-workspace
+    # The only step with network access: the crates Cargo.lock pins.
+    cargo fetch --locked --target "$(rustc --print host-tuple)"
+}
+
+# The product crates only: atenia-vmtest (tests/vm/harness) is a workspace
+# member so that it goes through the gates (ADR-0013), but it is a developer
+# tool that no package ships, so the package build neither builds nor tests
+# it. tests/packaging/build.test.sh checks that every member outside crates/
+# is excluded here.
+build() {
+    cd atenia-workspace
+    # In makepkg's build directory, whatever CARGO_TARGET_DIR the caller has.
+    export CARGO_TARGET_DIR="${srcdir}/target"
+    cargo build --frozen --release --workspace --exclude atenia-vmtest
+}
+
+check() {
+    cd atenia-workspace
+    export CARGO_TARGET_DIR="${srcdir}/target"
+    cargo test --frozen --release --workspace --exclude atenia-vmtest
+}
+
+package_atenia-common() {
+    pkgdesc="AtenIA OS shared files: licence notice and configuration reference (pre-alpha)"
+    arch=(any)
+    cd atenia-workspace
+    install -Dm644 NOTICE "${pkgdir}/usr/share/licenses/atenia-common/NOTICE"
+    install -Dm644 docs/reference/configuration.md \
+        "${pkgdir}/usr/share/doc/atenia/configuration.md"
+}

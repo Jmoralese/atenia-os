@@ -40,14 +40,46 @@ cat >"${FAKE_BIN}/id" <<'EOF'
 printf '%s\n' "${FAKE_UID:-0}"
 EOF
 
-# pacman: records each call; fails the first FAKE_PACMAN_FAILS calls.
+# pacman: records each call, the files in the package cache and whether the
+# keyring of the staged pacman.conf exists; fails the first FAKE_PACMAN_FAILS
+# calls.
 cat >"${FAKE_BIN}/pacman" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
 n=$(($(cat "${FAKE_LOG}/pacman.count" 2>/dev/null || echo 0) + 1))
 printf '%s\n' "${n}" >"${FAKE_LOG}/pacman.count"
 printf '%s\n' "$@" >"${FAKE_LOG}/pacman.${n}.args"
+conf="$(sed -n '/^--config$/{n;p;}' "${FAKE_LOG}/pacman.${n}.args")"
+cache="$(sed -n 's/^CacheDir *= *//p' "${conf}")"
+gpgdir="$(sed -n 's/^GPGDir *= *//p' "${conf}")"
+find "${cache}" -mindepth 1 -printf '%f\n' 2>/dev/null | sort >"${FAKE_LOG}/pacman.${n}.cache"
+[[ -f "${gpgdir}/initialised" ]] && printf 'keyring\n' >"${FAKE_LOG}/pacman.${n}.keyring"
 ((n > ${FAKE_PACMAN_FAILS:-0}))
+EOF
+
+# pacman-key: records each call; --init creates the keyring directory with a
+# marker. Fails for the operation in FAKE_PACMAN_KEY_FAILS (init, populate).
+cat >"${FAKE_BIN}/pacman-key" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >>"${FAKE_LOG}/pacman-key"
+[[ "$1" == --gpgdir ]] || { printf 'fake pacman-key: --gpgdir must come first\n' >&2; exit 1; }
+case " $* " in
+    *" --init "*)
+        [[ "${FAKE_PACMAN_KEY_FAILS:-}" != init ]] || exit 1
+        mkdir -p "$2"
+        : >"$2/initialised"
+        ;;
+    *" --populate "*)
+        [[ "${FAKE_PACMAN_KEY_FAILS:-}" != populate ]] || exit 1
+        ;;
+esac
+EOF
+
+# gpgconf: records each call (build-iso.sh stops the keyring's agent).
+cat >"${FAKE_BIN}/gpgconf" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${FAKE_LOG}/gpgconf"
 EOF
 
 # mkarchiso: records its arguments, environment and inputs, then writes
@@ -68,6 +100,10 @@ done
 profile="$1"
 cp "${profile}/pacman.conf" "${FAKE_LOG}/mkarchiso.pacman.conf"
 cp "${profile}/airootfs/etc/pacman.d/mirrorlist" "${FAKE_LOG}/mkarchiso.mirrorlist"
+find "${profile}/airootfs/usr/share/atenia-repo" -mindepth 1 -printf '%f\n' 2>/dev/null | sort \
+    >"${FAKE_LOG}/mkarchiso.repo"
+gpgdir="$(sed -n 's/^GPGDir *= *//p' "${profile}/pacman.conf")"
+[[ -f "${gpgdir}/initialised" ]] && printf 'keyring\n' >"${FAKE_LOG}/mkarchiso.keyring"
 find "${work}" "${profile}" -name stale >"${FAKE_LOG}/mkarchiso.stale" 2>/dev/null || true
 for i in $(seq 1 "${FAKE_ISO_COUNT:-1}"); do
     printf 'fake iso %s\n' "${i}" >"${out}/atenia-2023.11.1${i}-x86_64.iso"
@@ -87,6 +123,24 @@ EOF
 
 chmod +x "${FAKE_BIN}"/*
 
+FAKE_FPR="0123456789ABCDEF0123456789ABCDEF01234567"
+REPO_FILES="atenia-common-0.0.0-1-any.pkg.tar.zst|atenia-common-0.0.0-1-any.pkg.tar.zst.sig|atenia-keyring-0.0.0-1-any.pkg.tar.zst|atenia-keyring-0.0.0-1-any.pkg.tar.zst.sig|atenia.db|atenia.db.sig|atenia.db.tar.gz|atenia.db.tar.gz.sig|atenia.files|atenia.files.sig|atenia.files.tar.gz|atenia.files.tar.gz.sig|"
+
+# make_repo <checkout>: out/repo and out/keyring as scripts/build-packages.sh
+# leaves them, with placeholder contents (no real signatures are checked here;
+# tests/packaging and tests/iso/image.test.sh check real ones).
+make_repo() {
+    local dir="$1" file
+    mkdir -p "${dir}/out/repo" "${dir}/out/keyring"
+    for file in ${REPO_FILES//|/ }; do
+        printf 'fake %s\n' "${file}" >"${dir}/out/repo/${file}"
+    done
+    printf -- '-----BEGIN PGP PUBLIC KEY BLOCK-----\n\nfake\n-----END PGP PUBLIC KEY BLOCK-----\n' \
+        >"${dir}/out/keyring/atenia.gpg"
+    printf '%s:4:\n' "${FAKE_FPR}" >"${dir}/out/keyring/atenia-trusted"
+    : >"${dir}/out/keyring/atenia-revoked"
+}
+
 # make_fixture <dir>: a checkout with only what build-iso.sh reads.
 make_fixture() {
     local dir="$1"
@@ -94,6 +148,7 @@ make_fixture() {
     cp "${REPO_ROOT}/scripts/build-iso.sh" "${dir}/scripts/"
     cp "${DOCKERFILE}" "${dir}/tools/dev-container/"
     cp -R "${REPO_ROOT}/iso" "${dir}/iso"
+    make_repo "${dir}"
 }
 
 FIX="${WORK}/checkout"
@@ -165,7 +220,7 @@ assert_eq "${EPOCH}" "$(cat "${FAKE_LOG}/mkarchiso.epoch")" "SOURCE_DATE_EPOCH s
 
 t "mkarchiso sees the profile with the pinned date and the cache of that date"
 url="https://archive.archlinux.org/repos/${DATE}/\$repo/os/\$arch"
-assert_eq "Server = ${url}|Server = ${url}|" \
+assert_eq "Server = ${url}|Server = ${url}|Server = file://${FIX}/out/repo|" \
     "$(grep -E '^(Server|Include)' "${FAKE_LOG}/mkarchiso.pacman.conf" | tr '\n' '|')" \
     "servers in the pacman.conf mkarchiso used"
 assert_line "${FAKE_LOG}/mkarchiso.pacman.conf" "CacheDir    = ${BW}/pkg/${DATE//\//-}"
@@ -224,6 +279,122 @@ build
 assert_eq 0 "${RUN_STATUS}" "exit status (stderr: ${RUN_ERR})"
 assert_eq "" "$(cat "${FAKE_LOG}/mkarchiso.stale" 2>/dev/null)" \
     "files of the earlier build that mkarchiso saw"
+
+# --- the [atenia] repository and the build's keyring -------------------------
+
+t "the build makes its own keyring, trusting Arch's keys and the [atenia] key, before downloading"
+reset_dirs
+build
+assert_eq 0 "${RUN_STATUS}" "exit status (stderr: ${RUN_ERR})"
+assert_eq "--gpgdir ${BW}/gnupg --init|--gpgdir ${BW}/gnupg --populate archlinux|--gpgdir ${BW}/gnupg --populate-from ${FIX}/out/keyring --populate atenia|" \
+    "$(tr '\n' '|' <"${FAKE_LOG}/pacman-key")" "pacman-key calls"
+assert_eq "keyring" "$(cat "${FAKE_LOG}/pacman.1.keyring" 2>/dev/null)" "keyring when pacman downloads"
+assert_eq "keyring" "$(cat "${FAKE_LOG}/mkarchiso.keyring" 2>/dev/null)" "keyring when mkarchiso runs"
+
+t "the build's keyring is deleted when the build ends, its agent stopped first"
+[[ ! -e "${BW}/gnupg" ]] || fail "${BW}/gnupg is still there"
+assert_contains "$(cat "${FAKE_LOG}/gpgconf" 2>/dev/null)" "--homedir ${BW}/gnupg --kill all" "gpgconf calls"
+
+t "mkarchiso's pacman.conf uses that keyring and requires signatures from [atenia]"
+conf="${FAKE_LOG}/mkarchiso.pacman.conf"
+assert_line "${conf}" "GPGDir      = ${BW}/gnupg"
+assert_eq "[core]|[extra]|[atenia]|" "$(grep '^\[' "${conf}" | grep -v '^\[options\]' | tr '\n' '|')" \
+    "repositories"
+assert_eq "SigLevel    = Required|Server = file://${FIX}/out/repo|" \
+    "$(sed -n '/^\[atenia\]$/,$p' "${conf}" | grep -E '^(SigLevel|Server)' | tr '\n' '|')" \
+    "[atenia] section"
+
+t "the repository is copied into the live system, where its pacman.conf points"
+assert_eq "${REPO_FILES}" "$(tr '\n' '|' <"${FAKE_LOG}/mkarchiso.repo")" \
+    "files in /usr/share/atenia-repo of the staged profile"
+assert_eq "Server = file:///usr/share/atenia-repo" \
+    "$(sed -n '/^\[atenia\]$/,$p' "${FIX}/iso/airootfs/etc/pacman.conf" | grep '^Server')" \
+    "[atenia] server of the live system"
+
+t "atenia packages an earlier build cached are dropped before the download, Arch's are kept"
+reset_dirs
+cache="${BW}/pkg/${DATE//\//-}"
+mkdir -p "${cache}"
+: >"${cache}/atenia-common-0.0.0-1-any.pkg.tar.zst"
+: >"${cache}/atenia-common-0.0.0-1-any.pkg.tar.zst.sig"
+: >"${cache}/linux-6.0-1-x86_64.pkg.tar.zst"
+build
+assert_eq 0 "${RUN_STATUS}" "exit status (stderr: ${RUN_ERR})"
+assert_eq "linux-6.0-1-x86_64.pkg.tar.zst" "$(cat "${FAKE_LOG}/pacman.1.cache")" \
+    "package cache when pacman downloads"
+
+t "a failed download still deletes the build's keyring"
+reset_dirs
+build FAKE_PACMAN_FAILS=4
+assert_ne 0 "${RUN_STATUS}" "exit status"
+[[ ! -e "${BW}/gnupg" ]] || fail "${BW}/gnupg is still there"
+
+t "a failing mkarchiso still deletes the build's keyring"
+reset_dirs
+build FAKE_MKARCHISO_STATUS=1
+assert_ne 0 "${RUN_STATUS}" "exit status"
+[[ ! -e "${BW}/gnupg" ]] || fail "${BW}/gnupg is still there"
+
+for op in init populate; do
+    t "a failing pacman-key ${op} stops the build before the download"
+    reset_dirs
+    build FAKE_PACMAN_KEY_FAILS="${op}"
+    assert_ne 0 "${RUN_STATUS}" "exit status"
+    [[ ! -e "${FAKE_LOG}/pacman.count" ]] || fail "pacman ran"
+    [[ ! -e "${FAKE_LOG}/mkarchiso.args" ]] || fail "mkarchiso ran"
+    [[ ! -e "${BW}/gnupg" ]] || fail "${BW}/gnupg is still there"
+done
+
+t "a keyring left by an interrupted build is replaced, not reused"
+reset_dirs
+mkdir -p "${BW}/gnupg"
+: >"${BW}/gnupg/stale"
+build
+assert_eq 0 "${RUN_STATUS}" "exit status (stderr: ${RUN_ERR})"
+[[ ! -e "${BW}/gnupg" ]] || fail "${BW}/gnupg is still there"
+assert_contains "$(head -n1 "${FAKE_LOG}/gpgconf")" "--homedir ${BW}/gnupg --kill all" "first gpgconf call"
+
+# bad_repo <description> <expected stderr> <command to break the fixture's
+# out/>: the build stops before it deletes or downloads anything.
+bad_repo() {
+    local what="$1" want="$2" breaker="$3"
+    t "${what} stops the build before it deletes or downloads anything"
+    reset_dirs
+    rm -rf "${FIX}/out"
+    make_repo "${FIX}"
+    (cd "${FIX}/out" && eval "${breaker}")
+    mkdir -p "${BO}" "${BW}/pkg/2020-01-01"
+    printf 'old\n' >"${BO}/atenia-2000.01.01-x86_64.iso"
+    build
+    assert_ne 0 "${RUN_STATUS}" "exit status"
+    assert_contains "${RUN_ERR}" "${want}" "stderr"
+    [[ ! -e "${FAKE_LOG}/pacman-key" ]] || fail "pacman-key ran"
+    [[ ! -e "${FAKE_LOG}/pacman.count" ]] || fail "pacman ran"
+    [[ ! -e "${FAKE_LOG}/mkarchiso.args" ]] || fail "mkarchiso ran"
+    assert_eq "atenia-2000.01.01-x86_64.iso" "$(isos)" "ISOs in out/"
+    [[ -d "${BW}/pkg/2020-01-01" ]] || fail "a package cache was deleted"
+    rm -rf "${FIX}/out"
+    make_repo "${FIX}"
+}
+
+bad_repo "no repository" "run 'scripts/dev.sh packages' first" 'rm -rf repo'
+bad_repo "no public key" "run 'scripts/dev.sh packages' first" 'rm -rf keyring'
+bad_repo "a repository without its database signature" "atenia.db.sig is missing" 'rm repo/atenia.db.sig'
+bad_repo "a package without its signature" "has no signature" \
+    'rm repo/atenia-common-0.0.0-1-any.pkg.tar.zst.sig'
+bad_repo "a repository without packages" "holds no package" 'rm repo/*.pkg.tar.zst*'
+bad_repo "a file that is not part of a repository" "which is not part of a pacman repository" \
+    'printf secret >repo/signing.key'
+bad_repo "a symbolic link in the repository" "must not contain symbolic links" \
+    'ln -s /etc/shadow repo/extra.pkg.tar.zst'
+bad_repo "a key file that is not an armored public key" "is not an armored public key" \
+    'printf "binary" >keyring/atenia.gpg'
+bad_repo "a key file with a private key" "holds a private key" \
+    'printf -- "-----BEGIN PGP PRIVATE"" KEY BLOCK-----\n" >>keyring/atenia.gpg'
+bad_repo "a trusted list that is not fingerprints" "must list fingerprints" \
+    'printf "%s:4:\nnot a fingerprint\n" "${FAKE_FPR}" >keyring/atenia-trusted'
+bad_repo "an empty trusted list" "must list fingerprints" ': >keyring/atenia-trusted'
+bad_repo "no revoked list" "atenia-revoked is missing" 'rm keyring/atenia-revoked'
 
 # --- failures ---------------------------------------------------------------
 
@@ -322,6 +493,8 @@ if command -v pacman-conf >/dev/null 2>&1; then
     reset_dirs
     build
     assert_eq 0 "${RUN_STATUS}" "exit status (stderr: ${RUN_ERR})"
+    # pacman-conf insists that GPGDir exists; the build deleted its keyring.
+    mkdir -p "${BW}/gnupg"
     assert_eq "${BW}/pkg/${DATE//\//-}" \
         "$(pacman-conf --config "${FAKE_LOG}/mkarchiso.pacman.conf" CacheDir 2>&1)" \
         "CacheDir of the staged pacman.conf, read by pacman-conf"
@@ -358,5 +531,88 @@ assert_ne 0 "${RUN_STATUS}" "exit status"
 assert_contains "${RUN_ERR}" "must be an absolute path" "stderr"
 assert_contains "${RUN_ERR}" "found 'relative/work'" "stderr"
 [[ ! -e "${FAKE_LOG}/pacman.count" ]] || fail "pacman ran"
+
+# The build deletes profile/, build/, gnupg/ and old caches in pkg/ of the
+# work directory as root, and old ISOs in the output directory: a typo in
+# either must not delete the checkout or anything else (issue #21).
+
+# plant <dir>: files where the build would delete them in a work directory.
+plant() {
+    local sub
+    for sub in profile build gnupg pkg/2020-01-01; do
+        mkdir -p "$1/${sub}"
+        printf 'keep\n' >"$1/${sub}/keep"
+    done
+}
+
+# planted <dir>: those files are all still there.
+planted() {
+    local sub
+    for sub in profile build gnupg pkg/2020-01-01; do
+        [[ -f "$1/${sub}/keep" ]] || fail "$1/${sub}/keep was deleted"
+    done
+}
+
+# nothing_ran: the build stopped before any step.
+nothing_ran() {
+    [[ ! -e "${FAKE_LOG}/pacman-key" ]] || fail "pacman-key ran"
+    [[ ! -e "${FAKE_LOG}/pacman.count" ]] || fail "pacman ran"
+    [[ ! -e "${FAKE_LOG}/mkarchiso.args" ]] || fail "mkarchiso ran"
+}
+
+for spec in "/|contain it" "${FIX}|outside the checkout" "${FIX}/work|outside the checkout" \
+    "${WORK}|not contain it" "${WORK}/x/../work|. or .. components" \
+    "${WORK}/./work|. or .. components" "${WORK}/work/..|. or .. components"; do
+    bad="${spec%%|*}"
+    want="${spec#*|}"
+    t "work directory '${bad}' is refused before anything is deleted (#21)"
+    reset_dirs
+    [[ "${bad}" == / ]] || plant "${bad}"
+    mkdir -p "${BO}"
+    printf 'old\n' >"${BO}/atenia-2000.01.01-x86_64.iso"
+    BW_SAVED="${BW}"
+    BW="${bad}"
+    build
+    BW="${BW_SAVED}"
+    assert_ne 0 "${RUN_STATUS}" "exit status"
+    assert_contains "${RUN_ERR}" "ATENIA_ISO_WORK_DIR must" "stderr"
+    assert_contains "${RUN_ERR}" "${want}" "stderr"
+    nothing_ran
+    [[ "${bad}" == / ]] || planted "${bad}"
+    assert_eq "atenia-2000.01.01-x86_64.iso" "$(isos)" "ISOs in out/"
+    [[ -f "${FIX}/iso/profiledef.sh" && -f "${FIX}/out/repo/atenia.db" ]] || fail "the checkout lost files"
+    for sub in profile build gnupg pkg; do
+        rm -rf "${FIX:?}/${sub}" "${FIX}/work"
+    done
+    rm -rf "${WORK:?}/profile" "${WORK}/build" "${WORK}/gnupg" "${WORK}/pkg" "${WORK}/x"
+done
+
+for spec in "/|must not be /" "${WORK}/x/../out|. or .. components" "relative/out|absolute path" \
+    "${WORK}/work/out|apart from the work directory" "${WORK}|apart from the work directory"; do
+    bad="${spec%%|*}"
+    want="${spec#*|}"
+    t "output directory '${bad}' is refused before anything is deleted (#21)"
+    reset_dirs
+    plant "${BW}"
+    mkdir -p "${BW}/out"
+    printf 'old\n' >"${BW}/out/atenia-2000.01.01-x86_64.iso"
+    build ATENIA_ISO_OUT_DIR="${bad}"
+    assert_ne 0 "${RUN_STATUS}" "exit status"
+    assert_contains "${RUN_ERR}" "ATENIA_ISO_OUT_DIR must" "stderr"
+    assert_contains "${RUN_ERR}" "${want}" "stderr"
+    nothing_ran
+    planted "${BW}"
+    [[ -f "${BW}/out/atenia-2000.01.01-x86_64.iso" ]] || fail "an ISO in the work directory was deleted"
+done
+
+t "without ATENIA_ISO_OUT_DIR the ISO goes to out/ of the checkout, next to the repository"
+reset_dirs
+rm -f "${FIX}"/out/atenia-*.iso*
+build ATENIA_ISO_OUT_DIR=
+assert_eq 0 "${RUN_STATUS}" "exit status (stderr: ${RUN_ERR})"
+assert_contains "${RUN_OUT}" "built ${FIX}/out/atenia-2023.11.11-x86_64.iso" "stdout"
+assert_eq "${REPO_FILES}" "$(find "${FIX}/out/repo" -mindepth 1 -printf '%f\n' | LC_ALL=C sort | tr '\n' '|')" \
+    "out/repo after the build"
+rm -f "${FIX}"/out/atenia-*.iso*
 
 finish

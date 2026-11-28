@@ -104,6 +104,37 @@ checkout_id() {
     printf '%s' "$1" | sha256sum | cut -c1-12
 }
 
+# pacman_keyring <dir> <keyring dir> <name>: a GnuPG home in <dir> that
+# trusts the keys of keyring <name> in <keyring dir> as `pacman-key --init`
+# followed by `pacman-key --populate-from <keyring dir> --populate <name>`
+# does (pacman-key(8)): a new local master key with ultimate owner trust
+# signs every key listed in <name>-trusted locally, and each gets the owner
+# trust given there. pacman-key runs only as root; this needs no root. A
+# keyring with revoked keys is refused, because this does not disable them.
+# Kill the agent with `gpgconf --homedir <dir> --kill all` before deleting
+# <dir>.
+pacman_keyring() {
+    local dir="$1" keys="$2" name="$3" master fpr trust rest
+    local -a gpg=(gpg --homedir "${dir}" --batch --quiet --no-permission-warning)
+    [[ ! -s "${keys}/${name}-revoked" ]] || {
+        printf 'pacman_keyring: %s lists revoked keys, which this does not handle\n' "${keys}/${name}-revoked" >&2
+        return 1
+    }
+    mkdir -p "${dir}"
+    chmod 700 "${dir}"
+    "${gpg[@]}" --pinentry-mode loopback --passphrase '' \
+        --quick-generate-key "Pacman Keyring Master Key <pacman@localhost>" ed25519 cert never || return 1
+    master="$("${gpg[@]}" --with-colons --list-secret-keys | awk -F: '$1 == "fpr" { print $10; exit }')"
+    printf '%s:6:\n' "${master}" | "${gpg[@]}" --import-ownertrust || return 1
+    "${gpg[@]}" --import "${keys}/${name}.gpg" || return 1
+    while IFS=: read -r fpr trust rest; do
+        [[ -n "${fpr}" ]] || continue
+        "${gpg[@]}" --yes --local-user "${master}" --quick-lsign-key "${fpr}" >/dev/null 2>&1 || return 1
+        printf '%s:%s:\n' "${fpr}" "${trust}" | "${gpg[@]}" --import-ownertrust || return 1
+    done <"${keys}/${name}-trusted"
+    "${gpg[@]}" --check-trustdb 2>/dev/null
+}
+
 finish() {
     printf '\n%s: %d run, %d failed, %d skipped\n' \
         "$(basename "$0")" "${TESTS_RUN}" "${TESTS_FAILED}" "${TESTS_SKIPPED}"

@@ -3,7 +3,9 @@
 # image instead would give every copy of the ISO the same local private key.
 #
 # --init generates the local master key; --populate archlinux trusts the keys
-# that the archlinux-keyring package ships (pacman-key(8)). It runs after
+# that the archlinux-keyring package ships, and --populate atenia the
+# development key of the [atenia] repository on this medium, which the
+# atenia-keyring package ships (pacman-key(8)). It runs after
 # time-sync.target, so that where something waits for the network clock
 # (systemd-time-wait-sync.service) the new keys do not carry a creation time
 # in the future, and before the keyring's online refresh, which needs it.
@@ -19,6 +21,7 @@ Type=oneshot
 RemainAfterExit=yes
 ExecStart=/usr/bin/pacman-key --init
 ExecStart=/usr/bin/pacman-key --populate archlinux
+ExecStart=/usr/bin/pacman-key --populate atenia
 
 [Install]
 WantedBy=multi-user.target
