@@ -1,0 +1,57 @@
+# boot-smoke with BIOS (SeaBIOS) instead of UEFI, booted twice: the live ISO
+# boots to multi-user, reports AtenIA OS, has no failed units, and comes back
+# the same after a reboot. See tests/vm/README.md.
+schema = 1
+name = "boot-smoke-bios"
+description = "The live ISO boots with BIOS to multi-user, twice, with no failed units."
+
+[vm]
+image = "out/atenia-*.iso"
+firmware = "bios"
+memory_mib = 2048
+cpus = 2
+
+[[step]]
+name = "reach login"
+wait_for = "login:"
+timeout_s = 180
+
+[[step]]
+name = "boot finished"
+run = "systemctl is-system-running --wait"
+expect_stdout = "^running$"
+timeout_s = 180
+
+[[step]]
+name = "no failed units"
+run = "systemctl list-units --failed --no-legend --plain"
+expect_stdout = "^$"
+
+[[step]]
+name = "os-release"
+run = ". /etc/os-release; echo \"$NAME\""
+expect_stdout = "^AtenIA OS$"
+
+[[step]]
+name = "booted with BIOS"
+run = "test ! -d /sys/firmware/efi"
+
+[[step]]
+name = "reboot"
+reboot = true
+
+[[step]]
+name = "reach login again"
+wait_for = "login:"
+timeout_s = 180
+
+[[step]]
+name = "boot finished again"
+run = "systemctl is-system-running --wait"
+expect_stdout = "^running$"
+timeout_s = 180
+
+[[step]]
+name = "no failed units again"
+run = "systemctl list-units --failed --no-legend --plain"
+expect_stdout = "^$"
