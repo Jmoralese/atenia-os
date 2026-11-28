@@ -1,0 +1,7 @@
+# D-Bus activation of atenia-capd on the system bus. The bus hands the start
+# to systemd, which runs the hardened unit as the atenia-capd user.
+[D-BUS Service]
+Name=org.atenia.Capabilities1
+Exec=/bin/false
+User=atenia-capd
+SystemdService=atenia-capd.service

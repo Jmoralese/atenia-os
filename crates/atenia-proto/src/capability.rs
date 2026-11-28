@@ -918,6 +918,45 @@ pub struct UndoCoverage {
     pub journal: Vec<GrantPath>,
 }
 
+/// Protected paths that taskd adds at `Issue` (ADR-0005, "Protected paths",
+/// tier 2: "taskd adds at `Issue` the person's actual XDG directories when
+/// they are not the defaults, and the targets of any symbolic links the
+/// person set up for protected entries").
+///
+/// capd always protects the defaults itself, from the owner's home directory
+/// in the user database, so these fields can only add protection. A base
+/// directory named here is protected as a whole (tier 2), and AtenIA's own
+/// directory inside it (`<dir>/atenia`, except in the cache directory) can
+/// never be granted (tier 1).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProtectedAdditions {
+    /// `$XDG_CONFIG_HOME`, when it is not `~/.config`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xdg_config_home: Option<GrantPath>,
+    /// `$XDG_DATA_HOME`, when it is not `~/.local/share`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xdg_data_home: Option<GrantPath>,
+    /// `$XDG_STATE_HOME`, when it is not `~/.local/state`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xdg_state_home: Option<GrantPath>,
+    /// `$XDG_CACHE_HOME`, when it is not `~/.cache`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub xdg_cache_home: Option<GrantPath>,
+    /// Further paths protected like tier-2 entries, such as the targets of
+    /// links the person made for `~/.config` or `~/.bashrc`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<GrantPath>,
+}
+
+impl ProtectedAdditions {
+    /// Whether nothing is added.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
 /// What taskd asks capd to issue (`atenia.grant-request/1`,
 /// `Capabilities1.Issue`). It has no grant ID and no digest: capd assigns
 /// and computes both.
@@ -936,6 +975,19 @@ pub struct GrantRequest {
     /// Undo coverage.
     #[serde(default)]
     pub undo: UndoCoverage,
+    /// Protected paths taskd adds (ADR-0005 tier 2); absent adds nothing.
+    /// Boxed because a plan embeds the request in a trace payload, and the
+    /// payload enum keeps its variants close in size.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protected: Option<Box<ProtectedAdditions>>,
+}
+
+impl GrantRequest {
+    /// What taskd adds to the protected paths; nothing when absent.
+    #[must_use]
+    pub fn protected_additions(&self) -> ProtectedAdditions {
+        self.protected.as_deref().cloned().unwrap_or_default()
+    }
 }
 
 impl Document for GrantRequest {

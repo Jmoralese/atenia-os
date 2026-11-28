@@ -102,7 +102,10 @@ drafts:
 The catalog is `atenia_proto::catalog::Code`. Each code has a snake-case name
 (`illegal_transition`, used in `StateReason` and in capd's `reason`), a D-Bus
 error name for the eleven above (`org.atenia.Error.IllegalTransition`) and a
-number that never changes. The number is also the agent's exit status
+number that never changes. `rate_limited` (22) and `too_many_grants` (23),
+capd's per-uid limits (ADR-0015 §7), are never a `deny` reason: they appear
+only as the first word of a `PolicyDenied` message
+([Capabilities1.md](Capabilities1.md#limits)). The number is also the agent's exit status
 (ADR-0004), so the numbers stay in 8 to 63 and 79 to 125, outside the ranges
 that systemd.exec(5) gives to the C library, LSB, BSD sysexits and systemd.
 

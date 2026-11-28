@@ -102,6 +102,15 @@ catalog! {
     /// The path is equal to or below a protected path the grant does not name.
     ProtectedPath = (21, "protected_path", None),
 
+    // Why capd answered `org.atenia.Error.PolicyDenied` for one uid's load
+    // (ADR-0015 section 7). They are D-Bus errors, never a `deny` verdict:
+    // the message of the error starts with the code's name.
+    /// The uid made more calls in one second than capd allows, or has more
+    /// pending approvals than capd keeps.
+    RateLimited = (22, "rate_limited", None),
+    /// The uid already has as many active grants as capd allows.
+    TooManyGrants = (23, "too_many_grants", None),
+
     // Calls that taskd refuses to forward (ADR-0005 rule 5, ADR-0009).
     /// A write, create or delete path does not resolve beneath its root
     /// without links, or names a file with a second hard link.
@@ -351,6 +360,8 @@ mod tests {
             (Code::ScrubPending, 18),
             (Code::OutOfScope, 20),
             (Code::ProtectedPath, 21),
+            (Code::RateLimited, 22),
+            (Code::TooManyGrants, 23),
             (Code::PathUnresolvable, 24),
             (Code::Oom, 32),
             (Code::ProviderError, 33),

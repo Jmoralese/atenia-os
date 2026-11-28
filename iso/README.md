@@ -108,7 +108,7 @@ Use `-accel tcg` where `/dev/kvm` is missing. The VM test harness
 | Part | What it does |
 |---|---|
 | `profiledef.sh` | Name `atenia`, label `ATENIA_<yyyymm>`, version `<yyyy.mm.dd>`, boot modes `bios.syslinux` and `uefi.systemd-boot`, squashfs with xz. |
-| `packages.x86_64` | `base`, `linux`, CPU microcode, the archiso initramfs, `syslinux`, the VM guest tools, and from `[atenia]` `atenia-common` and `atenia-keyring`. No firmware blobs (`linux-firmware`), no network tools beyond systemd, no accessibility tools yet. |
+| `packages.x86_64` | `base`, `linux`, CPU microcode, the archiso initramfs, `syslinux`, the VM guest tools, and from `[atenia]` `atenia-capd`, `atenia-common` and `atenia-keyring`, with `polkit` for capd's privileged scopes. No firmware blobs (`linux-firmware`), no network tools beyond systemd, no accessibility tools yet. |
 | `airootfs/etc/pacman.conf` | pacman of the live system: `[core]` and `[extra]` from the pinned snapshot, and `[atenia]` from `/usr/share/atenia-repo` on the medium with `SigLevel = Required` (signed database, signed packages). |
 | `syslinux/`, `efiboot/` | One boot entry each, named AtenIA OS, five-second timeout, text menus that also show on the serial port. No artwork: the releng splash is the Arch Linux logo, which we may not use (ADR-0001). |
 | `airootfs/etc/os-release` | `NAME="AtenIA OS"`, `ID=atenia`, `ID_LIKE=arch`; mkarchiso appends `IMAGE_ID` and `IMAGE_VERSION`. It is a file in `/etc` because `/usr/lib/os-release` belongs to Arch's `filesystem` package; `/etc/os-release` takes precedence (os-release(5)). |

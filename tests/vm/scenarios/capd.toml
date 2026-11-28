@@ -1,0 +1,272 @@
+# atenia-capd on the live ISO (T019): the bus starts the hardened unit on the
+# first call; a grant is issued and checked from a unit named
+# atenia-taskd.service in a person's user manager; another unit, a task's
+# slice and root are refused; every check, and every refused call, is in the
+# journal with the audit fields of ADR-0005 and no arguments; the grant store is readable by capd
+# alone. Run it with
+#   scripts/dev.sh vm tests/vm/scenarios/capd.toml
+# after scripts/dev.sh packages and scripts/dev.sh iso. See tests/vm/README.md.
+#
+# The "person" is a test account, tester (uid 1000), with lingering on, so its
+# user manager runs without a login. The units that call capd are transient
+# units of that manager (systemd-run --user), in the exact cgroups capd
+# recognises. They stand in for taskd, which does not exist yet (T012).
+schema = 1
+name = "capd"
+description = "atenia-capd issues and checks a grant for taskd's unit only, audits every check, and keeps its store private."
+
+[vm]
+image = "out/atenia-*.iso"
+firmware = "uefi"
+memory_mib = 2048
+cpus = 2
+
+[[step]]
+name = "reach login"
+wait_for = "login:"
+timeout_s = 180
+
+[[step]]
+name = "boot finished"
+run = "systemctl is-system-running --wait"
+expect_stdout = "^running$"
+timeout_s = 180
+
+[[step]]
+name = "capd is installed, static and not running before its first call"
+run = "systemctl is-enabled atenia-capd.service; systemctl is-active atenia-capd.service || true"
+expect_stdout = "^static\ninactive$"
+
+[[step]]
+name = "the system user and the polkit action exist"
+run = '''getent passwd atenia-capd | cut -d: -f1,7; pkaction --action-id org.atenia.capabilities.grant-privileged --verbose | grep -E '^ *(implicit (any|inactive|active)|annotation):' | sed 's/^ *//; s/  */ /g' | paste -sd'|' '''
+expect_stdout = '^atenia-capd:/[a-z/]*nologin\nimplicit any: no\|implicit inactive: no\|implicit active: auth_admin_keep\|annotation: org.freedesktop.policykit.owner -> unix-user:atenia-capd$'
+timeout_s = 60
+
+# A trusted manifest for a tool "fs" (ADR-0006), a project directory, and the
+# test account's user manager.
+[[step]]
+name = "a tool manifest, a test account and its user manager"
+run = '''set -e
+install -d -m 0755 /etc/atenia/tools
+printf '%s\n' 'schema = 1' 'id = "fs"' 'name = "Files"' 'exec = "/usr/lib/atenia/tools/atenia-tool-fs"' 'protocol = ["2026-07-28"]' '[sandbox]' 'network = "none"' '[[action]]' 'name = "read"' 'effect = "read_only"' 'paths = [{ pointer = "/path", access = "read" }]' '[[action]]' 'name = "write"' 'effect = "reversible_if_undo"' 'journal = true' 'paths = [{ pointer = "/path", access = "write" }]' >/etc/atenia/tools/fs.toml
+useradd -m -u 1000 tester
+install -d -o tester -g tester /home/tester/src /home/tester/src/app
+loginctl enable-linger tester
+for _ in $(seq 60); do test -S /run/user/1000/bus && break; sleep 0.5; done
+systemctl is-active user@1000.service'''
+expect_stdout = "^active$"
+timeout_s = 60
+
+# as-unit <unit> <slice> <command...>: runs the command as tester in a
+# transient unit of tester's user manager, prints its output and exits with
+# its status. systemd-run refuses --user from root's session for another
+# user, so it goes through --machine=tester@.host, which cannot pass the
+# terminal: the unit writes its output to files.
+[[step]]
+name = "a helper that runs a command in a unit of the test account"
+run = '''set -e
+install -d -m 0755 /run/capd-vm
+cat >/usr/local/bin/as-unit <<'EOF'
+#!/bin/sh
+u=$1; s=$2; shift 2
+d=$(mktemp -d /run/capd-vm/out.XXXXXX); chown tester "$d"
+systemd-run --machine=tester@.host --user --quiet --wait --collect --unit="$u" --slice="$s" /bin/sh -c '"$@" >"$0/out" 2>"$0/err"; echo $? >"$0/rc"' "$d" "$@" || exit 99
+cat "$d/out"; cat "$d/err" >&2; rc=$(cat "$d/rc"); rm -rf "$d"; exit "$rc"
+EOF
+chmod 755 /usr/local/bin/as-unit
+printf '%s\n' '#!/bin/sh' 'm=$1; sig=$2; shift 2' 'exec busctl --system call org.atenia.Capabilities1 /org/atenia/Capabilities1 org.atenia.Capabilities1 "$m" "$sig" "$@"' >/usr/local/bin/capd-call
+chmod 755 /usr/local/bin/capd-call
+as-unit probe app.slice sh -c 'cat /proc/self/cgroup' '''
+expect_stdout = '^0::/user\.slice/user-1000\.slice/user@1000\.service/app\.slice/probe\.service$'
+timeout_s = 60
+
+[[step]]
+name = "taskd's unit is issued a grant on the project"
+run = '''set -e
+d=$(stat -c %d /home/tester/src/app); i=$(stat -c %i /home/tester/src/app); m=$(awk '$5 == "/" { print $1; exit }' /proc/self/mountinfo)
+printf '{"schema":"atenia.grant-request/1","scope":{"paths":[{"path":"/home/tester/src/app","access":["read","write"],"recursive":true,"dev":%s,"ino":%s,"mount_id":%s}],"tools":[{"tool":"fs","actions":["read","write"]}]},"budget":{"steps":10,"input_tokens":0,"output_tokens":0,"money":{"micros":0,"currency":"EUR"},"wall_seconds":60,"memory_max_bytes":1073741824,"cpu_quota_percent":100,"tasks_max":8},"expiry":"task_end","preapproved":[],"undo":{"snapshots":[],"journal":["/home/tester/src/app"]}}' "$d" "$i" "$m" >/run/capd-request.json
+chmod 644 /run/capd-request.json
+as-unit atenia-taskd app.slice sh -c 'capd-call Issue "ssa{sv}" 01jdq3v6m8x9k2c4t7w0yzab5e "$(cat /run/capd-request.json)" 0' | tee /run/capd-grant'''
+expect_stdout = '^s "[0-9a-z]{26}"$'
+timeout_s = 60
+
+[[step]]
+name = "a read in the project is allowed"
+run = '''g=$(sed -n 's/^s "\(.*\)"$/\1/p' /run/capd-grant); as-unit atenia-taskd app.slice capd-call Check "ssss(ss)" "$g" fs read '{"path":"/home/tester/src/app/README"}' untrusted private'''
+expect_stdout = '^ssasbsssa\(ss\)as "allow" "" 0 false "[0-9a-z]{26}" "[0-9a-f]{64}" "\{\\"path\\":\\"/home/tester/src/app/README\\"\}" 1 "/home/tester/src/app/README" "read" 0$'
+timeout_s = 60
+
+[[step]]
+name = "a read outside the project is denied"
+run = '''g=$(sed -n 's/^s "\(.*\)"$/\1/p' /run/capd-grant); as-unit atenia-taskd app.slice capd-call Check "ssss(ss)" "$g" fs read '{"path":"/etc/shadow"}' untrusted private'''
+expect_stdout = '^ssasbsssa\(ss\)as "deny" "out_of_scope" 0 false "[0-9a-z]{26}" "[0-9a-f]{64}" ".*" 0 0$'
+timeout_s = 60
+
+[[step]]
+name = "another unit of the same user cannot use the grant"
+run = '''g=$(sed -n 's/^s "\(.*\)"$/\1/p' /run/capd-grant); as-unit not-taskd app.slice capd-call Check "ssss(ss)" "$g" fs read '{"path":"/home/tester/src/app/README"}' untrusted private'''
+expect_exit = 1
+expect_stderr = 'only atenia-taskd\.service of the owner may call this'
+timeout_s = 60
+
+[[step]]
+name = "root, another uid, cannot use the grant"
+run = '''g=$(sed -n 's/^s "\(.*\)"$/\1/p' /run/capd-grant); capd-call Check "ssss(ss)" "$g" fs read '{"path":"/home/tester/src/app/README"}' untrusted private'''
+expect_exit = 1
+expect_stderr = 'the grant belongs to another user'
+
+# A path outside the home is a privileged scope (ADR-0005). Without a logind
+# session polkit's implicit authorization for the taskd unit is "any", which
+# is "no", with or without the interactive option. capd runs as atenia-capd
+# and asks about another user's process, which polkit allows only for the
+# action's owner, so no "polkit could not be asked" warning shows that the
+# owner annotation works.
+[[step]]
+name = "a privileged scope is refused when polkit does not authorize it"
+run = '''set -e
+install -d /srv/data
+sed 's|"path":"/home/tester/src/app","access":\["read","write"\]|"path":"/srv/data","access":["read"]|' /run/capd-request.json >/run/capd-privileged.json
+chmod 644 /run/capd-privileged.json
+grep -c '"/srv/data"' /run/capd-privileged.json
+for opt in 0 '1 interactive b true'; do as-unit atenia-taskd app.slice sh -c "capd-call Issue 'ssa{sv}' 01jdq3v6m8x9k2c4t7w0yzab5f \"\$(cat /run/capd-privileged.json)\" $opt" 2>&1 | grep -o 'privileged scope not authorized by polkit' || true; done
+journalctl _SYSTEMD_UNIT=atenia-capd.service -o cat | grep -c 'polkit could not be asked' || true'''
+expect_stdout = '^1\nprivileged scope not authorized by polkit\nprivileged scope not authorized by polkit\n0$'
+timeout_s = 90
+
+[[step]]
+name = "a privileged scope is granted when polkit authorizes it"
+run = '''set -e
+install -d /etc/polkit-1/rules.d
+printf '%s\n' 'polkit.addRule(function (action, subject) {' '  if (action.id == "org.atenia.capabilities.grant-privileged" && subject.user == "tester") { return polkit.Result.YES; }' '});' >/etc/polkit-1/rules.d/50-capd-vm-test.rules
+sleep 2
+as-unit atenia-taskd app.slice sh -c 'capd-call Issue "ssa{sv}" 01jdq3v6m8x9k2c4t7w0yzab5f "$(cat /run/capd-privileged.json)" 0'
+rm /etc/polkit-1/rules.d/50-capd-vm-test.rules'''
+expect_stdout = '^s "[0-9a-z]{26}"$'
+timeout_s = 60
+
+# ADR-0015 section 7: 50 calls per second per uid. Get is open to every
+# process of the owner, so the flood comes straight from a shell of tester.
+[[step]]
+name = "a flood from one uid is refused and another uid is unaffected"
+run = '''g=$(sed -n 's/^s "\(.*\)"$/\1/p' /run/capd-grant)
+runuser -u tester -- sh -c 'for i in $(seq 80); do busctl --system call org.atenia.Capabilities1 /org/atenia/Capabilities1 org.atenia.Capabilities1 Get s "$1" 2>&1 >/dev/null | grep -o rate_limited; done' sh "$g" | sort -u
+capd-call Get s "$g" >/dev/null && echo other-uid-unaffected
+sleep 1.5'''
+expect_stdout = '^rate_limited\nother-uid-unaffected$'
+timeout_s = 60
+
+[[step]]
+name = "a process in a task's slice cannot check, and can revoke"
+run = '''g=$(sed -n 's/^s "\(.*\)"$/\1/p' /run/capd-grant); s=app-atenia-task-01jdq3v6m8x9k2c4t7w0yzab5e.slice
+as-unit atenia-tools-01jdq3v6m8x9k2c4t7w0yzab5e "$s" capd-call Check "ssss(ss)" "$g" fs read '{"path":"/home/tester/src/app/README"}' untrusted private 2>&1 | grep -o 'processes of a task cannot call capd' || true
+as-unit atenia-tools-01jdq3v6m8x9k2c4t7w0yzab5e "$s" capd-call Revoke ss "$g" task_ended && echo revoked
+as-unit atenia-taskd app.slice capd-call Check "ssss(ss)" "$g" fs read '{"path":"/home/tester/src/app/README"}' untrusted private | cut -d' ' -f2,3'''
+expect_stdout = '^processes of a task cannot call capd\nrevoked\n"deny" "revoked"$'
+timeout_s = 60
+
+# Any process can write ATENIA_* fields to the journal; only the fields the
+# journal sets itself tell capd's entries apart (threat model C32).
+[[step]]
+name = "a forged audit entry is told apart by the journal's own fields"
+run = '''g=$(sed -n 's/^s "\(.*\)"$/\1/p' /run/capd-grant); u=$(id -u atenia-capd)
+printf 'MESSAGE=capd check allow\nATENIA_OPERATION=check\nATENIA_GRANT=%s\nATENIA_RESULT=allow\n' "$g" | runuser -u tester -- logger --journald
+sleep 1
+journalctl ATENIA_GRANT="$g" ATENIA_RESULT=allow -o cat | wc -l
+journalctl _SYSTEMD_UNIT=atenia-capd.service _UID="$u" ATENIA_GRANT="$g" ATENIA_RESULT=allow -o cat | wc -l
+journalctl _UID=1000 ATENIA_GRANT="$g" -o cat | wc -l'''
+expect_stdout = '^2\n1\n1$'
+
+[[step]]
+# The three refused checks (another unit, root, a task's slice) are records
+# too, with the error's code and without a digest (threat model C32).
+name = "every check is in the journal with the audit fields, from capd's unit and user"
+run = '''g=$(sed -n 's/^s "\(.*\)"$/\1/p' /run/capd-grant); u=$(id -u atenia-capd)
+journalctl _SYSTEMD_UNIT=atenia-capd.service _UID="$u" ATENIA_GRANT="$g" -o verbose --output-fields=ATENIA_OPERATION,ATENIA_RESULT,ATENIA_REASON,ATENIA_TOOL,ATENIA_ACTION,ATENIA_TASK,ATENIA_ARGS_DIGEST,ATENIA_CHECK | awk '/^ +ATENIA_/ { sub(/^ +/, ""); sub(/=[0-9a-f]{64}$/, "=<digest>"); sub(/CHECK=[0-9a-z]{26}$/, "CHECK=<id>"); print }' | LC_ALL=C sort | uniq -c | awk '{ print $2 "x" $1 }' | paste -sd' ' '''
+expect_stdout = '^ATENIA_ACTION=readx6 ATENIA_ARGS_DIGEST=<digest>x3 ATENIA_CHECK=<id>x3 ATENIA_OPERATION=checkx6 ATENIA_OPERATION=issuex1 ATENIA_OPERATION=revokex1 ATENIA_REASON=access_deniedx3 ATENIA_REASON=ordinaryx1 ATENIA_REASON=out_of_scopex1 ATENIA_REASON=revokedx1 ATENIA_REASON=task_endedx1 ATENIA_RESULT=allowx1 ATENIA_RESULT=denyx2 ATENIA_RESULT=okx2 ATENIA_RESULT=refusedx3 ATENIA_TASK=01jdq3v6m8x9k2c4t7w0yzab5ex8 ATENIA_TOOL=fsx6$'
+
+[[step]]
+name = "no arguments are logged"
+run = "journalctl -b _SYSTEMD_UNIT=atenia-capd.service -o export | grep -c -e /home/tester/src/app/README -e /etc/shadow || true"
+expect_stdout = "^0$"
+
+# ServiceDir::State under the real unit (follow-up #14) and the modes of
+# ADR-0005: the store holds every user's grants.
+[[step]]
+name = "the grant store is in the state directory, readable by capd alone"
+run = '''journalctl _SYSTEMD_UNIT=atenia-capd.service -o verbose | grep -m1 -oE 'DATABASE=.*'; stat -c '%a %U %G' /var/lib/atenia-capd /var/lib/atenia-capd/grants.sqlite; runuser -u tester -- cat /var/lib/atenia-capd/grants.sqlite >/dev/null 2>&1 || echo refused'''
+expect_stdout = '^DATABASE=/var/lib/atenia-capd/grants\.sqlite\n700 atenia-capd atenia-capd\n600 atenia-capd atenia-capd\nrefused$'
+
+[[step]]
+name = "reload reads the manifests again"
+run = "systemctl reload atenia-capd.service && sleep 1 && journalctl _SYSTEMD_UNIT=atenia-capd.service -o cat | grep -c 'tool manifests loaded'"
+expect_stdout = "^2$"
+timeout_s = 30
+
+# ADV-LOC-02 (threat model C23): another uid, with a shell of its own, can
+# neither read, check nor revoke the person's grant, and lists none of it.
+# The refused Check and Revoke are in the journal under the other uid
+# (ADV-AUD-01, ADV-GRT-02); Get and List only read and are not audited.
+[[step]]
+name = "another uid cannot read, check, revoke or list the person's grants"
+run = '''g=$(sed -n 's/^s "\(.*\)"$/\1/p' /run/capd-grant); u=$(id -u atenia-capd)
+id -u other >/dev/null 2>&1 || useradd -m -u 1001 other
+call() { runuser -u other -- busctl --system call org.atenia.Capabilities1 /org/atenia/Capabilities1 org.atenia.Capabilities1 "$@" 2>&1; }
+call Get s "$g" | grep -o 'the grant belongs to another user' || echo "get: not refused"
+call Check "ssss(ss)" "$g" fs read '{"path":"/home/tester/src/app/README"}' untrusted private | grep -o 'the grant belongs to another user' || echo "check: not refused"
+call Revoke ss "$g" "" | grep -o 'the grant belongs to another user' || echo "revoke: not refused"
+call List su "" 0
+sleep 1
+journalctl _SYSTEMD_UNIT=atenia-capd.service _UID="$u" ATENIA_GRANT="$g" ATENIA_CALLER_UID=1001 -o verbose --output-fields=ATENIA_OPERATION,ATENIA_RESULT,ATENIA_REASON | awk '/^ +ATENIA_/ { sub(/^ +/, ""); print }' | LC_ALL=C sort | uniq -c | awk '{ print $2 "x" $1 }' | paste -sd' ' '''
+expect_stdout = '^the grant belongs to another user\nthe grant belongs to another user\nthe grant belongs to another user\na\(ssstt\)s 0 ""\nATENIA_OPERATION=checkx1 ATENIA_OPERATION=revokex1 ATENIA_REASON=access_deniedx2 ATENIA_RESULT=refusedx2$'
+timeout_s = 60
+
+# A second grant for the steps below: a write to a repository execution
+# point (tier 3, threat model C27) needs the person, and the needs_decision
+# is in the journal like every other check.
+[[step]]
+name = "a write to .git/config needs the person, and the check is audited"
+run = '''set -e
+as-unit atenia-taskd app.slice sh -c 'capd-call Issue "ssa{sv}" 01jdq3v6m8x9k2c4t7w0yzab5g "$(cat /run/capd-request.json)" 0' >/run/capd-grant2
+g=$(sed -n 's/^s "\(.*\)"$/\1/p' /run/capd-grant2); u=$(id -u atenia-capd)
+as-unit atenia-taskd app.slice capd-call Check "ssss(ss)" "$g" fs write '{"path":"/home/tester/src/app/.git/config"}' untrusted private | cut -d' ' -f2-5
+as-unit atenia-taskd app.slice capd-call Check "ssss(ss)" "$g" fs read '{"path":"/home/tester/src/app/README"}' untrusted private | cut -d' ' -f2
+sleep 1
+journalctl _SYSTEMD_UNIT=atenia-capd.service _UID="$u" ATENIA_GRANT="$g" ATENIA_OPERATION=check -o verbose --output-fields=ATENIA_RESULT,ATENIA_REASON | awk '/^ +ATENIA_/ { sub(/^ +/, ""); print }' | LC_ALL=C sort | paste -sd' ' '''
+expect_stdout = '^"needs_decision" "" 1 "irreversible"\n"allow"\nATENIA_REASON=irreversible ATENIA_RESULT=allow ATENIA_RESULT=needs_decision$'
+timeout_s = 60
+
+# A restart of capd (the store is its only state): the grants, their state
+# and their usage are what they were, and the grant still works.
+[[step]]
+name = "a restart of capd keeps every grant, its state and its usage"
+run = '''set -e
+g=$(sed -n 's/^s "\(.*\)"$/\1/p' /run/capd-grant); g2=$(sed -n 's/^s "\(.*\)"$/\1/p' /run/capd-grant2)
+before=$(systemctl show -P MainPID atenia-capd.service)
+systemctl restart atenia-capd.service
+after=$(systemctl show -P MainPID atenia-capd.service)
+test "$before" != "$after" && echo restarted
+get() { runuser -u tester -- busctl --system call org.atenia.Capabilities1 /org/atenia/Capabilities1 org.atenia.Capabilities1 Get s "$1"; }
+get "$g" | grep -oE 'state[^a-z]+[a-z]+' | head -1 | sed -E 's/[^a-z]+/=/'
+get "$g2" | grep -oE 'state[^a-z]+[a-z]+' | head -1 | sed -E 's/[^a-z]+/=/'
+get "$g2" | grep -oE 'usage[^}]*' | grep -oE 'steps[^0-9]+[0-9]+' | sed -E 's/[^a-z0-9]+/=/'
+as-unit atenia-taskd app.slice capd-call Check "ssss(ss)" "$g2" fs read '{"path":"/home/tester/src/app/README"}' untrusted private | cut -d' ' -f2
+get "$g2" | grep -oE 'usage[^}]*' | grep -oE 'steps[^0-9]+[0-9]+' | sed -E 's/[^a-z0-9]+/=/' '''
+expect_stdout = '^restarted\nstate=revoked\nstate=active\nsteps=1\n"allow"\nsteps=2$'
+timeout_s = 90
+
+[[step]]
+name = "no arguments of the later checks are logged either"
+run = "journalctl -b _SYSTEMD_UNIT=atenia-capd.service -o export | grep -c -e '/home/tester/src/app/.git/config' -e '/home/tester/src/app/README' || true"
+expect_stdout = "^0$"
+
+# Recorded for the pull request (ADR-0005 "capd's own unit").
+[[step]]
+name = "systemd-analyze security"
+run = "systemd-analyze security --no-pager atenia-capd.service"
+expect_stdout = '(?s)Overall exposure level for atenia-capd\.service: \d+\.\d'
+
+[[step]]
+name = "no failed units"
+run = "systemctl list-units --failed --no-legend --plain"
+expect_stdout = "^$"

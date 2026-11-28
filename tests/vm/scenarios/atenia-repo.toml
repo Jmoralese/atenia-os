@@ -59,8 +59,8 @@ expect_stdout = "^Pacman Keyring Master Key <pacman@localhost>\n/etc/pacman.d/gn
 [[step]]
 name = "the [atenia] packages in the image were installed with their signatures checked"
 # "Validated By" lists every check pacman made, e.g. "SHA-256 Sum  Signature".
-run = "pacman -Qi atenia-common atenia-keyring 2>/dev/null | awk -F': ' '/^Name/ { n = $2 } /^Validated By/ { print n \": \" (($2 ~ /(^| )Signature( |$)/) ? \"Signature\" : $2) }' | paste -sd' '"
-expect_stdout = "^atenia-common: Signature atenia-keyring: Signature$"
+run = "pacman -Qi atenia-capd atenia-common atenia-keyring 2>/dev/null | awk -F': ' '/^Name/ { n = $2 } /^Validated By/ { print n \": \" (($2 ~ /(^| )Signature( |$)/) ? \"Signature\" : $2) }' | paste -sd' '"
+expect_stdout = "^atenia-capd: Signature atenia-common: Signature atenia-keyring: Signature$"
 
 [[step]]
 name = "a pacman.conf with only [atenia]"
@@ -70,7 +70,7 @@ expect_stdout = "^\\[options\\] \\[atenia\\]$"
 [[step]]
 name = "pacman syncs the signed [atenia] database"
 run = "pacman --config /tmp/atenia.conf -Sy --noconfirm >/dev/null && pacman --config /tmp/atenia.conf -Sl atenia | awk '{ print $2 }' | sort | paste -sd' '"
-expect_stdout = "^atenia-common atenia-keyring$"
+expect_stdout = "^atenia-capd atenia-common atenia-keyring$"
 timeout_s = 120
 
 [[step]]
