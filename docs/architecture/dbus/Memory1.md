@@ -7,7 +7,8 @@
 Memory holds **entities** (people, projects, documents, decisions) and
 **facts** about them. Every fact has provenance: source, time, and the
 `(integrity, confidentiality)` label of the content it came from (ADR-0012).
-The person can see, export and forget everything.
+The person can see, export and forget everything memd stores; copies that
+tasks hold are outside memd (see `Forget`).
 
 ## Access from tasks
 
@@ -64,7 +65,17 @@ Forget(in as fact_ids)
 ```
 
 Hard delete of the facts, their embeddings and index entries (T026 tests that no
-trace remains). Returns when the deletion is committed.
+copy remains in memd's store: its database, indexes, write-ahead log and
+journal files, and home snapshots). Returns when the deletion is committed and the database and its
+write-ahead log are scrubbed (ADR-0015 §8). If the scrub cannot complete, the
+call fails although the facts are already deleted, and memd repeats the scrub
+before it answers any other call; the error name is fixed in T010's catalog.
+
+`Forget` reaches memd's store only. A task that remembered a fact or got it
+back from `Search` keeps its text in that task's context and trace (Tasks1
+`GetTrace`, `ExportTrace`) until the person deletes the task with Tasks1
+`Delete`; whether `Delete` also scrubs taskd's database, as `Forget` scrubs
+memd's, is not decided yet (ADR-0015 §8, threat model R32 and gap G4).
 
 ```
 ForgetEntity(in s entity_id, in b with_facts)
