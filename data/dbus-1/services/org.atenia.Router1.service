@@ -1,0 +1,4 @@
+[D-BUS Service]
+Name=org.atenia.Router1
+Exec=/bin/false
+SystemdService=atenia-routerd.service

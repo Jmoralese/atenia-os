@@ -3,8 +3,9 @@
 How every AtenIA OS component reads its configuration, where it logs and where
 it gets its secrets. The code is in `crates/atenia-common`.
 
-Status: pre-alpha. No component reads a configuration file yet; this page
-describes the shared mechanism they will all use.
+Status: pre-alpha. atenia-routerd is the first component that reads its
+configuration this way ([routerd](#routerd)); the others will use the same
+mechanism.
 
 ## Configuration layers
 
@@ -40,6 +41,23 @@ component's types and may change between versions.
 
 Configuration files never hold secrets; see [Credentials](#credentials).
 
+### Configuration directories
+
+Some configurations are a set of files rather than one file: one file per
+provider, per tool manifest and so on. A component reads the directory
+`<subdir>` of each layer (`/usr/share/atenia/<subdir>/`,
+`/etc/atenia/<subdir>/`, `$XDG_CONFIG_HOME/atenia/<subdir>/`) with the rules
+systemd uses for drop-in directories (`systemd.unit(5)`):
+
+* each `<name>.toml` is one entry, named `<name>`;
+* a file in a higher layer replaces the lower layers' file of the same name
+  whole; files of a directory are never merged key by key;
+* an empty file, or a symbolic link to `/dev/null`, masks the name: neither it
+  nor any lower layer's file of that name is used;
+* a missing directory is empty; names starting with `.` and names not ending
+  in `.toml` are ignored; a `.toml` entry that is neither a file nor a
+  symbolic link to one is an error.
+
 ## Directories
 
 The system-wide paths shared by every component follow the FHS:
@@ -71,6 +89,36 @@ A component that needs the runtime directory fails with a clear error when
 `XDG_RUNTIME_DIR` is not set. `XDG_CONFIG_DIRS` and `XDG_DATA_DIRS` are not
 used: the system layers are the FHS directories above.
 
+## routerd
+
+atenia-routerd (ADR-0007) runs as the person and reads three layers.
+
+`routerd.toml`:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `privacy_mode` | `"prefer-local"` | The mode until the person sets one with `Router1.SetPrivacyMode`, which routerd keeps in `$XDG_STATE_HOME/atenia/routerd/privacy-mode`. |
+| `remote_preferred` | `["plan", "draft"]` | The task classes `prefer-remote` sends to the remote provider first. |
+| `[local] socket` | `"/run/atenia-llm/llm.sock"` | The local model's socket. |
+| `[local] model` | `"local"` | The model name sent to the local server. |
+| `[local] mock_script` | none | A JSON Lines file of scripted replies that replaces the local model, for tests and VM scenarios only. |
+| `[remote] provider` | the first provider, by ID, with a key | The remote provider to use. |
+| `[remote] model` | the provider's first model | The model to use, if the provider lists it. |
+
+Providers are the configuration directory `providers`: one
+`<provider-id>.toml` per provider in the `atenia.provider/1` format
+(`crates/atenia-proto/src/model.rs`): `schema`, `adapter`
+(`openai-compatible` or `anthropic`), an `https://` `base_url`, `models`, and a
+dated price table. A definition that is not valid is left out and logged.
+`Router1.AddProvider` writes the person's layer (mode `0600`);
+`Router1.RemoveProvider` deletes that file, or masks a provider a lower layer
+defines with an empty file.
+
+Provider keys are not configuration. `AddProvider` reads the key from a pipe
+and stores it with `systemd-creds --user encrypt` in
+`$XDG_CONFIG_HOME/atenia/credentials/<provider-id>.cred` (mode `0600`);
+routerd decrypts it with `systemd-creds --user decrypt` for each call.
+
 ## Logging
 
 Under systemd, a service's standard error is connected to the journal and
@@ -99,9 +147,11 @@ is sent.
 
 ## Credentials
 
-Secrets such as provider API keys reach a service as systemd credentials: the
+Secrets that the system configures reach a service as systemd credentials: the
 unit declares `LoadCredential=` or `LoadCredentialEncrypted=`, and the service
 reads the credential from `$CREDENTIALS_DIRECTORY` (`systemd.exec(5)`).
+Provider keys, which the person adds at run time, are kept by routerd instead
+([routerd](#routerd)).
 
 A secret is shown as `Secret(<redacted>)` if it is ever printed for
 debugging; tests in `crates/atenia-common` check that `Debug` output and log

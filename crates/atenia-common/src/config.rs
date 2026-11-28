@@ -222,58 +222,171 @@ impl ConfigLayers {
     /// valid TOML, or sets a value `T` does not accept; or naming every
     /// searched file when `T` requires a key no layer sets.
     pub fn load<T: DeserializeOwned>(&self, name: &str) -> Result<T, ConfigError> {
-        let files = self.files(name)?;
-        let mut merged = Table::new();
-        let mut origins = Origins::new();
-        for (index, file) in files.iter().enumerate() {
-            if let Some(table) = read_layer(&file.path)? {
-                merge(&mut merged, table, &mut Vec::new(), &mut origins, index);
+        load_files(self.files(name)?)
+    }
+
+    /// The files of the directory `subdir` of every layer, for
+    /// configurations that are a set of files rather than one file (tool
+    /// manifests, provider definitions): for each `<name>.toml` found in any
+    /// layer's `subdir`, the file of the highest layer that has one, keyed by
+    /// `<name>`.
+    ///
+    /// The rules are systemd's for drop-in directories (`systemd.unit(5)`):
+    /// a file in a higher layer replaces the lower layers' file of the same
+    /// name whole (files of a directory are never merged), and an empty file,
+    /// or a symbolic link to `/dev/null`, masks the name: neither it nor any
+    /// lower layer's file of that name is returned. A missing directory is
+    /// empty. Names starting with a dot (editor and backup files) and names
+    /// that do not end in `.toml` are ignored. A file may disappear between
+    /// this call and reading it; [`ConfigLayers::load_file`] then fails with
+    /// [`ConfigError::Read`].
+    ///
+    /// # Errors
+    ///
+    /// [`ConfigError::InvalidName`] when `subdir` is not a plain file name or
+    /// a `.toml` file's name is not a valid configuration name, and
+    /// [`ConfigError::Read`] when a directory or an entry cannot be read, or
+    /// an entry is neither a regular file nor a symbolic link.
+    pub fn directory(&self, subdir: &str) -> Result<BTreeMap<String, LayerFile>, ConfigError> {
+        if !is_valid_name(subdir) {
+            return Err(ConfigError::InvalidName {
+                name: subdir.to_owned(),
+            });
+        }
+        let mut found: BTreeMap<String, Option<LayerFile>> = BTreeMap::new();
+        for (layer, base) in &self.dirs {
+            let dir = base.join(subdir);
+            let entries = match std::fs::read_dir(&dir) {
+                Ok(entries) => entries,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(source) => return Err(ConfigError::Read { path: dir, source }),
+            };
+            for entry in entries {
+                let entry = entry.map_err(|source| ConfigError::Read {
+                    path: dir.clone(),
+                    source,
+                })?;
+                let file_name = entry.file_name();
+                let Some(stem) = file_name
+                    .to_str()
+                    .filter(|n| !n.starts_with('.'))
+                    .and_then(|n| n.strip_suffix(".toml"))
+                else {
+                    continue;
+                };
+                if !is_valid_name(stem) {
+                    return Err(ConfigError::InvalidName {
+                        name: stem.to_owned(),
+                    });
+                }
+                let path = entry.path();
+                let file = LayerFile {
+                    layer: *layer,
+                    path: path.clone(),
+                };
+                let entry = if is_mask(&path)? { None } else { Some(file) };
+                // Layers are visited lowest first, so a later insert wins.
+                found.insert(stem.to_owned(), entry);
             }
         }
-
-        serde_path_to_error::deserialize::<_, T>(Value::Table(merged)).map_err(|error| {
-            let mut key: Vec<Segment> = Vec::new();
-            for segment in error.path() {
-                match segment {
-                    serde_path_to_error::Segment::Map { key: k }
-                    | serde_path_to_error::Segment::Enum { variant: k } => {
-                        key.push(Segment::Key(k.clone()));
-                    }
-                    serde_path_to_error::Segment::Seq { index } => key.push(Segment::Index(*index)),
-                    serde_path_to_error::Segment::Unknown => break,
-                }
-            }
-            let message = error.into_inner().message().to_owned();
-            let missing = quoted_field(&message, "missing field `");
-            // serde_path_to_error stops at the enclosing table for a missing
-            // key, and already ends with an unknown key; name the key itself.
-            if let Some(field) = missing {
-                key.push(Segment::Key(field.to_owned()));
-            } else if let Some(field) = quoted_field(&message, "unknown field `") {
-                let field = Segment::Key(field.to_owned());
-                if key.last() != Some(&field) {
-                    key.push(field);
-                }
-            }
-            let origin = if missing.is_some() {
-                None
-            } else {
-                origin_of(&origins, &key)
-            };
-            match origin {
-                Some(index) => ConfigError::Invalid {
-                    path: files[index].path.clone(),
-                    key: display_key(&key),
-                    message,
-                },
-                None => ConfigError::Unset {
-                    key: display_key(&key),
-                    message,
-                    searched: files.into_iter().map(|file| file.path).collect(),
-                },
-            }
-        })
+        Ok(found
+            .into_iter()
+            .filter_map(|(name, file)| file.map(|file| (name, file)))
+            .collect())
     }
+
+    /// Reads one file returned by [`ConfigLayers::directory`] into `T`, on
+    /// its own: files of a directory are not merged with other layers.
+    ///
+    /// # Errors
+    ///
+    /// As [`ConfigLayers::load`], for that one file; a file that no longer
+    /// exists is [`ConfigError::Read`].
+    pub fn load_file<T: DeserializeOwned>(file: &LayerFile) -> Result<T, ConfigError> {
+        if let Err(source) = std::fs::metadata(&file.path) {
+            return Err(ConfigError::Read {
+                path: file.path.clone(),
+                source,
+            });
+        }
+        load_files(vec![file.clone()])
+    }
+}
+
+/// Whether the directory entry at `path` masks its name: an empty regular
+/// file or a symbolic link to `/dev/null`. Other symbolic links are followed.
+fn is_mask(path: &Path) -> Result<bool, ConfigError> {
+    let read_error = |source: io::Error| ConfigError::Read {
+        path: path.to_owned(),
+        source,
+    };
+    let link = std::fs::symlink_metadata(path).map_err(read_error)?;
+    if link.file_type().is_symlink() {
+        let target = std::fs::read_link(path).map_err(read_error)?;
+        if target == Path::new("/dev/null") {
+            return Ok(true);
+        }
+    }
+    let metadata = std::fs::metadata(path).map_err(read_error)?;
+    if !metadata.is_file() {
+        return Err(read_error(io::Error::other("not a regular file")));
+    }
+    Ok(metadata.len() == 0)
+}
+
+/// Reads `files` in order (missing ones are skipped), merges them and
+/// deserializes the result into `T`.
+fn load_files<T: DeserializeOwned>(files: Vec<LayerFile>) -> Result<T, ConfigError> {
+    let mut merged = Table::new();
+    let mut origins = Origins::new();
+    for (index, file) in files.iter().enumerate() {
+        if let Some(table) = read_layer(&file.path)? {
+            merge(&mut merged, table, &mut Vec::new(), &mut origins, index);
+        }
+    }
+
+    serde_path_to_error::deserialize::<_, T>(Value::Table(merged)).map_err(|error| {
+        let mut key: Vec<Segment> = Vec::new();
+        for segment in error.path() {
+            match segment {
+                serde_path_to_error::Segment::Map { key: k }
+                | serde_path_to_error::Segment::Enum { variant: k } => {
+                    key.push(Segment::Key(k.clone()));
+                }
+                serde_path_to_error::Segment::Seq { index } => key.push(Segment::Index(*index)),
+                serde_path_to_error::Segment::Unknown => break,
+            }
+        }
+        let message = error.into_inner().message().to_owned();
+        let missing = quoted_field(&message, "missing field `");
+        // serde_path_to_error stops at the enclosing table for a missing
+        // key, and already ends with an unknown key; name the key itself.
+        if let Some(field) = missing {
+            key.push(Segment::Key(field.to_owned()));
+        } else if let Some(field) = quoted_field(&message, "unknown field `") {
+            let field = Segment::Key(field.to_owned());
+            if key.last() != Some(&field) {
+                key.push(field);
+            }
+        }
+        let origin = if missing.is_some() {
+            None
+        } else {
+            origin_of(&origins, &key)
+        };
+        match origin {
+            Some(index) => ConfigError::Invalid {
+                path: files[index].path.clone(),
+                key: display_key(&key),
+                message,
+            },
+            None => ConfigError::Unset {
+                key: display_key(&key),
+                message,
+                searched: files.into_iter().map(|file| file.path).collect(),
+            },
+        }
+    })
 }
 
 /// A configuration name is one portable file name that does not start with a

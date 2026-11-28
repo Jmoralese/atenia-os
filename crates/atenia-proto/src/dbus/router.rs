@@ -2,8 +2,9 @@
 //! atenia-routerd on the session bus.
 //!
 //! `request_json` (`atenia.router.request/1`) and `config_toml`
-//! (`atenia.provider/1`) are passed to the service as text: their schemas
-//! belong to the router (T015), which adds them to this crate.
+//! (`atenia.provider/1`) are passed to the service as text; their types are
+//! [`crate::model::ModelRequest`] and [`crate::model::ProviderConfig`], and
+//! the stream's events are [`crate::model::ModelEvent`].
 
 use std::future::Future;
 use std::os::fd::OwnedFd;
