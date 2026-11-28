@@ -80,6 +80,11 @@ a claim.
 
 ## Boot it
 
+To try it in a window, from WSL on Windows or from a Linux desktop, run
+`scripts/run-vm.sh` on the host; see
+[docs/user/virtual-machines.md](../docs/user/virtual-machines.md), which also
+covers VirtualBox and VMware.
+
 In the dev container (`scripts/dev.sh shell`), with the serial console on the
 terminal:
 
