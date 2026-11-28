@@ -6,7 +6,7 @@ Repository private until Javier says "launch".
 ## Now
 
 - Phase: F0 foundations.
-- Wave: 1 (T001 governance, T002 founding ADRs, T004 dev container).
+- Wave: 2 (T002 resumed, T005 PR CI, T006 ISO profile, T011 atenia-common).
 
 ## How the loop works
 
@@ -26,3 +26,4 @@ where required) → fix up to three rounds → integrate. After the wave it upda
 
 | Wave | Date | Tasks | Result |
 |---|---|---|---|
+| 1 | 2026-11-28 | T001, T002, T004 | T001 and T004 merged. T002 (13 ADRs) open after 3 fix rounds: each review found new, real security gaps in the sandbox and undo design; 5 remain. Review now converges: later rounds verify earlier findings and file the rest as follow-up issues. 20 agents, about 105 minutes. |

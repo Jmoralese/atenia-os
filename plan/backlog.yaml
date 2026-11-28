@@ -15,6 +15,8 @@ tasks:
   # ---------------------------------------------------------------- F0 foundations
   - id: T001
     title: Community and governance files
+    status: done
+    note: "PR #1"
     phase: F0
     role: docs
     area: [README.md, README.es.md, CONTRIBUTING.md, CODE_OF_CONDUCT.md, SECURITY.md, GOVERNANCE.md, MAINTAINERS, NOTICE, .github/ISSUE_TEMPLATE, .github/pull_request_template.md, .editorconfig]
@@ -37,6 +39,8 @@ tasks:
 
   - id: T002
     title: Founding ADRs and D-Bus interface sketch
+    status: in_progress
+    note: "PR #3 open; 3 fix rounds done, 5 findings left; resumed in wave 2"
     phase: F0
     role: architect
     area: [docs/adr, docs/architecture]
@@ -90,6 +94,8 @@ tasks:
 
   - id: T004
     title: Dev container, Cargo workspace and gates script
+    status: done
+    note: "PR #2"
     phase: F0
     role: integrator
     area: [Cargo.toml, rust-toolchain.toml, deny.toml, clippy.toml, rustfmt.toml, crates/atenia-common, tools/dev-container, scripts/dev.sh, .gitignore]
@@ -114,6 +120,7 @@ tasks:
 
   - id: T005
     title: CI for pull requests
+    status: in_progress
     phase: F0
     role: integrator
     area: [.github/workflows/ci.yml]
@@ -132,6 +139,7 @@ tasks:
 
   - id: T006
     title: archiso profile that boots
+    status: in_progress
     phase: F0
     role: integrator
     area: [iso, scripts/build-iso.sh]
@@ -230,6 +238,7 @@ tasks:
 
   - id: T011
     title: atenia-common — config, paths, logging, credentials
+    status: in_progress
     phase: F1
     role: implementer
     area: [crates/atenia-common]
