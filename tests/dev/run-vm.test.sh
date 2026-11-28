@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tests of scripts/run-vm.sh with fake QEMU, passt, apt-get, sudo, id and
-# chown: option checks, the default image, the QEMU command line for each
+# Tests of scripts/run-vm.sh with fake QEMU, passt, apt-get, sudo, id, chown
+# and setpriv: option checks, the default image, the QEMU command line for each
 # firmware, display, network and disk choice, dropping root, the seccomp
 # sandbox, the UEFI variable stores, installing missing packages, passt's
 # lifetime and the clean-up.
@@ -46,6 +46,11 @@ WSLG_SOCKET="${WORK}/wslg/runtime-dir/wayland-0"
 mkdir -p "$(dirname "${WSLG_SOCKET}")"
 sed -i "s|\"/mnt/wslg/runtime-dir/wayland-0\"|\"${WSLG_SOCKET}\"|" "${CHECKOUT}/scripts/run-vm.sh"
 WSLG_PATCHED="$(grep -c -F "\"${WSLG_SOCKET}\"" "${CHECKOUT}/scripts/run-vm.sh" || true)"
+# Likewise /tmp, where passt's socket goes when nobody may not enter TMPDIR.
+SHARED_TMP="${WORK}/shared"
+mkdir -p "${SHARED_TMP}"
+sed -i "s|^readonly SHARED_TMP=\"/tmp\"$|readonly SHARED_TMP=\"${SHARED_TMP}\"|" "${CHECKOUT}/scripts/run-vm.sh"
+SHARED_PATCHED="$(grep -c -F "readonly SHARED_TMP=\"${SHARED_TMP}\"" "${CHECKOUT}/scripts/run-vm.sh" || true)"
 ISO="${CHECKOUT}/out/atenia-2026.11.28-x86_64.iso"
 printf 'iso\n' >"${ISO}"
 
@@ -176,6 +181,21 @@ EOF
 cat >"${FAKES}/chown" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"${FAKE_LOG}/chown"
+EOF
+
+# Fake setpriv: records its arguments. The command it would run as the other
+# user, `test -x <dir>`, fails for a directory that matches one of the
+# colon-separated patterns in FAKE_NO_ENTER, and succeeds for any other.
+cat >"${FAKES}/setpriv" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"${FAKE_LOG}/setpriv"
+dir="${!#}"
+IFS=: read -r -a closed <<<"${FAKE_NO_ENTER:-}"
+for pattern in ${closed[@]+"${closed[@]}"}; do
+    # shellcheck disable=SC2053
+    [[ "${dir}" == ${pattern} ]] && exit 1
+done
+exit 0
 EOF
 chmod 755 "${FAKES}"/*
 # What the fake apt-get "installs".
@@ -654,6 +674,7 @@ assert_eq 0 "${RUN_STATUS}" "exit status"
 assert_eq "" "$(qemu_opt -runas)" "-runas"
 assert_eq "" "$(qemu_opt -run-with)" "-run-with"
 [[ ! -e "${LOG}/chown" ]] || fail "chown ran as another user: $(cat "${LOG}/chown")"
+[[ ! -e "${LOG}/setpriv" ]] || fail "setpriv ran as another user: $(cat "${LOG}/setpriv")"
 assert_eq "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny" \
     "$(qemu_opt -sandbox)" "-sandbox"
 assert_contains "${RUN_ERR}" "QEMU runs as tester" "stderr"
@@ -776,6 +797,63 @@ assert_no_run_dirs
 t "nat as root: passt's directory belongs to nobody, because passt drops root before binding"
 assert_contains "$(cat "${LOG}/chown")" "nobody ${RUNTMP}/atenia-run-vm-net." "chown"
 
+t "nat as root: whether nobody, with its own group only, may enter TMPDIR is asked as nobody"
+NOBODY_GID="$(getent passwd nobody | awk -F: '{ print $4 }')"
+assert_eq "--reuid=nobody --regid=${NOBODY_GID} --clear-groups -- test -x ${RUNTMP}" \
+    "$(cat "${LOG}/setpriv" 2>/dev/null)" "setpriv calls"
+assert_eq "" "$(find "${SHARED_TMP}" -mindepth 1 -maxdepth 1)" "directories in the shared /tmp"
+
+t "the copy under test uses the fixture's shared /tmp (exactly one place)"
+assert_eq 1 "${SHARED_PATCHED}" "patched shared /tmp paths"
+
+t "nat as root with a TMPDIR nobody may not enter: passt's socket goes in /tmp instead, it says so, and nothing is left"
+EXTRA_ENV=(FAKE_NO_ENTER="${WORK}/log.*/tmp")
+vm --accel tcg
+EXTRA_ENV=()
+assert_eq 0 "${RUN_STATUS}" "exit status"
+assert_contains "${RUN_ERR}" "passt runs as nobody, who may not enter TMPDIR (${RUNTMP}): its socket goes in ${SHARED_TMP} instead" "stderr"
+assert_contains "$(qemu_opt -netdev)" "addr.path=${SHARED_TMP}/atenia-run-vm-net." "netdev"
+assert_contains "$(awk 'prev == "--socket" { print } { prev = $0 }' "${LOG}/passt.args")" \
+    "${SHARED_TMP}/atenia-run-vm-net." "passt --socket"
+assert_eq "present" "$(cat "${LOG}/passt-socket" 2>/dev/null)" "passt socket when QEMU started"
+assert_eq 700 "$(cat "${LOG}/passt-dir-mode" 2>/dev/null)" "passt directory mode"
+assert_contains "$(cat "${LOG}/chown")" "nobody ${SHARED_TMP}/atenia-run-vm-net." "chown"
+assert_contains "$(qemu_opt -qmp)" "unix:${RUNTMP}/atenia-run-vm." "QMP socket (root's own, still in TMPDIR)"
+assert_eq "--reuid=nobody --regid=${NOBODY_GID} --clear-groups -- test -x ${RUNTMP}
+--reuid=nobody --regid=${NOBODY_GID} --clear-groups -- test -x ${SHARED_TMP}" \
+    "$(cat "${LOG}/setpriv" 2>/dev/null)" "setpriv calls"
+assert_no_run_dirs
+assert_eq "" "$(find "${SHARED_TMP}" -mindepth 1 -maxdepth 1)" "directories left in the shared /tmp"
+
+t "nat as root when nobody may enter neither TMPDIR nor /tmp: it stops, says why, starts neither passt nor QEMU and leaves nothing"
+EXTRA_ENV=(FAKE_NO_ENTER="${WORK}/log.*/tmp:${SHARED_TMP}")
+vm --accel tcg
+EXTRA_ENV=()
+assert_eq 1 "${RUN_STATUS}" "exit status"
+assert_contains "${RUN_ERR}" "passt runs as nobody, who may enter neither TMPDIR (${RUNTMP}) nor ${SHARED_TMP}" "stderr"
+assert_contains "${RUN_ERR}" "--net isolated" "stderr"
+[[ ! -e "${LOG}/passt.args" ]] || fail "passt ran"
+[[ ! -e "${LOG}/qemu.args" ]] || fail "QEMU ran"
+assert_no_run_dirs
+assert_eq "" "$(find "${SHARED_TMP}" -mindepth 1 -maxdepth 1)" "directories left in the shared /tmp"
+
+t "nat as root with TMPDIR the shared /tmp, which nobody may not enter: it stops and says why"
+EXTRA_ENV=(TMPDIR="${SHARED_TMP}" FAKE_NO_ENTER="${SHARED_TMP}")
+vm --accel tcg
+EXTRA_ENV=()
+assert_eq 1 "${RUN_STATUS}" "exit status"
+assert_contains "${RUN_ERR}" "passt runs as nobody, who may not enter ${SHARED_TMP}, where its socket would go" "stderr"
+assert_eq "--reuid=nobody --regid=${NOBODY_GID} --clear-groups -- test -x ${SHARED_TMP}" \
+    "$(cat "${LOG}/setpriv" 2>/dev/null)" "setpriv calls (the same directory is not asked twice)"
+[[ ! -e "${LOG}/passt.args" ]] || fail "passt ran"
+[[ ! -e "${LOG}/qemu.args" ]] || fail "QEMU ran"
+assert_eq "" "$(find "${SHARED_TMP}" -mindepth 1 -maxdepth 1)" "directories left in the shared /tmp"
+
+t "as root with --net isolated there is no passt, so TMPDIR is not checked"
+vm --accel tcg --net isolated
+assert_eq 0 "${RUN_STATUS}" "exit status"
+[[ ! -e "${LOG}/setpriv" ]] || fail "setpriv ran: $(cat "${LOG}/setpriv")"
+
 t "nat: passt that stops early stops the script, with its message, and QEMU never starts"
 EXTRA_ENV=(FAKE_PASST_FAIL=1)
 vm --accel tcg
@@ -869,6 +947,21 @@ vm --accel tcg --no-install --net isolated
 EXTRA_ENV=()
 assert_eq 0 "${RUN_STATUS}" "exit status"
 mv "${WORK}/passt.away" "${FAKES}/passt"
+
+t "missing setpriv as root with --net nat is installed as util-linux; other users and --net isolated do not need it"
+mv "${FAKES}/setpriv" "${WORK}/setpriv.away"
+EXTRA_ENV=(PATH="${FAKES}:${APT}:${TOOLS}")
+vm --no-install
+assert_eq 1 "${RUN_STATUS}" "exit status"
+assert_contains "${RUN_ERR}" "missing: setpriv (to check that passt, as nobody, can reach its socket)" "stderr"
+assert_contains "${RUN_ERR}" "--no-install-recommends util-linux" "stderr"
+[[ ! -e "${LOG}/passt.args" ]] || fail "passt ran"
+vm --accel tcg --no-install --net isolated
+assert_eq 0 "${RUN_STATUS}" "exit status (isolated)"
+FAKE_UID=1000 vm --accel tcg --no-install
+assert_eq 0 "${RUN_STATUS}" "exit status (another user)"
+EXTRA_ENV=()
+mv "${WORK}/setpriv.away" "${FAKES}/setpriv"
 
 # --- dry run -----------------------------------------------------------------
 

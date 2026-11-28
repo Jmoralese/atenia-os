@@ -153,7 +153,7 @@ warning.
 
 | `--net` | The guest can reach | How |
 |---|---|---|
-| `nat` (default) | the Internet and whatever the host can reach, **except** services that listen only on the host's loopback (`127.0.0.1`, `::1`) | [passt](https://passt.top/) with `--no-map-gw`: the gateway address is the real gateway, not the host's loopback as in QEMU's own user networking. No port of the host leads into the guest (`--tcp-ports none --udp-ports none`). passt itself drops root and runs as `nobody`. |
+| `nat` (default) | the Internet and whatever the host can reach, **except** services that listen only on the host's loopback (`127.0.0.1`, `::1`) | [passt](https://passt.top/) with `--no-map-gw`: the gateway address is the real gateway, not the host's loopback as in QEMU's own user networking. No port of the host leads into the guest (`--tcp-ports none --udp-ports none`). passt itself drops root and runs as `nobody`, so its socket must be somewhere `nobody` can reach (see below). |
 | `isolated` | nothing; it gets an address by DHCP | QEMU user networking with `restrict=on`. |
 | `none` | nothing; it has no network card | |
 
@@ -161,6 +161,16 @@ On the reference PC, with the default, the guest fetched
 `https://archive.archlinux.org/` (HTTP 200), and connections from the guest
 to the gateway on ports 8080 and 8800, where the host has services bound to
 `127.0.0.1`, timed out.
+
+Started as root, passt becomes `nobody` before it creates its socket and
+stops at once if `nobody` cannot reach it. The socket goes in a directory of
+its own (mode 700, owned by `nobody`) in `$TMPDIR` (default `/tmp`). The
+script first asks the kernel, as `nobody` with its own group only
+(`setpriv`, from util-linux), whether that user may enter `$TMPDIR`. If it
+may not, for example because `$TMPDIR` is a directory only root may enter,
+the socket goes in `/tmp` instead, and the script says so. If `nobody` may
+enter neither, the script stops and says why; `--net isolated` and
+`--net none` do not need passt.
 
 "Whatever the host can reach" includes the host's own private networks, such
 as Docker bridge networks and the local network. AtenIA OS is pre-alpha

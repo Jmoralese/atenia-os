@@ -392,7 +392,29 @@ else
     chmod 700 "${PRIVATE_TMP}"
     TMPDIR="${PRIVATE_TMP}" boot private-tmp --display none --memory 1024 --cpus 1
     if [[ -n "${VM_QMP}" ]]; then
-        stop_vm "$(passt_of "${VM_PID}")"
+        assert_contains "$(cat "${VM_DIR}/stderr")" \
+            "passt runs as nobody, who may not enter TMPDIR (${PRIVATE_TMP}): its socket goes in /tmp instead" "stderr"
+        private_passt="$(passt_of "${VM_PID}")"
+        passt_sock=""
+        if [[ -n "${private_passt}" ]]; then
+            passt_sock="$(tr '\0' '\n' <"/proc/${private_passt}/cmdline" | awk 'prev == "--socket" { print } { prev = $0 }')"
+            assert_contains "${passt_sock}" "/tmp/atenia-run-vm-net." "passt --socket"
+        else
+            fail "no passt process under run-vm.sh"
+        fi
+        # The network works: the guest gets its address and default route
+        # from passt's DHCP.
+        if wait_serial "root@atenia" "${BOOT_TIMEOUT}"; then
+            guest 'systemctl is-system-running --wait >/dev/null; echo "GA""TEWAY=$(command ip -color=never -4 route show default | awk "{ print \$3; exit }")"'
+            wait_serial "GATEWAY=" 120 || true
+            assert_ne "GATEWAY=" "$(grep -ao 'GATEWAY=[0-9.]*' "${VM_DIR}/serial" | head -1)" "the guest's default gateway"
+        else
+            fail "no root shell on the serial console within ${BOOT_TIMEOUT} s"
+        fi
+        stop_vm "${private_passt}"
+        if [[ -n "${passt_sock}" && -e "$(dirname "${passt_sock}")" ]]; then
+            fail "passt's directory $(dirname "${passt_sock}") is left behind"
+        fi
     else
         wait_exit 10
         fail "the VM did not start (exit status ${VM_STATUS}): $(tr '\n' ' ' <"${VM_DIR}/stderr" | cut -c1-400)"

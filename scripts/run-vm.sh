@@ -26,6 +26,9 @@ readonly PASST="passt"
 readonly WSLG_WAYLAND="/mnt/wslg/runtime-dir/wayland-0"
 # The unprivileged user QEMU runs as when started as root.
 readonly RUN_AS="nobody"
+# Where passt's socket goes, started as root, when RUN_AS may not enter
+# TMPDIR: the directory every user may enter for temporary files (FHS).
+readonly SHARED_TMP="/tmp"
 
 # OVMF code and variable-store templates, as distributions install them:
 # Debian and Ubuntu (ovmf), Arch (edk2-ovmf), Fedora (edk2-ovmf), openSUSE
@@ -186,6 +189,21 @@ check_requirements() {
         MISSING+=("passt (the guest's network)")
         MISSING_DEBS+=(passt)
     fi
+    if [[ "${net}" == nat && "$(id -u)" == 0 ]] && ! command -v setpriv >/dev/null 2>&1; then
+        MISSING+=("setpriv (to check that passt, as ${RUN_AS}, can reach its socket)")
+        MISSING_DEBS+=(util-linux)
+    fi
+}
+
+# Whether RUN_AS, with its own group and no other, may enter the directory
+# $1 and every directory on the way to it: what passt needs, once it has
+# become RUN_AS, to reach its socket. Asked of the kernel as that user, so
+# ACLs and every other rule count.
+run_as_can_enter() {
+    local gid _
+    IFS=: read -r _ _ _ gid _ < <(getent passwd "${RUN_AS}") || return 1
+    [[ -n "${gid}" ]] || return 1
+    setpriv --reuid="${RUN_AS}" --regid="${gid}" --clear-groups -- test -x "$1" 2>/dev/null
 }
 
 # Installs MISSING_DEBS with apt-get, or stops and says what to install.
@@ -549,8 +567,21 @@ main() {
         nat)
             # passt refuses to run as root and becomes nobody before it
             # creates its socket, so the socket lives in a directory of its
-            # own that only that user (and root) may enter.
-            PASST_DIR="$(mktemp -d "${TMPDIR:-/tmp}/atenia-run-vm-net.XXXXXXXX")"
+            # own that only that user (and root) may enter. nobody must also
+            # be able to reach that directory: passt stops at once when it
+            # cannot. A TMPDIR that nobody may not enter is passed over for
+            # SHARED_TMP.
+            local passt_parent="${TMPDIR:-/tmp}"
+            if [[ "$(id -u)" == 0 ]] && ! run_as_can_enter "${passt_parent}"; then
+                if [[ "${passt_parent}" == "${SHARED_TMP}" ]]; then
+                    die "passt runs as ${RUN_AS}, who may not enter ${SHARED_TMP}, where its socket would go: let every user enter it (chmod o+x on it and on the directories above it), or use --net isolated or --net none"
+                fi
+                run_as_can_enter "${SHARED_TMP}" ||
+                    die "passt runs as ${RUN_AS}, who may enter neither TMPDIR (${passt_parent}) nor ${SHARED_TMP}, where its socket would go: set TMPDIR to a directory every user may enter, or use --net isolated or --net none"
+                note "passt runs as ${RUN_AS}, who may not enter TMPDIR (${passt_parent}): its socket goes in ${SHARED_TMP} instead"
+                passt_parent="${SHARED_TMP}"
+            fi
+            PASST_DIR="$(mktemp -d "${passt_parent}/atenia-run-vm-net.XXXXXXXX")"
             chmod 700 "${PASST_DIR}"
             if [[ "$(id -u)" == 0 ]]; then
                 chown "${RUN_AS}" "${PASST_DIR}"
