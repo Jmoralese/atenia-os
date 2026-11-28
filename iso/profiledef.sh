@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# archiso profile definition of the AtenIA OS live medium, read by mkarchiso.
-# Derived from the archiso releng profile (archiso 92). Build it with
+# archiso profile definition of the AtenIA OS live medium, read by mkarchiso
+# (the variables are those of archiso 92's profile format). Build it with
 # `scripts/dev.sh iso`, never with mkarchiso on this directory directly:
 # scripts/build-iso.sh first fills in the pinned Arch Linux Archive date.
 # See iso/README.md.

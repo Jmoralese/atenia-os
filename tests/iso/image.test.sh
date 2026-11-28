@@ -133,7 +133,7 @@ enabled() {
 }
 
 t "the live services are enabled"
-enabled multi-user.target.wants pacman-init.service
+enabled multi-user.target.wants atenia-pacman-keyring.service
 enabled multi-user.target.wants systemd-networkd.service
 enabled sysinit.target.wants systemd-resolved.service
 enabled sysinit.target.wants systemd-timesyncd.service
@@ -147,6 +147,12 @@ for unit in vboxservice.service vmtoolsd.service vmware-vmblock-fuse.service \
     assert_contains "$(root_file "etc/systemd/system/${unit}.d/10-atenia-virt.conf")" \
         "ConditionVirtualization=" "${unit} drop-in"
 done
+
+t "systemd-networkd-wait-online is enabled and waits for one interface only"
+enabled network-online.target.wants systemd-networkd-wait-online.service
+wait_online="$(root_file etc/systemd/system/systemd-networkd-wait-online.service.d/10-atenia-live.conf)"
+assert_eq "ExecStart=|ExecStart=/usr/lib/systemd/systemd-networkd-wait-online --any" \
+    "$(grep '^ExecStart=' <<<"${wait_online}" | paste -sd'|')" "ExecStart= lines of the drop-in"
 
 t "nothing else from releng is enabled (sshd, cloud-init, iwd, ModemManager)"
 for unit in sshd.service cloud-init-main.service iwd.service ModemManager.service \

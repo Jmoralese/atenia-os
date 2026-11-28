@@ -1,0 +1,24 @@
+# Creates the pacman keyring of the live system at every boot, so pacman on
+# the live medium verifies package signatures. Building the keyring into the
+# image instead would give every copy of the ISO the same local private key.
+#
+# --init generates the local master key; --populate archlinux trusts the keys
+# that the archlinux-keyring package ships (pacman-key(8)). It runs after
+# time-sync.target, so that where something waits for the network clock
+# (systemd-time-wait-sync.service) the new keys do not carry a creation time
+# in the future, and before the keyring's online refresh, which needs it.
+[Unit]
+Description=pacman keyring of the live system
+Documentation=man:pacman-key(8)
+RequiresMountsFor=/etc/pacman.d/gnupg
+After=time-sync.target
+Before=archlinux-keyring-wkd-sync.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/pacman-key --init
+ExecStart=/usr/bin/pacman-key --populate archlinux
+
+[Install]
+WantedBy=multi-user.target

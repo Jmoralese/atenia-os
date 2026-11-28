@@ -1,0 +1,12 @@
+# Wired network on the live system (systemd.network(5)): every physical
+# Ethernet interface gets an address by DHCP, and by IPv6 router
+# advertisements, which systemd-networkd accepts by default. Kind=!* leaves
+# out virtual interfaces (veth, bridges, tunnels), which have a kind.
+# The live system does not announce itself with multicast DNS.
+[Match]
+Type=ether
+Kind=!*
+
+[Network]
+DHCP=yes
+MulticastDNS=no

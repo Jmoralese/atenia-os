@@ -1,10 +1,12 @@
 # The AtenIA OS live ISO
 
 `iso/` is the [archiso](https://gitlab.archlinux.org/archlinux/archiso) profile
-of the AtenIA OS live medium. It is derived from archiso's `releng` profile
-(archiso 92, the version in the dev container) and trimmed to what F0 needs: it
+of the AtenIA OS live medium. Its design follows archiso's `releng` profile
+(archiso 92, the version in the dev container), trimmed to what F0 needs: it
 boots with BIOS and UEFI to a root shell, on screen and on the serial console.
 It has no agent services, no desktop and no installer yet. It is pre-alpha.
+Its files are written for AtenIA OS and are Apache-2.0 like the rest of the
+repository; none is a copy of a `releng` file (see [Licence](#licence)).
 
 ## Build
 
@@ -87,7 +89,10 @@ Use `-accel tcg` where `/dev/kvm` is missing. The VM test harness
 | Serial console | The kernel command line has `console=ttyS0,115200 console=tty0`: kernel messages go to both, the screen stays `/dev/console`, and systemd starts a getty on `ttyS0`. |
 | Root shell | `getty@tty1` and `serial-getty@ttyS0` log root in automatically, as releng does on tty1. Live medium only; the root password stays locked. |
 | Network | `systemd-networkd` with DHCP on wired interfaces, `systemd-resolved` (no multicast DNS), `systemd-timesyncd`. |
-| pacman | The keyring is created at boot on a tmpfs (`pacman-init.service`, from releng); the mirror list is the pinned snapshot. |
+| pacman | `atenia-pacman-keyring.service` creates the keyring at every boot, on a tmpfs of its own with `noswap` (`etc-pacman.d-gnupg.mount`), so no two copies of the ISO share a private key; the mirror list is the pinned snapshot. |
+| `journald.conf.d/`, `logind.conf.d/` | The journal stays in memory; suspend and hibernate keys and the lid do nothing. |
+| `network/20-atenia-wired.network` | DHCP and IPv6 router advertisements on physical Ethernet interfaces, no multicast DNS. `systemd-networkd-wait-online` is enabled and, through a drop-in, waits for one interface, not all of them. |
+| `mkinitcpio.conf.d/archiso.conf` | The initramfs hooks: mkinitcpio's usual ones, microcode, `archiso` and `archiso_loop_mnt` (boot from an ISO file on another disk). Compression is mkinitcpio's default, zstd. |
 | `systemd.gpt_auto=0` | The live system does not mount partitions it finds on disks (releng masks the generator instead). |
 | `airootfs/etc/udev/rules.d/98-atenia-live-no-cdrom-loop.rules` | systemd 262's `99-systemd.rules` starts `systemd-loop@.service` on the optical drive systemd-boot booted from, to expose GPT partitions the kernel cannot read there; the medium has none `systemd-dissect` accepts, so the unit failed on every UEFI boot. The rule clears that request on the live system, which does not use GPT auto-discovery. |
 | `systemd.firstboot=off` | Every live boot is a first boot (`/etc/machine-id` is `uninitialized`), and without this systemd-firstboot stops at a time zone question on the screen, so no getty starts. The live system runs in UTC with the default keymap (releng gets there with an `/etc/localtime` symlink, which this profile cannot hold). |
@@ -99,8 +104,8 @@ none, and `scripts/build-iso.sh` refuses to build one that does.
 `airootfs/etc/pacman.d/hooks/zz-atenia-enable-units.hook` runs
 `systemctl enable` for the live services once, while mkarchiso installs the
 packages, so systemd creates the usual `.wants` links from each unit's
-`[Install]` section. releng's `zzzz99` hook then deletes the build hooks, so
-they never run on the live system. `/etc/resolv.conf` becomes the
+`[Install]` section. The same hook then deletes itself, so it never runs on
+the live system (where it would also run for a `pacstrap` into a new root). `/etc/resolv.conf` becomes the
 systemd-resolved stub link at boot through `airootfs/etc/tmpfiles.d/`.
 
 ### VM guest support
@@ -125,10 +130,32 @@ clean shutdown and guest information, not display integration.
 | Command | What it checks |
 |---|---|
 | `bash tests/iso/run.sh` | Runs `profile.test.sh` and `build.test.sh`, which need no root, no network and no built ISO. `scripts/dev.sh check` runs it as the `iso-tests` gate, so CI runs it on every pull request. |
-| `bash tests/iso/profile.test.sh` | The profile and `build-iso.sh` without building: one archive date, staged correctly, rejected when malformed; the work directory; `SOURCE_DATE_EPOCH`; branding; serial console on every boot entry; VM conditions; no symlinks; LF endings. |
+| `bash tests/iso/profile.test.sh` | The profile and `build-iso.sh` without building: one archive date, staged correctly, rejected when malformed; the work directory; `SOURCE_DATE_EPOCH`; branding; serial console on every boot entry; VM conditions; the self-removing build hook; the licence rules below; no symlinks; LF endings. |
 | `bash tests/iso/build.test.sh` | The build path of `build-iso.sh` with fake `id`, `pacman`, `mkarchiso`, `sleep` and `chown`: order of the steps, their arguments, download retries, what is left in `out/` and in the work directory, and every failure it handles, including a non-root user and a work directory pacman cannot hold. |
 | `scripts/dev.sh run bash tests/iso/run.sh --image` | The above, plus `image.test.sh` on a built `out/atenia-*.iso`: checksum, label, BIOS and UEFI El Torito images, boot menus, `/etc/os-release`, the pinned mirror list, enabled services, no leftover hooks or `.pacnew` files. |
 | `scripts/dev.sh vm tests/vm/scenarios/boot-smoke.toml` | Booting it (T007; the harness does not exist yet). |
+
+## Licence
+
+Everything in `iso/` is Apache-2.0, like the rest of the repository
+(ADR-0010). archiso, and with it the `releng` profile, is GPL-3.0-or-later,
+and ADR-0010 keeps GPLv3 code out of this repository. So `releng` is a
+reference for what a live system needs, not a source of files: each file here
+is written from the documentation of the program that reads it (archiso,
+mkinitcpio, systemd, pacman, syslinux) and says in a comment why it is there.
+A few settings are the same as `releng`'s, such as `Storage=volatile` or the
+agetty command line (systemd's own, plus `--autologin root`), because there is
+one way to write them.
+
+`tests/iso/profile.test.sh` checks two rules:
+
+* No file in `iso/` is byte for byte a file of the `releng` profile. This runs
+  where archiso is installed (the dev container, and so CI); elsewhere the
+  test says it skipped.
+* A file that names `releng` as the origin of its text starts with
+  `SPDX-License-Identifier: GPL-3.0-or-later`. No file does today. Whether
+  such a file may be added at all is a licence question for Javier
+  (ADR-0010); until he decides, none is.
 
 ## Known limits
 

@@ -1,5 +1,12 @@
+# The pacman keyring of the live system lives on a tmpfs of its own: the
+# private key that `pacman-key --init` generates at boot stays in RAM, and
+# noswap (tmpfs(5)) keeps it out of swap too. The mode is the one the pacman
+# package gives /etc/pacman.d/gnupg. atenia-pacman-keyring.service pulls this
+# unit in with RequiresMountsFor=; systemd.mount(5) fixes the unit's name
+# from its mount point.
 [Unit]
-Description=Temporary /etc/pacman.d/gnupg directory
+Description=Memory-only file system for the pacman keyring of the live system
+Documentation=man:systemd.mount(5) man:tmpfs(5)
 
 [Mount]
 What=tmpfs

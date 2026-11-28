@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Tests of the archiso profile (iso/) and of scripts/build-iso.sh that need
 # neither root, nor network, nor a built ISO: the pinned archive date, the
-# staged profile, branding, the serial console and the VM guest services.
+# staged profile, branding, the serial console, the VM guest services, and the
+# licence rules for archiso's releng profile (ADR-0010).
 #
 # Usage: tests/iso/profile.test.sh   (on the host or in the dev container)
 #
@@ -255,13 +256,62 @@ assert_eq "" "$(find "${ISO}" -type f \( -iname '*.png' -o -iname '*.svg' -o -in
 
 # --- services ---------------------------------------------------------------
 
-hook="${ISO}/airootfs/etc/pacman.d/hooks/zz-atenia-enable-units.hook"
-enabled="$(sed -n 's|^Exec = /usr/bin/systemctl enable ||p' "${hook}")"
+hooks_dir="${ISO}/airootfs/etc/pacman.d/hooks"
+hook="${hooks_dir}/zz-atenia-enable-units.hook"
+hook_path="/etc/pacman.d/hooks/zz-atenia-enable-units.hook"
+# The hook's Exec is: /bin/sh -c '<script>'.
+hook_script="$(sed -n "s|^Exec = /bin/sh -c '\\(.*\\)'\$|\\1|p" "${hook}")"
+enabled="$(sed -n 's|^/usr/bin/systemctl enable \([^;]*\);.*$|\1|p' <<<"${hook_script}")"
 
-t "the enable hook removes itself from the live system"
-assert_eq "# remove from airootfs!" "$(head -n1 "${hook}")" "first line of the hook"
-[[ -f "${ISO}/airootfs/etc/pacman.d/hooks/zzzz99-remove-custom-hooks-from-airootfs.hook" ]] ||
-    fail "the releng hook that removes build hooks is missing"
+t "the enable hook is the profile's only pacman hook, and it runs a shell script"
+assert_eq "zz-atenia-enable-units.hook" "$(find "${hooks_dir}" -type f -printf '%f\n' | sort | paste -sd' ')" \
+    "hooks in airootfs"
+assert_ne "" "${hook_script}" "script of the hook's Exec = /bin/sh -c '...'"
+assert_ne "" "${enabled}" "units the hook enables"
+
+# run_hook_script <systemctl exit status>: run the hook's script with
+# systemctl replaced by a fake that logs its arguments and exits with that
+# status, and with the hook directory moved into the work directory.
+run_hook_script() {
+    local root="${WORK}/hook-root"
+    rm -rf "${root}"
+    mkdir -p "${root}/bin" "${root}/hooks"
+    cp "${hook}" "${root}/hooks/"
+    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >"%s/systemctl.log"\nexit %s\n' "${root}" "$1" \
+        >"${root}/bin/systemctl"
+    chmod +x "${root}/bin/systemctl"
+    local script="${hook_script//\/usr\/bin\/systemctl/${root}/bin/systemctl}"
+    script="${script//\/etc\/pacman.d\/hooks\//${root}/hooks/}"
+    run sh -c "${script}"
+}
+
+t "the enable hook enables the live services and then deletes itself"
+assert_contains "${hook_script}" "rm -f -- ${hook_path};" "hook script"
+run_hook_script 0
+assert_eq 0 "${RUN_STATUS}" "exit status (stderr: ${RUN_ERR})"
+assert_eq "enable ${enabled}" "$(cat "${WORK}/hook-root/systemctl.log" 2>/dev/null)" "systemctl arguments"
+[[ ! -e "${WORK}/hook-root/hooks/zz-atenia-enable-units.hook" ]] || fail "the hook is still there"
+
+t "the enable hook deletes itself and reports the failure when systemctl fails"
+run_hook_script 3
+assert_eq 3 "${RUN_STATUS}" "exit status"
+[[ ! -e "${WORK}/hook-root/hooks/zz-atenia-enable-units.hook" ]] || fail "the hook is still there"
+
+t "the keyring service runs on its own tmpfs, kept out of swap"
+keyring="${ISO}/airootfs/etc/systemd/system/atenia-pacman-keyring.service"
+gnupg_mount="${ISO}/airootfs/etc/systemd/system/etc-pacman.d-gnupg.mount"
+assert_line "${keyring}" "RequiresMountsFor=/etc/pacman.d/gnupg"
+assert_line "${keyring}" "ExecStart=/usr/bin/pacman-key --init"
+assert_line "${keyring}" "ExecStart=/usr/bin/pacman-key --populate archlinux"
+assert_line "${gnupg_mount}" "Where=/etc/pacman.d/gnupg"
+assert_line "${gnupg_mount}" "Type=tmpfs"
+assert_contains ",$(sed -n 's/^Options=//p' "${gnupg_mount}")," ",noswap," "mount options"
+if command -v systemd-escape >/dev/null 2>&1; then
+    assert_eq "${gnupg_mount##*/}" "$(systemd-escape --path --suffix=mount /etc/pacman.d/gnupg)" \
+        "mount unit name for its Where="
+else
+    skip "systemd-escape is not available to check the mount unit's name"
+fi
 
 for pkg in qemu-guest-agent spice-vdagent virtualbox-guest-utils open-vm-tools; do
     t "VM guest package ${pkg} is on the medium"
@@ -285,7 +335,7 @@ for spec in "vboxservice.service|oracle" "vmtoolsd.service|vmware" \
 done
 
 t "the hook enables the VirtualBox and VMware services and no udev-started one"
-for unit in vboxservice.service vmtoolsd.service vmware-vmblock-fuse.service pacman-init.service; do
+for unit in vboxservice.service vmtoolsd.service vmware-vmblock-fuse.service atenia-pacman-keyring.service; do
     assert_contains " ${enabled} " " ${unit} " "enabled units"
 done
 for unit in qemu-guest-agent.service spice-vdagentd.service spice-vdagentd.socket; do
@@ -295,7 +345,7 @@ done
 t "every enabled unit has a VM condition or belongs to the base system"
 for unit in ${enabled}; do
     case "${unit}" in
-        pacman-init.service | systemd-*.service) ;;
+        atenia-pacman-keyring.service | systemd-*.service) ;;
         *)
             [[ -f "${ISO}/airootfs/etc/systemd/system/${unit}.d/10-atenia-virt.conf" ]] ||
                 fail "${unit} is enabled without a VM condition"
@@ -396,6 +446,65 @@ t "the live system ships no password, shadow file or SSH key of its own"
 for file in etc/shadow etc/gshadow etc/passwd root/.ssh/authorized_keys; do
     [[ ! -e "${ISO}/airootfs/${file}" ]] || fail "iso/airootfs/${file} is in the profile"
 done
+
+# --- licence (ADR-0010; see "Licence" in iso/README.md) ----------------------
+
+# archiso, and its releng profile, is GPL-3.0-or-later; this repository is
+# Apache-2.0. A file that names releng as the origin of its text must say so
+# with an SPDX header, and no file may be a verbatim copy of a releng file.
+RELENG="/usr/share/archiso/configs/releng"
+RELENG_ORIGIN='from[[:space:]]+(the[[:space:]]+)?(archiso[^[:space:]]*[[:space:]]+)?[^[:alnum:][:space:]]?releng'
+GPL_SPDX='SPDX-License-Identifier: GPL-3.0-or-later'
+
+# releng_unmarked <dir>: the files under <dir> whose text names releng as its
+# origin ("copied from the archiso releng profile", "from releng") and that
+# do not start with the GPL-3.0-or-later SPDX header in their first five
+# lines. Comment markers and line breaks are ignored, so a claim that wraps
+# onto the next comment line is found too.
+releng_unmarked() {
+    local dir="$1" file
+    while IFS= read -r -d '' file; do
+        tr '\n' ' ' <"${file}" | tr -d '#' | grep -qiE "${RELENG_ORIGIN}" || continue
+        head -n5 "${file}" | grep -qF "${GPL_SPDX}" && continue
+        printf '%s\n' "${file#"${dir}/"}"
+    done < <(find "${dir}" -type f -print0 | sort -z)
+}
+
+# releng_copies <dir>: the files under <dir> that are byte for byte a file of
+# the releng profile, as "<ours> = <releng's>".
+releng_copies() {
+    local dir="$1"
+    awk 'NR == FNR { releng[$1] = substr($2, 3); next }
+        $1 in releng { print substr($2, 3) " = " releng[$1] }' \
+        <(cd "${RELENG}" && find . -type f -exec sha256sum {} +) \
+        <(cd "${dir}" && find . -type f -exec sha256sum {} + | sort -k2)
+}
+
+t "the releng check finds files that name releng as their origin and lack the SPDX header"
+mkdir -p "${WORK}/marks"
+printf '# Copied from the archiso releng profile.\n[Unit]\n' >"${WORK}/marks/copied.service"
+printf '# A live system must not suspend (from the archiso releng profile).\n' >"${WORK}/marks/paren.conf"
+printf "# Adapted from archiso's\n# releng profile, with our changes.\n" >"${WORK}/marks/wrapped.conf"
+printf '# Derived from `releng`.\n' >"${WORK}/marks/ticks.md"
+printf '# %s\n# Copied from the archiso releng profile.\n' "${GPL_SPDX}" >"${WORK}/marks/marked.service"
+printf "# Its design follows archiso's releng profile; releng masks it instead.\n" >"${WORK}/marks/mention.conf"
+assert_eq "copied.service|paren.conf|ticks.md|wrapped.conf|" \
+    "$(releng_unmarked "${WORK}/marks" | tr '\n' '|')" "files reported"
+
+t "no file in iso/ names releng as its origin without the GPL-3.0-or-later SPDX header"
+assert_eq "" "$(releng_unmarked "${ISO}")" "files that need the header"
+
+t "no file in iso/ is a verbatim copy of a releng file"
+if [[ -d "${RELENG}" ]]; then
+    mkdir -p "${WORK}/copies/sub"
+    cp "${RELENG}/profiledef.sh" "${WORK}/copies/sub/renamed.sh"
+    printf 'ours\n' >"${WORK}/copies/ours.conf"
+    assert_eq "sub/renamed.sh = profiledef.sh" "$(releng_copies "${WORK}/copies")" \
+        "copies found in a fixture with one"
+    assert_eq "" "$(releng_copies "${ISO}")" "files of iso/ identical to a releng file"
+else
+    skip "archiso's releng profile is not installed (${RELENG}); the dev container has it"
+fi
 
 # --- files ------------------------------------------------------------------
 
