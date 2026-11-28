@@ -74,7 +74,8 @@ tasks:
 
   - id: T003
     title: Threat model
-    status: in_progress
+    status: done
+    note: "PR #24; ADR-0014; follow-ups #32-#42"
     phase: F0
     role: architect
     area: [docs/security]
@@ -164,7 +165,8 @@ tasks:
 
   - id: T007
     title: QEMU test harness
-    status: in_progress
+    status: done
+    note: "PR #25; ADR-0015"
     phase: F0
     role: tester
     area: [tests/vm]
@@ -184,7 +186,8 @@ tasks:
 
   - id: T008
     title: Packaging and signed local repository
-    status: in_progress
+    status: done
+    note: "PR #31"
     phase: F0
     role: integrator
     area: [packaging, scripts/build-packages.sh]
@@ -205,6 +208,7 @@ tasks:
 
   - id: T009
     title: CI on main — packages, ISO and boot test
+    status: in_progress
     phase: F0
     role: integrator
     area: [.github/workflows/main.yml]
@@ -222,7 +226,8 @@ tasks:
   # ---------------------------------------------------------------- F1 core
   - id: T010
     title: atenia-proto — domain types and D-Bus interfaces
-    status: in_progress
+    status: done
+    note: "PR #26"
     phase: F1
     role: architect
     area: [crates/atenia-proto, data/dbus]
@@ -264,6 +269,7 @@ tasks:
 
   - id: T012
     title: atenia-taskd — store, lifecycle, D-Bus service
+    status: in_progress
     phase: F1
     role: implementer
     area: [crates/atenia-taskd, data/systemd/user/atenia-taskd.service]
@@ -318,6 +324,7 @@ tasks:
 
   - id: T015
     title: atenia-routerd — providers and routing policy
+    status: in_progress
     phase: F1
     role: implementer
     area: [crates/atenia-routerd, data/systemd/user/atenia-routerd.service]
@@ -398,6 +405,7 @@ tasks:
   # ---------------------------------------------------------------- F2 tools and security
   - id: T019
     title: atenia-capd — capability broker
+    status: in_progress
     phase: F2
     role: implementer
     area: [crates/atenia-capd, data/systemd/system/atenia-capd.service, data/polkit, data/dbus/system]
@@ -683,6 +691,7 @@ tasks:
     acceptance:
       - "VM scenario: unattended install to a virtual disk, reboot, login works (UEFI)."
       - "Refuses to touch a disk without the confirmation (test)."
+      - "The installed system has no autologin on any getty, serial or virtual (ADR-0014; issue #30)."
 
   - id: T037
     title: First-boot assistant
@@ -700,6 +709,7 @@ tasks:
 
   - id: T038
     title: Run AtenIA OS in a VM from Windows (WSL2) and other hypervisors
+    status: in_progress
     phase: F5
     role: integrator
     area: [scripts/run-vm.sh, docs/user/virtual-machines.md]
@@ -760,6 +770,7 @@ tasks:
     acceptance:
       - "Release workflow produces artifacts on a test tag in a dry run."
       - "Release notes claims each map to a passing test."
+      - "The release ISO has no root autologin on the serial console (ADR-0014; issue #30)."
 
   - id: T042
     title: Pre-release audit
