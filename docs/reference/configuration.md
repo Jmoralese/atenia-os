@@ -42,9 +42,19 @@ Configuration files never hold secrets; see [Credentials](#credentials).
 
 ## Directories
 
-System-wide paths follow the FHS: `/usr/share/atenia`, `/etc/atenia`,
-`/var/lib/atenia` (state), `/run/atenia` (runtime) and `/usr/lib/atenia`
-(private helpers).
+The system-wide paths shared by every component follow the FHS:
+`/usr/share/atenia` (vendor defaults), `/etc/atenia` (administrator
+configuration) and `/usr/lib/atenia` (private helpers).
+
+There is no shared state or runtime directory. Each system service has its
+own, declared in its unit with `StateDirectory=` and `RuntimeDirectory=`, for
+example `/var/lib/atenia-capd` for the capability service and
+`/run/atenia-llm` for the local model runtime (see
+[docs/architecture/OVERVIEW.md](../architecture/OVERVIEW.md) §4). systemd
+creates them with the mode the unit sets and passes their paths to the service
+in `$STATE_DIRECTORY` and `$RUNTIME_DIRECTORY` (`systemd.exec(5)`). When the
+variable is missing, for example because the unit lacks the directive, the
+shared code returns an error that names both the variable and the directive.
 
 Per-person paths follow the XDG Base Directory Specification. A variable that
 is unset, empty or not an absolute path falls back as the specification says:
@@ -91,8 +101,15 @@ is sent.
 
 Secrets such as provider API keys reach a service as systemd credentials: the
 unit declares `LoadCredential=` or `LoadCredentialEncrypted=`, and the service
-reads the credential from `$CREDENTIALS_DIRECTORY` (`systemd.exec(5)`). In
-memory a secret is zeroed when it is no longer needed and is shown as
-`Secret(<redacted>)` if it is ever printed for debugging; a test in
-`crates/atenia-common` checks that `Debug` output and log lines never contain
-it.
+reads the credential from `$CREDENTIALS_DIRECTORY` (`systemd.exec(5)`).
+
+A secret is shown as `Secret(<redacted>)` if it is ever printed for
+debugging; tests in `crates/atenia-common` check that `Debug` output and log
+lines never contain it.
+
+In memory, a secret's bytes are held in a `zeroize::Zeroizing` buffer that is
+overwritten when the secret is dropped. This relies on the `zeroize` crate
+and is not verified by a test. It covers only that buffer: copies the
+component makes of the secret (for example into a request header) are not
+overwritten, and neither is a secret that is kept for the life of the
+process.

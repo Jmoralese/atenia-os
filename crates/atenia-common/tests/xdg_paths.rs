@@ -11,7 +11,7 @@ use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
 
-use atenia_common::paths::{PathError, UserDirs, system};
+use atenia_common::paths::{PathError, ServiceDir, UserDirs, system};
 
 const HOME: &str = "/home/person";
 
@@ -246,7 +246,53 @@ fn from_env_reads_the_same_variables_as_from_lookup() {
 fn system_directories_are_the_fhs_ones() {
     assert_eq!(system::VENDOR_DIR, "/usr/share/atenia");
     assert_eq!(system::ADMIN_CONFIG_DIR, "/etc/atenia");
-    assert_eq!(system::STATE_DIR, "/var/lib/atenia");
-    assert_eq!(system::RUNTIME_DIR, "/run/atenia");
     assert_eq!(system::LIBEXEC_DIR, "/usr/lib/atenia");
+}
+
+#[test]
+fn service_directories_come_from_systemd_not_from_xdg_or_a_fixed_path() {
+    // A system service with StateDirectory=atenia-capd (ADR-0005) and
+    // RuntimeDirectory=atenia-llm (ADR-0007): the paths are what systemd
+    // passed, and the XDG variables play no part.
+    let vars: HashMap<&str, OsString> = [
+        ("HOME", "/home/person"),
+        ("XDG_STATE_HOME", "/srv/state"),
+        ("XDG_RUNTIME_DIR", "/run/user/1000"),
+        ("STATE_DIRECTORY", "/var/lib/atenia-capd"),
+        ("RUNTIME_DIRECTORY", "/run/atenia-llm"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k, OsString::from(v)))
+    .collect();
+    let lookup = |name: &str| vars.get(name).cloned();
+    assert_eq!(
+        ServiceDir::State.from_lookup(lookup).unwrap(),
+        [PathBuf::from("/var/lib/atenia-capd")]
+    );
+    assert_eq!(
+        ServiceDir::Runtime.from_lookup(lookup).unwrap(),
+        [PathBuf::from("/run/atenia-llm")]
+    );
+}
+
+#[test]
+fn a_service_outside_systemd_gets_an_error_that_names_the_directive() {
+    let lookup = |name: &str| match name {
+        "HOME" => Some(OsString::from("/home/person")),
+        "XDG_STATE_HOME" => Some(OsString::from("/srv/state")),
+        _ => None,
+    };
+    for (kind, variable, directive) in [
+        (ServiceDir::State, "STATE_DIRECTORY", "StateDirectory="),
+        (
+            ServiceDir::Runtime,
+            "RUNTIME_DIRECTORY",
+            "RuntimeDirectory=",
+        ),
+    ] {
+        let error = kind.from_lookup(lookup).unwrap_err();
+        let shown = error.to_string();
+        assert!(shown.contains(variable), "{shown}");
+        assert!(shown.contains(directive), "{shown}");
+    }
 }

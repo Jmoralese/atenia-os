@@ -1,8 +1,17 @@
-//! FHS directories of the system and XDG base directories of the person.
+//! FHS directories of the system, directories systemd creates for a service,
+//! and XDG base directories of the person.
 //!
-//! System-wide locations follow the Filesystem Hierarchy Standard and are
-//! fixed ([`system`]). Per-person locations follow the XDG Base Directory
-//! Specification ([`UserDirs`]):
+//! The system-wide locations shared by every component follow the Filesystem
+//! Hierarchy Standard and are fixed ([`system`]).
+//!
+//! State and runtime directories of services are not shared and not fixed
+//! here: each unit declares its own with `StateDirectory=` and
+//! `RuntimeDirectory=` (for example `/var/lib/atenia-capd`, ADR-0005, and
+//! `/run/atenia-llm`, ADR-0007), and the service learns their paths from
+//! `$STATE_DIRECTORY` and `$RUNTIME_DIRECTORY` ([`ServiceDir`]).
+//!
+//! Per-person locations follow the XDG Base Directory Specification
+//! ([`UserDirs`]):
 //!
 //! | Variable | Fallback when unset, empty or relative |
 //! |---|---|
@@ -18,27 +27,115 @@
 //! of AtenIA's configuration are the FHS directories `/usr/share/atenia` and
 //! `/etc/atenia` (see [`crate::config`]).
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use crate::DIR_NAME;
 
-/// Fixed system-wide directories (FHS).
+/// Fixed system-wide directories (FHS) shared by every component.
+///
+/// There is deliberately no shared state or runtime directory: those belong
+/// to each service, see [`ServiceDir`].
 pub mod system {
     /// Vendor defaults shipped by packages, the lowest configuration layer.
     pub const VENDOR_DIR: &str = "/usr/share/atenia";
     /// Administrator overrides, the middle configuration layer.
     pub const ADMIN_CONFIG_DIR: &str = "/etc/atenia";
-    /// Persistent state of system services.
-    pub const STATE_DIR: &str = "/var/lib/atenia";
-    /// Runtime files of system services (sockets, PID files).
-    pub const RUNTIME_DIR: &str = "/run/atenia";
     /// Private helper programs, not meant to be run by people directly.
     pub const LIBEXEC_DIR: &str = "/usr/lib/atenia";
 }
 
-/// Errors from resolving the person's directories.
-#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+/// A kind of directory that systemd creates for a service unit and passes to
+/// it in an environment variable (`systemd.exec(5)`).
+///
+/// systemd creates the directories with the owner and mode the unit sets
+/// (`StateDirectoryMode=`, `RuntimeDirectoryMode=`) before the service starts,
+/// so a service reads their paths instead of hard-coding them. For a system
+/// unit they are under `/var/lib` and `/run`; for a user unit, systemd puts
+/// them under the person's base directories.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServiceDir {
+    /// Persistent state, declared with `StateDirectory=` and passed in
+    /// `$STATE_DIRECTORY`.
+    State,
+    /// Runtime files such as sockets, declared with `RuntimeDirectory=` and
+    /// passed in `$RUNTIME_DIRECTORY`. Unless the unit sets
+    /// `RuntimeDirectoryPreserve=`, systemd removes them when the service
+    /// stops.
+    Runtime,
+}
+
+impl ServiceDir {
+    /// The environment variable systemd sets, for example `STATE_DIRECTORY`.
+    #[must_use]
+    pub const fn variable(self) -> &'static str {
+        match self {
+            Self::State => "STATE_DIRECTORY",
+            Self::Runtime => "RUNTIME_DIRECTORY",
+        }
+    }
+
+    /// The unit directive that declares the directory, for example
+    /// `StateDirectory=`.
+    #[must_use]
+    pub const fn directive(self) -> &'static str {
+        match self {
+            Self::State => "StateDirectory=",
+            Self::Runtime => "RuntimeDirectory=",
+        }
+    }
+
+    /// The directories of this kind from the process environment.
+    ///
+    /// # Errors
+    ///
+    /// [`PathError::NoServiceDir`], as for [`ServiceDir::from_lookup`].
+    pub fn from_env(self) -> Result<Vec<PathBuf>, PathError> {
+        self.from_lookup(crate::process_env)
+    }
+
+    /// The directories of this kind from `lookup`, which returns the value of
+    /// an environment variable by name.
+    ///
+    /// A unit that declares several directories of one kind gets their paths
+    /// joined with `:` in one variable; they are returned in the order they
+    /// appear in it.
+    ///
+    /// # Errors
+    ///
+    /// [`PathError::NoServiceDir`] when the variable is unset or empty, or
+    /// when any of its entries is empty or not an absolute path. systemd only
+    /// ever sets absolute paths, so such a value did not come from systemd.
+    pub fn from_lookup<F>(self, lookup: F) -> Result<Vec<PathBuf>, PathError>
+    where
+        F: Fn(&str) -> Option<OsString>,
+    {
+        let error = PathError::NoServiceDir {
+            variable: self.variable(),
+            directive: self.directive(),
+        };
+        let value = lookup(self.variable()).ok_or(error.clone())?;
+        if value.is_empty() {
+            return Err(error);
+        }
+        value
+            .as_bytes()
+            .split(|&byte| byte == b':')
+            .map(|entry| PathBuf::from(OsStr::from_bytes(entry)))
+            .map(|path| {
+                if path.is_absolute() {
+                    Ok(path)
+                } else {
+                    Err(error.clone())
+                }
+            })
+            .collect()
+    }
+}
+
+/// Errors from resolving directories.
+#[derive(Debug, Clone, thiserror::Error, PartialEq, Eq)]
 pub enum PathError {
     /// An XDG variable needed its fallback under `$HOME`, and `HOME` is unset,
     /// empty or not an absolute path.
@@ -51,6 +148,15 @@ pub enum PathError {
     /// specification gives it no fallback, so there is no runtime directory.
     #[error("XDG_RUNTIME_DIR is not set to an absolute path")]
     NoRuntimeDir,
+    /// The variable systemd sets for a [`ServiceDir`] is unset, empty, or
+    /// holds an entry that is not an absolute path.
+    #[error("{variable} is not set to absolute paths (does the unit declare {directive}?)")]
+    NoServiceDir {
+        /// The variable, for example `STATE_DIRECTORY`.
+        variable: &'static str,
+        /// The unit directive that sets it, for example `StateDirectory=`.
+        directive: &'static str,
+    },
 }
 
 /// The XDG base directories of one person, resolved once.
@@ -187,11 +293,11 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{PathError, UserDirs, system};
+    use super::{PathError, ServiceDir, UserDirs, system};
     use crate::DIR_NAME;
     use std::collections::HashMap;
     use std::ffi::OsString;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     fn dirs(vars: &[(&str, &str)]) -> Result<UserDirs, PathError> {
         let vars: HashMap<String, OsString> = vars
@@ -333,13 +439,53 @@ mod tests {
         for dir in [
             system::VENDOR_DIR,
             system::ADMIN_CONFIG_DIR,
-            system::STATE_DIR,
-            system::RUNTIME_DIR,
             system::LIBEXEC_DIR,
         ] {
             let path = Path::new(dir);
             assert!(path.is_absolute(), "{dir}");
             assert_eq!(path.file_name(), Some(DIR_NAME.as_ref()), "{dir}");
+        }
+    }
+
+    fn service(kind: ServiceDir, value: Option<&str>) -> Result<Vec<PathBuf>, PathError> {
+        let value = value.map(OsString::from);
+        kind.from_lookup(|name| (name == kind.variable()).then(|| value.clone()).flatten())
+    }
+
+    #[test]
+    fn service_dirs_are_read_from_the_systemd_variables() {
+        assert_eq!(
+            service(ServiceDir::State, Some("/var/lib/atenia-capd")).unwrap(),
+            [PathBuf::from("/var/lib/atenia-capd")]
+        );
+        assert_eq!(
+            service(ServiceDir::Runtime, Some("/run/atenia-llm")).unwrap(),
+            [PathBuf::from("/run/atenia-llm")]
+        );
+        assert_eq!(
+            service(ServiceDir::State, Some("/var/lib/a:/var/lib/b")).unwrap(),
+            [PathBuf::from("/var/lib/a"), PathBuf::from("/var/lib/b")]
+        );
+    }
+
+    #[test]
+    fn service_dirs_have_no_fallback() {
+        for kind in [ServiceDir::State, ServiceDir::Runtime] {
+            let error = PathError::NoServiceDir {
+                variable: kind.variable(),
+                directive: kind.directive(),
+            };
+            for value in [
+                None,
+                Some(""),
+                Some("relative"),
+                Some("/a:"),
+                Some(":/a"),
+                Some("/a::/b"),
+                Some("/a:b"),
+            ] {
+                assert_eq!(service(kind, value), Err(error.clone()), "{value:?}");
+            }
         }
     }
 }

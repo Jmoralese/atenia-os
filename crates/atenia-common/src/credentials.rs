@@ -6,10 +6,19 @@
 //! (`systemd.exec(5)`). [`Credentials::read`] reads one of them into a
 //! [`Secret`].
 //!
-//! A [`Secret`] keeps its bytes in memory that is zeroed when it is dropped,
-//! has no `Display` implementation, cannot be cloned, and prints as
-//! `Secret(<redacted>)` through `Debug`, so logging it with `tracing`'s `?`
-//! sigil, `{:?}` or a derived `Debug` of a containing struct never reveals it:
+//! A [`Secret`] has no `Display` implementation, cannot be cloned, and prints
+//! as `Secret(<redacted>)` through `Debug`, so logging it with `tracing`'s `?`
+//! sigil, `{:?}` or a derived `Debug` of a containing struct never reveals it
+//! (tested).
+//!
+//! It also holds its bytes in a [`zeroize::Zeroizing`] buffer, which is
+//! overwritten when the `Secret` is dropped. That relies on the `zeroize`
+//! crate and is not verified by a test here. It covers only the buffer the
+//! `Secret` owns: not copies a caller makes of what [`Secret::expose`] or
+//! [`Secret::expose_str`] return, not earlier reallocations of a `String` or
+//! `Vec` handed to [`Secret::from`] or [`Secret::new`], and nothing while the
+//! `Secret` is still alive.
+//!
 //!
 //! ```
 //! use atenia_common::credentials::Secret;
@@ -87,7 +96,9 @@ pub enum CredentialError {
     },
 }
 
-/// Bytes that must not be shown: zeroed on drop and redacted in `Debug`.
+/// Bytes that must not be shown: redacted in `Debug`, and the buffer it owns
+/// is overwritten on drop (see the [module documentation](self) for what that
+/// does not cover).
 pub struct Secret(Zeroizing<Vec<u8>>);
 
 impl Secret {
