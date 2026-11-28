@@ -1,0 +1,29 @@
+# A deliberately broken expectation (T007 acceptance): the same boot as
+# boot-smoke, but the os-release step expects the wrong name. The harness
+# must stop at that step, exit 1 and say what it expected and what it got:
+#   scripts/dev.sh vm tests/vm/fixtures/boot-smoke-broken.toml
+# This file is not in tests/vm/scenarios/, so "run every scenario" never
+# picks it up.
+schema = 1
+name = "boot-smoke-broken"
+description = "Must FAIL at step 2: the os-release expectation is wrong on purpose."
+
+[vm]
+image = "out/atenia-*.iso"
+firmware = "uefi"
+memory_mib = 2048
+cpus = 2
+
+[[step]]
+name = "reach login"
+wait_for = "login:"
+timeout_s = 180
+
+[[step]]
+name = "os-release"
+run = ". /etc/os-release; echo \"$NAME\""
+expect_stdout = "^Arch Linux$"
+
+[[step]]
+name = "never reached"
+run = "true"
