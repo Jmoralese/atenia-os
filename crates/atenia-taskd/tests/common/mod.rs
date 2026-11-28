@@ -22,6 +22,7 @@ use atenia_proto::decision::{
 use atenia_proto::id::{DecisionId, TaskId};
 use atenia_proto::time::Timestamp;
 use zbus::Connection;
+use zbus::connection::AuthMechanism;
 use zbus::fdo::DBusProxy;
 
 /// A private session bus, stopped when dropped.
@@ -34,7 +35,27 @@ pub struct Bus {
 
 impl Bus {
     /// Starts `dbus-daemon` with a minimal session configuration.
+    ///
+    /// The bus accepts only `ANONYMOUS`, like taskd on
+    /// [`atenia_taskd::daemon::Bus::Address`] and [`Bus::connect`]. With
+    /// `EXTERNAL`, `dbus-daemon` looks the connecting uid up in the password
+    /// database and drops every connection when the uid has no entry, as in
+    /// CI, where the dev container runs under the runner's bare uid. The bus
+    /// is private to one test: its socket is in a fresh temporary directory
+    /// and nobody else is told its address.
     pub fn start() -> Self {
+        Self::with_auth("<auth>ANONYMOUS</auth>\n  <allow_anonymous/>")
+    }
+
+    /// Starts `dbus-daemon` that accepts only `EXTERNAL`, as the stock
+    /// `session.conf` of dbus does. Only for checking that taskd's test-bus
+    /// connection is refused there: under a uid without a password database
+    /// entry, no `EXTERNAL` client can use it either.
+    pub fn start_external_only() -> Self {
+        Self::with_auth("<auth>EXTERNAL</auth>")
+    }
+
+    fn with_auth(auth: &str) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("session.conf");
         std::fs::write(
@@ -44,8 +65,8 @@ impl Bus {
  "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
 <busconfig>
   <type>session</type>
-  <listen>unix:dir={}</listen>
-  <auth>EXTERNAL</auth>
+  <listen>unix:dir={dir}</listen>
+  {auth}
   <policy context="default">
     <allow send_destination="*" eavesdrop="true"/>
     <allow eavesdrop="true"/>
@@ -53,7 +74,7 @@ impl Bus {
   </policy>
 </busconfig>
 "#,
-                dir.path().display()
+                dir = dir.path().display()
             ),
         )
         .unwrap();
@@ -74,9 +95,10 @@ impl Bus {
         }
     }
 
-    /// A client connection to the bus.
+    /// A client connection to the bus, authenticated with `ANONYMOUS`.
     pub async fn connect(&self) -> Connection {
         zbus::connection::Builder::address(self.address.as_str())
+            .auth_mechanism(AuthMechanism::Anonymous)
             .build()
             .await
             .unwrap()

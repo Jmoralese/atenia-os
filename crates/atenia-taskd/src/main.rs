@@ -12,7 +12,8 @@ use atenia_taskd::daemon::{self, Bus, Options};
 use tokio::signal::unix::{SignalKind, signal};
 
 /// Environment variable naming a bus address to serve on instead of the
-/// session bus, for tests against a private bus.
+/// session bus, for tests against a private bus that accepts `ANONYMOUS`
+/// ([`Bus::Address`]).
 const BUS_VARIABLE: &str = "ATENIA_TASKD_BUS_ADDRESS";
 
 fn main() -> ExitCode {

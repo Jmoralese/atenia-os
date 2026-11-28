@@ -902,3 +902,18 @@ async fn a_symbolic_link_in_place_of_the_store_stops_taskd_and_its_target_is_unt
         0o644
     );
 }
+
+/// `ATENIA_TASKD_BUS_ADDRESS` authenticates with `ANONYMOUS`, which a bus
+/// configured like dbus's stock `session.conf` refuses: the variable cannot
+/// connect taskd to a bus that requires the caller's identity.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_test_bus_address_is_refused_by_a_bus_that_accepts_only_external() {
+    let bus = Bus::start_external_only();
+    let home = Home::new();
+    let (status, log) = run_to_exit(&home, &bus);
+    assert!(!status.success(), "{status}\n{log}");
+    assert!(
+        log.contains("ANONYMOUS rejected by the server"),
+        "the log does not say why:\n{log}"
+    );
+}

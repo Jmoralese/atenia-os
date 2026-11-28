@@ -10,6 +10,7 @@ use atenia_proto::dbus::tasks::Tasks1Server;
 use atenia_proto::dbus::{decisions, tasks};
 use atenia_proto::time::Timestamp;
 use zbus::Connection;
+use zbus::connection::AuthMechanism;
 use zbus::fdo::ObjectManager;
 
 use crate::config::Config;
@@ -21,9 +22,18 @@ use crate::store::{self, Store, StoreError};
 /// Which bus taskd serves on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Bus {
-    /// The session bus of the person (`DBUS_SESSION_BUS_ADDRESS`).
+    /// The session bus of the person (`DBUS_SESSION_BUS_ADDRESS`),
+    /// authenticated with `EXTERNAL`: the bus learns the person's uid from
+    /// the socket.
     Session,
-    /// A bus at this address, for tests.
+    /// A private test bus at this address, authenticated with `ANONYMOUS`.
+    ///
+    /// A `dbus-daemon` that accepts `EXTERNAL` looks the connecting uid up in
+    /// the password database and drops the connection if the uid has none, as
+    /// in a container run under a bare `--user` uid (CI). A test bus has no
+    /// person to identify, so it accepts `ANONYMOUS` instead (and nothing in
+    /// taskd reads a caller's uid). A bus configured like dbus's stock
+    /// `session.conf` accepts only `EXTERNAL` and refuses this connection.
     Address(String),
 }
 
@@ -122,7 +132,9 @@ pub async fn start(options: Options) -> Result<Running, StartError> {
     }
     let connection = match &options.bus {
         Bus::Session => zbus::connection::Builder::session(),
-        Bus::Address(a) => zbus::connection::Builder::address(a.as_str()),
+        Bus::Address(a) => {
+            zbus::connection::Builder::address(a.as_str()).auth_mechanism(AuthMechanism::Anonymous)
+        }
     }
     .build()
     .await?;
