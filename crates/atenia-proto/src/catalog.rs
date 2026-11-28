@@ -90,10 +90,10 @@ catalog! {
     Unavailable = (16, "unavailable", Some("Unavailable")),
     /// The person's policy (for example `local-only`) forbids it.
     PolicyDenied = (17, "policy_denied", Some("PolicyDenied")),
-    /// `Memory1.Forget` deleted the facts but could not yet scrub memd's
-    /// database and write-ahead log (ADR-0015 section 8): the deletion is
-    /// committed, so a retry deletes nothing more, and memd repeats the
-    /// scrub itself.
+    /// `Memory1.Forget` deleted the facts, or `Task1.Delete` the task, but
+    /// the service could not yet scrub its database and write-ahead log
+    /// (ADR-0015 section 8, ADR-0016): the deletion is committed, so a retry
+    /// deletes nothing more, and the service repeats the scrub itself.
     ScrubPending = (18, "scrub_pending", Some("ScrubPending")),
 
     // Refusals of capd's check (ADR-0005, rules 2 and 3).
@@ -115,6 +115,12 @@ catalog! {
     /// A write, create or delete path does not resolve beneath its root
     /// without links, or names a file with a second hard link.
     PathUnresolvable = (24, "path_unresolvable", None),
+    /// A `ToolCall` or model call arrived while the task has a pending
+    /// `action` or `escalation` decision (ADR-0015 section 6).
+    DecisionPending = (25, "decision_pending", None),
+    /// The person denied a call with this `args_digest` earlier in the task,
+    /// so it is refused without a new decision (ADR-0015 section 6).
+    DeniedByPerson = (26, "denied_by_person", None),
 
     // Why a task reached its state (Task1.StateReason, ADR-0004).
     /// The task's units were killed for running out of memory.
@@ -153,6 +159,12 @@ catalog! {
     PlanInvalid = (46, "plan_invalid", None),
     /// A bug: an invariant of an AtenIA component did not hold.
     Internal = (47, "internal", None),
+    /// The task raised more decisions than its limit allows (ADR-0015
+    /// section 6).
+    DecisionLimit = (48, "decision_limit", None),
+    /// taskd stores no more context and trace for the task than its limit
+    /// (ADR-0015 section 7).
+    TraceLimit = (49, "trace_limit", None),
 }
 
 impl Code {
@@ -363,6 +375,8 @@ mod tests {
             (Code::RateLimited, 22),
             (Code::TooManyGrants, 23),
             (Code::PathUnresolvable, 24),
+            (Code::DecisionPending, 25),
+            (Code::DeniedByPerson, 26),
             (Code::Oom, 32),
             (Code::ProviderError, 33),
             (Code::Cancelled, 34),
@@ -379,6 +393,8 @@ mod tests {
             (Code::AgentFailed, 45),
             (Code::PlanInvalid, 46),
             (Code::Internal, 47),
+            (Code::DecisionLimit, 48),
+            (Code::TraceLimit, 49),
         ];
         assert_eq!(expected.len(), Code::ALL.len(), "table covers the catalog");
         for &(code, number) in expected {

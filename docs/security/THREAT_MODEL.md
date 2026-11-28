@@ -652,6 +652,9 @@ C61 and ADV-REST-03).
   free pages and `-wal` (R32), and T012 should not claim more. The natural
   rule is the one memd uses for ordinary tables and the journal; it needs an
   ADR and a T012 test that searches taskd's files for a deleted task's marker.
+  [ADR-0016](../adr/0016-taskd-store.md) (proposed with T012) sets that rule
+  and `crates/atenia-taskd/tests/scrub.rs` is the test; G4 closes, and R32
+  loses its sentence about taskd's free pages, when ADR-0016 is accepted.
 
 **Backlog wording, reported for the orchestrator.** T026's acceptance check
 reads "forget removes all traces (rows and vectors)". Under this model it can

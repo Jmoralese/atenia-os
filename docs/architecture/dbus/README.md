@@ -97,7 +97,7 @@ drafts:
 | `BudgetExhausted` | A budget dimension is used up. |
 | `Unavailable` | A dependency (local model, provider, snapper) is not available. |
 | `PolicyDenied` | The person's policy (for example `local-only`) forbids it. |
-| `ScrubPending` | `Memory1.Forget` deleted the facts but has not yet scrubbed memd's store (ADR-0015 §8). |
+| `ScrubPending` | `Memory1.Forget` deleted the facts, or `Task1.Delete` the task, but the service has not yet scrubbed its store (ADR-0015 §8, ADR-0016). |
 
 The catalog is `atenia_proto::catalog::Code`. Each code has a snake-case name
 (`illegal_transition`, used in `StateReason` and in capd's `reason`), a D-Bus
@@ -108,6 +108,12 @@ only as the first word of a `PolicyDenied` message
 ([Capabilities1.md](Capabilities1.md#limits)). The number is also the agent's exit status
 (ADR-0004), so the numbers stay in 8 to 63 and 79 to 125, outside the ranges
 that systemd.exec(5) gives to the C library, LSB, BSD sysexits and systemd.
+
+A reply or property the service produced but cannot send, such as a document
+over the 1 MiB limit in `Task1.GetTrace`, the `Task1.Plan` property,
+`Capabilities1.Get` or `Router1.GetRoutingDecision`, is the service's failure:
+it is answered with the standard `org.freedesktop.DBus.Error.Failed`, never
+with `InvalidArgument`, which would blame the caller (issue #43).
 
 ### Introspection XML
 
@@ -132,7 +138,10 @@ T010 ships the introspection XML only. Each service's task ships its
 activation and policy files together with the unit they name:
 
 * Session services: `/usr/share/dbus-1/services/org.atenia.<Name>1.service` with
-  `SystemdService=atenia-<name>.service`.
+  `SystemdService=atenia-<name>.service`. taskd's two
+  (`org.atenia.Tasks1.service`, `org.atenia.Decisions1.service`, both naming
+  `atenia-taskd.service`) are in `data/dbus/services/`, its user unit in
+  `data/systemd/user/`.
 * capd: `/usr/share/dbus-1/system-services/org.atenia.Capabilities1.service`
   (`User=atenia-capd`, `SystemdService=atenia-capd.service`) and the policy file
   `/usr/share/dbus-1/system.d/org.atenia.Capabilities1.conf`.

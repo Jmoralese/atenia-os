@@ -10,7 +10,11 @@
 # The "person" is a test account, tester (uid 1000), with lingering on, so its
 # user manager runs without a login. The units that call capd are transient
 # units of that manager (systemd-run --user), in the exact cgroups capd
-# recognises. They stand in for taskd, which does not exist yet (T012).
+# recognises. They stand in for taskd, which does not call capd yet (T013).
+# The ISO ships the real taskd (T012), and systemd-run refuses a transient
+# unit whose name has a unit file, so the setup step removes the packaged
+# atenia-taskd.service before the test account's user manager starts. The
+# real unit is tested by tests/vm/scenarios/taskd.toml.
 schema = 1
 name = "capd"
 description = "atenia-capd issues and checks a grant for taskd's unit only, audits every check, and keeps its store private."
@@ -44,12 +48,15 @@ expect_stdout = '^atenia-capd:/[a-z/]*nologin\nimplicit any: no\|implicit inacti
 timeout_s = 60
 
 # A trusted manifest for a tool "fs" (ADR-0006), a project directory, and the
-# test account's user manager.
+# test account's user manager, which must not see the packaged taskd unit
+# (see the top of this file). `rm` without -f, so the step fails if the
+# package stops shipping that file and this workaround is no longer needed.
 [[step]]
 name = "a tool manifest, a test account and its user manager"
 run = '''set -e
 install -d -m 0755 /etc/atenia/tools
 printf '%s\n' 'schema = 1' 'id = "fs"' 'name = "Files"' 'exec = "/usr/lib/atenia/tools/atenia-tool-fs"' 'protocol = ["2026-07-28"]' '[sandbox]' 'network = "none"' '[[action]]' 'name = "read"' 'effect = "read_only"' 'paths = [{ pointer = "/path", access = "read" }]' '[[action]]' 'name = "write"' 'effect = "reversible_if_undo"' 'journal = true' 'paths = [{ pointer = "/path", access = "write" }]' >/etc/atenia/tools/fs.toml
+rm /usr/lib/systemd/user/atenia-taskd.service
 useradd -m -u 1000 tester
 install -d -o tester -g tester /home/tester/src /home/tester/src/app
 loginctl enable-linger tester

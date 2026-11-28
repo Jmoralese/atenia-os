@@ -1,0 +1,109 @@
+# atenia-taskd on the live system (T012): D-Bus activation starts the user
+# service in root's session, `busctl --user introspect` shows both services'
+# interfaces, a task created over the bus is stored privately, and after a
+# SIGKILL systemd restarts taskd with the task still there. The format is the
+# one in ADR-0013; run it with scripts/dev.sh vm (tests/vm/README.md).
+#
+# The live system logs root in on the console, so root has a user manager and
+# a session bus (/run/user/0/bus); each step sets the two variables busctl
+# --user and systemctl --user read, in case the harness's shell lacks them.
+schema = 1
+name = "taskd"
+description = "atenia-taskd runs as a hardened user service and serves Tasks1 and Decisions1."
+
+[vm]
+image = "out/atenia-*.iso"
+firmware = "uefi"
+memory_mib = 2048
+cpus = 2
+timeout_factor_tcg = 5
+
+[[step]]
+name = "reach the root shell"
+wait_for = "root@atenia"
+timeout_s = 180
+
+[[step]]
+name = "root's user manager is running"
+run = "for i in $(seq 60); do s=$(systemctl is-active user@0.service); [ \"$s\" = active ] && break; sleep 1; done; echo \"$s\""
+expect_stdout = "^active$"
+timeout_s = 90
+
+[[step]]
+name = "taskd is not running before anything asks for it"
+run = "export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus; systemctl --user is-active atenia-taskd.service"
+expect_exit = 3
+expect_stdout = "^inactive$"
+
+[[step]]
+name = "busctl --user introspect shows org.atenia.Tasks1 (activating taskd)"
+run = "export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus; busctl --user introspect org.atenia.Tasks1 /org/atenia/Tasks1 | awk '$2 == \"interface\" { print $1 }' | grep -E '^org\\.(atenia\\.|freedesktop\\.DBus\\.ObjectManager$)' | sort | paste -sd' '"
+expect_stdout = "^org\\.atenia\\.Tasks1 org\\.freedesktop\\.DBus\\.ObjectManager$"
+timeout_s = 60
+
+[[step]]
+name = "busctl --user introspect shows org.atenia.Decisions1"
+run = "export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus; busctl --user introspect org.atenia.Decisions1 /org/atenia/Decisions1 | awk '$2 == \"interface\" { print $1 }' | grep -E '^org\\.(atenia\\.|freedesktop\\.DBus\\.ObjectManager$)' | sort | paste -sd' '"
+expect_stdout = "^org\\.atenia\\.Decisions1 org\\.freedesktop\\.DBus\\.ObjectManager$"
+timeout_s = 60
+
+[[step]]
+name = "the service is active, in app.slice, and was started by activation"
+run = "export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus; systemctl --user is-active atenia-taskd.service; systemctl --user show -p Type -p NotifyAccess -p ControlGroup --value atenia-taskd.service | paste -sd' '"
+expect_stdout = "^active\nnotify main /user\\.slice/user-0\\.slice/user@0\\.service/app\\.slice/atenia-taskd\\.service$"
+
+[[step]]
+name = "a task is created over the session bus"
+run = "export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus; busctl --user call org.atenia.Tasks1 /org/atenia/Tasks1 org.atenia.Tasks1 Create 'sa{sv}' 'Hello from the VM' 0"
+expect_stdout = "^os \"/org/atenia/Tasks1/task/[0-9a-z]{26}\" \"[0-9a-z]{26}\"$"
+
+[[step]]
+name = "the store is private: directory 0700, database 0600"
+run = "stat -c '%a %U %n' /root/.local/state/atenia /root/.local/state/atenia/tasks.sqlite"
+expect_stdout = "^700 root /root/\\.local/state/atenia\n600 root /root/\\.local/state/atenia/tasks\\.sqlite$"
+
+[[step]]
+name = "after SIGKILL systemd restarts taskd"
+run = "export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus; before=$(systemctl --user show -p MainPID --value atenia-taskd.service); systemctl --user kill -s KILL atenia-taskd.service; for i in $(seq 60); do p=$(systemctl --user show -p MainPID --value atenia-taskd.service); s=$(systemctl --user is-active atenia-taskd.service); [ \"$s\" = active ] && [ \"$p\" != 0 ] && [ \"$p\" != \"$before\" ] && break; sleep 1; done; echo \"$s\"; systemctl --user show -p NRestarts --value atenia-taskd.service"
+expect_stdout = "^active\n1$"
+timeout_s = 90
+
+[[step]]
+name = "the task survived the restart"
+run = "export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus; busctl --user call org.atenia.Tasks1 /org/atenia/Tasks1 org.atenia.Tasks1 List assu 0 '' 0 | grep -o '\"created\" \"Hello from the VM\"'"
+expect_stdout = "^\"created\" \"Hello from the VM\"$"
+
+[[step]]
+name = "the hardening applies to the running process: no new privileges, a seccomp filter, no core dumps"
+run = "export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus; pid=$(systemctl --user show -p MainPID --value atenia-taskd.service); grep -E '^(NoNewPrivs|Seccomp):' /proc/$pid/status | tr -s ' \\t' ' '; awk '/^Max core file size/ { print $5, $6 }' /proc/$pid/limits; awk '/^Umask:/ { print $2 }' /proc/$pid/status"
+expect_stdout = "^NoNewPrivs: 1\nSeccomp: 2\n0 0\n0077$"
+
+[[step]]
+name = "the unit sets the watchdog and restarts on failure"
+run = "export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus; for p in WatchdogUSec Restart RestrictAddressFamilies; do systemctl --user show -p $p --value atenia-taskd.service; done | paste -sd'|'"
+expect_stdout = "^30s\\|on-failure\\|AF_UNIX$"
+
+[[step]]
+name = "Cancel over the session bus sends TaskStateChanged and the task is cancelled"
+run = "export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus; path=$(busctl --user call org.atenia.Tasks1 /org/atenia/Tasks1 org.atenia.Tasks1 List assu 0 '' 0 | grep -o '/org/atenia/Tasks1/task/[0-9a-z]*' | head -1); busctl --user monitor --limit-messages=1 --match=\"type='signal',interface='org.atenia.Tasks1',member='TaskStateChanged'\" >/tmp/taskd-signal 2>&1 & m=$!; sleep 2; busctl --user call org.atenia.Tasks1 \"$path\" org.atenia.Task1 Cancel; wait $m; grep -c 'Member=TaskStateChanged' /tmp/taskd-signal; grep -c '\"cancelled\"' /tmp/taskd-signal; busctl --user get-property org.atenia.Tasks1 \"$path\" org.atenia.Task1 State"
+expect_stdout = "^1\n1\ns \"cancelled\"$"
+timeout_s = 60
+
+[[step]]
+name = "Delete removes the task and scrubs its text from the store files"
+run = "export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus; path=$(busctl --user call org.atenia.Tasks1 /org/atenia/Tasks1 org.atenia.Tasks1 List assu 0 '' 0 | grep -o '/org/atenia/Tasks1/task/[0-9a-z]*' | head -1); busctl --user call org.atenia.Tasks1 \"$path\" org.atenia.Task1 Delete; busctl --user call org.atenia.Tasks1 /org/atenia/Tasks1 org.atenia.Tasks1 List assu 0 '' 0; if cat /root/.local/state/atenia/tasks.sqlite* | grep -aq 'Hello from the VM'; then echo found; else echo clean; fi; stat -c %s /root/.local/state/atenia/tasks.sqlite-wal 2>/dev/null || echo 0"
+expect_stdout = "^a\\(sosstt\\)s 0 \"\"\nclean\n0$"
+
+[[step]]
+name = "taskd logs to the journal: two starts, one of them after the kill"
+run = "journalctl -q --no-pager -o cat SYSLOG_IDENTIFIER=atenia-taskd | grep -c 'atenia-taskd serving'"
+expect_stdout = "^2$"
+
+[[step]]
+name = "taskd logged nothing at error level"
+run = "journalctl -q --no-pager -p err SYSLOG_IDENTIFIER=atenia-taskd | wc -l"
+expect_stdout = "^0$"
+
+[[step]]
+name = "power off"
+poweroff = true

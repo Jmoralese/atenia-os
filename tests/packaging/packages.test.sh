@@ -76,7 +76,7 @@ done
 for file in atenia.db atenia.db.sig atenia.files atenia.files.sig; do
     [[ -f "${REPO}/${file}" && ! -L "${REPO}/${file}" ]] || fail "${file} is missing or a link"
 done
-assert_eq "atenia-capd atenia-common atenia-keyring" \
+assert_eq "atenia-capd atenia-common atenia-keyring atenia-taskd" \
     "$(bsdtar -tf "${REPO}/atenia.db" | sed -n 's|-[^-]*-[^-]*/desc$||p' | sort | paste -sd' ')" \
     "packages in the database"
 
@@ -231,6 +231,19 @@ assert_eq "usr/lib/atenia/atenia-capd usr/lib/systemd/system/atenia-capd.service
     "$(bsdtar -tf "${REPO}/${capd_pkg}" | grep -vE '^\.(PKGINFO|BUILDINFO|MTREE)$' | grep -v '/$' | sort | paste -sd' ')" \
     "files of ${capd_pkg}"
 assert_contains "$(bsdtar -xOf "${REPO}/${capd_pkg}" .PKGINFO)" "optdepend = polkit: " ".PKGINFO of ${capd_pkg}"
+
+t "atenia-taskd ships its binary, its user unit, its activation files and its interfaces"
+taskd_pkg="$(printf '%s\n' "${PACKAGES[@]}" | grep '^atenia-taskd-')"
+assert_eq "usr/bin/atenia-taskd usr/lib/systemd/user/atenia-taskd.service usr/share/dbus-1/interfaces/org.atenia.Decision1.xml usr/share/dbus-1/interfaces/org.atenia.Decisions1.xml usr/share/dbus-1/interfaces/org.atenia.Task1.xml usr/share/dbus-1/interfaces/org.atenia.Tasks1.xml usr/share/dbus-1/services/org.atenia.Decisions1.service usr/share/dbus-1/services/org.atenia.Tasks1.service" \
+    "$(bsdtar -tf "${REPO}/${taskd_pkg}" | grep -vE '^\.(PKGINFO|BUILDINFO|MTREE)$' | grep -v '/$' | LC_ALL=C sort | paste -sd' ')" \
+    "files of ${taskd_pkg}"
+assert_eq "$(sha256sum <"${REPO_ROOT}/data/systemd/user/atenia-taskd.service")" \
+    "$(bsdtar -xOf "${REPO}/${taskd_pkg}" usr/lib/systemd/user/atenia-taskd.service | sha256sum)" \
+    "atenia-taskd.service"
+pkginfo="$(bsdtar -xOf "${REPO}/${taskd_pkg}" .PKGINFO)"
+for dep in atenia-common glibc libgcc; do
+    assert_contains "${pkginfo}" "depend = ${dep}" ".PKGINFO of ${taskd_pkg}"
+done
 
 t "the key is a development key, and no private key material is in the output"
 packets="$(gpg --batch --list-packets "${KEYS}/atenia.gpg" 2>&1)"

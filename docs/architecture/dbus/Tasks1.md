@@ -6,6 +6,16 @@
 * **Task objects**: `/org/atenia/Tasks1/task/<id>`, implementing `org.atenia.Task1`.
 * Decisions live in [Decisions1](Decisions1.md); approving a task's plan and grant
   is a decision of kind `grant`.
+* **Store**: `$XDG_STATE_HOME/atenia/tasks.sqlite` (ADR-0016), with its limits
+  and scrub rules.
+
+**Implemented so far (T012).** The store, the state machine, crash recovery
+and every method and signal below. Task execution is T013's: until it exists
+a task stays `created` until the person cancels it, and `Resume` and `Undo`
+answer `Unavailable` where the state machine would allow them. The
+`privacy_mode` option is stored; checking that it is stricter than the
+person's policy needs routerd's policy and is not done yet, so `Create` does
+not answer `PolicyDenied` today.
 
 ## Task states
 
@@ -86,13 +96,20 @@ Creates a task from the person's request text and starts planning. Options:
 
 Errors: `InvalidArgument`, `PolicyDenied`.
 
+The request must hold more than whitespace and is at most 1 MiB (the
+document limit). The `Title` is its first non-empty line, trimmed, cut to 80
+characters. Without a `class` hint the class is `plan` until planning sets it.
+The task's object is exported, and `InterfacesAdded` sent, before `Create`
+returns.
+
 ```
 List(in as states, in s cursor, in u limit,
      out a(sosstt) tasks, out s next_cursor)
 ```
 
 Lists tasks, newest first, filtered by state (empty array: all). Each item is
-`(id, path, state, title, created_at, updated_at)`.
+`(id, path, state, title, created_at, updated_at)`. The cursor is the ID of
+the last task of the previous page; `limit` `0` means 100, the maximum.
 
 ```
 Get(in s task_id, out o task)
@@ -171,26 +188,41 @@ Trace events in order, each `(seq, kind, at, source, payload_json)`. `kind` is
 one of `plan`, `model_call`, `routing`, `tool_call`, `tool_result`, `check`,
 `decision`, `state`, `note`; `source` is `taskd` or `agent`; payload schemas are
 in `atenia-proto` (`atenia.trace/<kind>/1`). `next_seq` is `0` at the end.
+`source` is what taskd knows about who handed the event over, never a claim in
+the payload: the agent can report only `note` and `plan` events, and `state`
+and `decision` events come only from taskd (ADR-0016). An event whose payload
+was over 1 MiB is stored as a `note` from `taskd` naming its kind and size. A
+page holds at most 8 MiB of payloads besides its first event.
 
 ```
 ExportTrace(in h fd)
 ```
 
-Writes the complete trace as JSON Lines to `fd` and closes it.
+Writes the complete trace as JSON Lines to `fd` and closes it. Each line is
+`{"seq":…,"kind":…,"at":…,"source":…,"payload":{…}}`, with `at` in
+microseconds and `payload` the event's document. The call returns at once and
+the writing goes on in the background, without blocking taskd: `fd` must be a
+pipe, a socket or a regular file (else `InvalidArgument`), and a reader that
+makes no room for `export_stall_timeout_ms` (30 s by default) gets its
+descriptor closed early (ADR-0016). The descriptor is set non-blocking, which
+also changes the caller's copy of it.
 
 ```
 GetResult(out s surface_json)
 ```
 
-The result as a surface document (`atenia.surface/1`, T032). Empty until the
-task finishes. Errors: `IllegalTransition`.
+The result as a surface document (`atenia.surface/1`, T032). Errors:
+`IllegalTransition` while the task is not final. A final task without a
+result (cancelled, failed) returns an empty string.
 
 ```
 Delete()
 ```
 
-Removes a final task, its trace and its undo data. Errors: `IllegalTransition`
-for non-final tasks.
+Removes a final task, its trace, its decisions and its undo data, then scrubs
+the store (ADR-0016). Errors: `IllegalTransition` for non-final tasks;
+`ScrubPending` when the task is deleted but the store is not yet scrubbed
+(taskd repeats the scrub before its next operation and at its next start).
 
 ### Signals
 

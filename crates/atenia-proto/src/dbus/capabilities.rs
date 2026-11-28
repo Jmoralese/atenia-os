@@ -18,7 +18,7 @@ use zbus::message::Header;
 use zbus::object_server::SignalEmitter;
 use zbus::{interface, proxy};
 
-use super::{Caller, Dict, Page, dict_value, owned_value, parse_arg, unknown_key};
+use super::{Caller, Dict, Page, dict_value, owned_value, parse_arg, server_failure, unknown_key};
 use crate::capability::{
     Access, ActionName, Capability, CheckEscalationReason, Grant, GrantPath, GrantRequest,
     GrantState, Sha256Digest, ToolId, Verdict,
@@ -507,7 +507,7 @@ impl<S: Capabilities1Service> Capabilities1Server<S> {
             .service
             .get(Caller::from_header(&header), grant_id)
             .await?;
-        Ok(grant.to_json()?)
+        grant.to_json().map_err(|e| server_failure(&e))
     }
 
     #[zbus(out_args("grants", "next_cursor"))]

@@ -130,6 +130,16 @@ pub(crate) fn dict_label(key: &str, value: OwnedVariant) -> Result<crate::Label,
     crate::Label::from_wire(&i, &c).map_err(|e| Error::InvalidArgument(format!("{key}: {e}")))
 }
 
+/// The error for a value the service produced that the server cannot write
+/// to the wire (a reply or a property).
+///
+/// The service produced the value, so the failure is the server's and is
+/// answered `org.freedesktop.DBus.Error.Failed`, never `InvalidArgument`,
+/// which would blame the caller (issue #43).
+pub(crate) fn server_failure(e: &crate::document::DocumentError) -> Error {
+    zbus::fdo::Error::Failed(format!("the service holds a value it cannot send: {e}")).into()
+}
+
 /// The error for an option key that a method does not define.
 pub(crate) fn unknown_key(key: &str) -> Error {
     Error::InvalidArgument(format!("unknown option {key:?}"))

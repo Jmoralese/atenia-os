@@ -14,8 +14,8 @@ use zbus::object_server::SignalEmitter;
 use zbus::{OwnedObjectPath, interface, proxy};
 
 use super::{
-    Caller, Dict, Page, dict_value, item_path, owned_value, parse_arg, parse_list, string_value,
-    unknown_key,
+    Caller, Dict, Page, dict_value, item_path, owned_value, parse_arg, parse_list, server_failure,
+    string_value, unknown_key,
 };
 use crate::capability::{Budget, Usage};
 use crate::catalog::Error;
@@ -542,7 +542,7 @@ impl<S: Task1Service> Task1Server<S> {
         let events = page
             .events
             .iter()
-            .map(TraceEvent::to_wire)
+            .map(|e| e.to_wire().map_err(|err| server_failure(&err)))
             .collect::<Result<_, _>>()?;
         Ok((events, page.next_seq.unwrap_or(0)))
     }
@@ -627,7 +627,7 @@ impl<S: Task1Service> Task1Server<S> {
     #[zbus(property)]
     async fn plan(&self) -> Result<String, Error> {
         match self.service.plan().await? {
-            Some(plan) => Ok(plan.to_json()?),
+            Some(plan) => plan.to_json().map_err(|e| server_failure(&e)),
             None => Ok(String::new()),
         }
     }
