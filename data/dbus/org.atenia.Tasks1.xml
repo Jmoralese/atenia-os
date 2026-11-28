@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<!--
+  org.atenia.Tasks1: the task service of the session (atenia-taskd).
+  Bus: session. Name: org.atenia.Tasks1. Object: /org/atenia/Tasks1, which
+  also implements org.freedesktop.DBus.ObjectManager; tasks are objects at
+  /org/atenia/Tasks1/task/<id> (org.atenia.Task1).
+  Semantics: docs/architecture/dbus/Tasks1.md. Rust: atenia_proto::dbus::tasks.
+-->
+<node>
+  <interface name="org.atenia.Tasks1">
+    <!-- Creates a task from the person's request and starts planning.
+         Options: class s, parent s, privacy_mode s, plan_only b,
+         public_request b. -->
+    <method name="Create">
+      <arg name="request" type="s" direction="in"/>
+      <arg name="options" type="a{sv}" direction="in"/>
+      <arg name="task" type="o" direction="out"/>
+      <arg name="task_id" type="s" direction="out"/>
+    </method>
+    <!-- Tasks, newest first: (id, path, state, title, created_at, updated_at). -->
+    <method name="List">
+      <arg name="states" type="as" direction="in"/>
+      <arg name="cursor" type="s" direction="in"/>
+      <arg name="limit" type="u" direction="in"/>
+      <arg name="tasks" type="a(sosstt)" direction="out"/>
+      <arg name="next_cursor" type="s" direction="out"/>
+    </method>
+    <method name="Get">
+      <arg name="task_id" type="s" direction="in"/>
+      <arg name="task" type="o" direction="out"/>
+    </method>
+    <!-- Emitted on every transition. -->
+    <signal name="TaskStateChanged">
+      <arg name="task_id" type="s"/>
+      <arg name="old_state" type="s"/>
+      <arg name="new_state" type="s"/>
+    </signal>
+    <property name="RunningCount" type="u" access="read"/>
+    <property name="Version" type="u" access="read">
+      <annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="const"/>
+    </property>
+    <property name="WaitingCount" type="u" access="read"/>
+  </interface>
+</node>

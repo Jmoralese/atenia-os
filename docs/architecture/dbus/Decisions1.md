@@ -21,8 +21,9 @@ when it concerns an action, a **binding** to the exact call it would allow
 
 ## States
 
-`pending`, `approved`, `denied`, `expired`, `withdrawn` (the task ended or was
-cancelled before the person decided). Only `pending` decisions can be answered.
+`pending`, `approved`, `denied`, `expired`, `withdrawn` (the task ended, was
+cancelled or was interrupted before the person decided; see the task states in
+[Tasks1](Tasks1.md)). Only `pending` decisions can be answered.
 
 ## Interface `org.atenia.Decisions1` (root object)
 

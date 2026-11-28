@@ -1,0 +1,60 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<!--
+  org.atenia.Router1: the model router (atenia-routerd).
+  Bus: session. Name: org.atenia.Router1. Object: /org/atenia/Router1.
+  Call content travels only through the stream descriptor of the caller.
+  Semantics: ADR-0007 and docs/architecture/dbus/Router1.md.
+  Rust: atenia_proto::dbus::router.
+-->
+<node>
+  <interface name="org.atenia.Router1">
+    <!-- Routes and runs one model call; events go to stream as JSON Lines.
+         Options: deadline_us t. -->
+    <method name="Complete">
+      <arg name="task_id" type="s" direction="in"/>
+      <arg name="request_json" type="s" direction="in"/>
+      <arg name="stream" type="h" direction="in"/>
+      <arg name="options" type="a{sv}" direction="in"/>
+      <arg name="call_id" type="s" direction="out"/>
+    </method>
+    <method name="Cancel">
+      <arg name="call_id" type="s" direction="in"/>
+    </method>
+    <!-- The stored RoutingDecision as atenia.routing/1. -->
+    <method name="GetRoutingDecision">
+      <arg name="call_id" type="s" direction="in"/>
+      <arg name="routing_json" type="s" direction="out"/>
+    </method>
+    <!-- (id, adapter, base_url, has_credential); never keys. -->
+    <method name="ListProviders">
+      <arg name="providers" type="a(sssb)" direction="out"/>
+    </method>
+    <!-- The key is read from key_fd, never passed as a string. -->
+    <method name="AddProvider">
+      <arg name="id" type="s" direction="in"/>
+      <arg name="config_toml" type="s" direction="in"/>
+      <arg name="key_fd" type="h" direction="in"/>
+    </method>
+    <method name="RemoveProvider">
+      <arg name="id" type="s" direction="in"/>
+    </method>
+    <method name="TestProvider">
+      <arg name="id" type="s" direction="in"/>
+      <arg name="ok" type="b" direction="out"/>
+      <arg name="message" type="s" direction="out"/>
+    </method>
+    <!-- local-only, prefer-local or prefer-remote. -->
+    <method name="SetPrivacyMode">
+      <arg name="mode" type="s" direction="in"/>
+    </method>
+    <property name="HardwareTier" type="s" access="read"/>
+    <property name="LocalModel" type="s" access="read"/>
+    <property name="LocalStatus" type="s" access="read"/>
+    <property name="PrivacyMode" type="s" access="read"/>
+    <property name="Version" type="u" access="read">
+      <annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="const"/>
+    </property>
+  </interface>
+</node>

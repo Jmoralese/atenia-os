@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<!--
+  org.atenia.Task1: one task, at /org/atenia/Tasks1/task/<id> on the session
+  bus name org.atenia.Tasks1 (atenia-taskd).
+  Semantics: docs/architecture/dbus/Tasks1.md. Rust: atenia_proto::dbus::tasks.
+-->
+<node>
+  <interface name="org.atenia.Task1">
+    <!-- Stops the task's slice; the task becomes cancelled. -->
+    <method name="Cancel"/>
+    <!-- Restarts an interrupted task from its stored state. -->
+    <method name="Resume"/>
+    <!-- Starts undo (ADR-0009); progress in the Undo property. Options: dry_run b. -->
+    <method name="Undo">
+      <arg name="options" type="a{sv}" direction="in"/>
+    </method>
+    <!-- Events (seq, kind, at, source, payload_json); next_seq 0 at the end. -->
+    <method name="GetTrace">
+      <arg name="after_seq" type="t" direction="in"/>
+      <arg name="limit" type="u" direction="in"/>
+      <arg name="events" type="a(tstss)" direction="out"/>
+      <arg name="next_seq" type="t" direction="out"/>
+    </method>
+    <!-- Writes the whole trace as JSON Lines to fd and closes it. -->
+    <method name="ExportTrace">
+      <arg name="fd" type="h" direction="in"/>
+    </method>
+    <!-- The result as a surface document (atenia.surface/1). -->
+    <method name="GetResult">
+      <arg name="surface_json" type="s" direction="out"/>
+    </method>
+    <!-- Removes a final task, its trace and its undo data. -->
+    <method name="Delete"/>
+    <!-- A new trace event exists; rate-limited, clients tolerate gaps. -->
+    <signal name="TraceAppended">
+      <arg name="seq" type="t"/>
+      <arg name="kind" type="s"/>
+    </signal>
+    <property name="Budget" type="a{sv}" access="read"/>
+    <property name="Class" type="s" access="read"/>
+    <property name="CreatedAt" type="t" access="read">
+      <annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="const"/>
+    </property>
+    <property name="FinishedAt" type="t" access="read"/>
+    <property name="GrantId" type="s" access="read"/>
+    <property name="Id" type="s" access="read">
+      <annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="const"/>
+    </property>
+    <property name="Labels" type="(ss)" access="read"/>
+    <property name="PendingDecisions" type="ao" access="read"/>
+    <property name="Plan" type="s" access="read"/>
+    <property name="Request" type="s" access="read">
+      <annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="const"/>
+    </property>
+    <property name="State" type="s" access="read"/>
+    <property name="StateReason" type="s" access="read"/>
+    <property name="Title" type="s" access="read"/>
+    <property name="Undo" type="s" access="read"/>
+    <property name="Units" type="a{ss}" access="read"/>
+    <property name="UpdatedAt" type="t" access="read"/>
+    <property name="Usage" type="a{sv}" access="read"/>
+  </interface>
+</node>

@@ -8,7 +8,7 @@ Use it through `scripts/dev.sh`.
 
 | Command | What it does |
 |---|---|
-| `scripts/dev.sh check` | Every local gate: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo deny check`, `shellcheck` on every shell script, the ISO profile tests `tests/iso/run.sh`. Runs all gates, prints which failed, exits non-zero if any did. |
+| `scripts/dev.sh check` | Every local gate: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo deny check`, `shellcheck` on every shell script, the ISO profile tests `tests/iso/run.sh`, the D-Bus introspection check `tests/dbus/run.sh`. Runs all gates, prints which failed, exits non-zero if any did. |
 | `scripts/dev.sh build [args]` | `cargo build --workspace --all-targets [args]` |
 | `scripts/dev.sh test [args]` | `cargo test --workspace [args]` |
 | `scripts/dev.sh shell` | Interactive shell in the container. `scripts/dev.sh <command>` also works from inside it. |
@@ -21,6 +21,11 @@ Use it through `scripts/dev.sh`.
 `HEAD`, or yours if set) into the container; see [iso/README.md](../../iso/README.md).
 `vm` builds the VM test harness and runs the scenarios given, or every
 scenario in `tests/vm/scenarios/`; see [tests/vm/README.md](../../tests/vm/README.md).
+
+The D-Bus introspection check uses the DTD of the `dbus` package
+(`/usr/share/xml/dbus-1/introspect.dtd`) and `xmllint` from `libxml2`, which
+the image gets as a dependency of pacman's `libarchive`. The check stops with
+an error if either is missing, so it never passes without validating.
 
 From Windows, run the commands in WSL, for example:
 
