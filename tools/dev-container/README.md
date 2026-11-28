@@ -1,0 +1,81 @@
+# Dev container
+
+Everything in AtenIA OS is built, linted and tested inside one container image,
+so results do not depend on the host. The host needs only `bash` and Docker.
+Use it through `scripts/dev.sh`.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `scripts/dev.sh check` | Every local gate: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo deny check`, `shellcheck` on every shell script. Runs all gates, prints which failed, exits non-zero if any did. |
+| `scripts/dev.sh build [args]` | `cargo build --workspace --all-targets [args]` |
+| `scripts/dev.sh test [args]` | `cargo test --workspace [args]` |
+| `scripts/dev.sh shell` | Interactive shell in the container. `scripts/dev.sh <command>` also works from inside it. |
+| `scripts/dev.sh run <cmd...>` | Any command in the container. |
+| `scripts/dev.sh iso [args]` | Runs `scripts/build-iso.sh` as root in a privileged container (mkarchiso needs it). |
+| `scripts/dev.sh vm [args]` | Runs the VM test harness `tests/vm/run.sh`. |
+| `scripts/dev.sh image` | Builds the image if it is missing. |
+
+`iso` and `vm` call scripts that later tasks add; until then they stop with an
+error saying the script does not exist.
+
+From Windows, run the commands in WSL, for example:
+
+```sh
+wsl -d Ubuntu-24.04 -- bash -lc "cd /mnt/c/code/atenia-os && scripts/dev.sh check"
+```
+
+## How it runs
+
+- The repository (or the worktree the script lives in) is mounted at `/src`.
+- `CARGO_HOME` is the Docker volume `atenia-cargo-home` at `/cargo`: crates.io
+  index, downloaded crates and the RustSec advisory database, shared by all
+  checkouts.
+- `CARGO_TARGET_DIR` is the volume `atenia-target-<id>` at `/target`, one per
+  checkout (`<id>` is derived from its absolute path), so worktrees built in
+  parallel do not invalidate each other. Build output never lands in the
+  source tree, which matters when the source is on a slow mount such as
+  `/mnt/c` in WSL.
+- Commands run as your user id and group id, so files they write in the
+  repository (for example `Cargo.lock`) belong to you. `iso` is the exception:
+  it runs as root with `--privileged` and keeps its work directory on the
+  volume `atenia-work-<id>` at `/work`.
+- `/dev/kvm` is passed through when the host has it.
+- A TTY is attached only when the script runs in a terminal, so it works the
+  same in CI.
+
+To start from empty caches, remove the volumes:
+`docker volume rm atenia-cargo-home atenia-target-<id>`.
+
+## Pinned inputs
+
+The image is rebuilt from pinned inputs only:
+
+| Input | Pinned in | How |
+|---|---|---|
+| Base image | `Dockerfile`, `ARCH_IMAGE` | `archlinux:base-devel-<date>` tag plus its digest |
+| Every Arch Linux package | `Dockerfile`, `ARCHIVE_DATE` | pacman reads only the dated [Arch Linux Archive](https://wiki.archlinux.org/title/Arch_Linux_Archive) snapshot, and `pacman -Syyuu` brings the base image to exactly that snapshot |
+| Rust toolchain | `rust-toolchain.toml` | exact version; `scripts/dev.sh` passes it to the build, and `RUSTUP_AUTO_INSTALL=0` makes a mismatch fail instead of downloading another toolchain |
+
+The image tag is `atenia-dev:<hash>`, where the hash covers the `Dockerfile` and
+`rust-toolchain.toml`. Changing either produces a new tag and a rebuild; with no
+change, the cached image is reused. `ATENIA_DEV_REBUILD=1` rebuilds it from
+scratch, without the layer cache.
+
+What this pins is the set of inputs, not the bytes of the image: two builds
+from the same inputs install the same package versions and the same toolchain,
+but file timestamps in the layers differ.
+
+Not pinned by the image: crates (pinned by `Cargo.lock`, checked with
+`--locked`) and the RustSec advisory database, which `cargo deny` fetches at
+check time on purpose, so new advisories reach the gate without a rebuild.
+
+### Updating the inputs
+
+1. Pick a newer tag from the
+   [archlinux image tags](https://hub.docker.com/_/archlinux/tags?name=base-devel-)
+   and its digest; set `ARCH_IMAGE` and set `ARCHIVE_DATE` to the date in the tag.
+2. To move Rust, change `channel` in `rust-toolchain.toml` and `rust-version` in
+   `Cargo.toml` if the minimum supported version moves too.
+3. Run `scripts/dev.sh check` and commit the change in its own pull request.

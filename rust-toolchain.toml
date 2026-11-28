@@ -1,0 +1,6 @@
+# The one place the Rust toolchain is pinned. rustup reads it on the host, and
+# scripts/dev.sh bakes the same version into the dev container image.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"
