@@ -21,10 +21,27 @@ publish = false
 [workspace.dependencies]
 base64 = { version = "0.22.1", default-features = false, features = ["std"] }
 futures-util = { version = "0.3.34", default-features = false }
+# ULIDs for grant and check IDs (atenia-capd); already in the lock file
+# through tempfile.
+getrandom = "0.4.3"
+# The owner's home directory from the user database (getpwuid_r through NSS)
+# in atenia-capd, without unsafe code of our own.
+nix = { version = "0.32.0", default-features = false, features = ["user"] }
+# Property tests (atenia-capd); without the fork and timeout features, which
+# pull in process-spawning helpers the tests do not need.
+proptest = { version = "1.12.0", default-features = false, features = ["std"] }
 regex = { version = "1.13.2", default-features = false, features = ["std", "perf", "unicode"] }
+# Grants in /var/lib/atenia-capd/grants.sqlite (ADR-0002, ADR-0005), with the
+# SQLite the crate bundles, so the database code does not depend on the
+# version the system ships.
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+# pidfd_open in atenia-capd's tests of the caller classification.
+rustix = { version = "1.1.6", default-features = false, features = ["std", "process"] }
 serde = { version = "1.0.229", default-features = false, features = ["std"] }
 serde_json = { version = "1.0.154", default-features = false, features = ["std"] }
 serde_path_to_error = "0.1.20"
+# args_digest (ADR-0005): SHA-256 over the RFC 8785 form of the call.
+sha2 = { version = "0.11.2", default-features = false }
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", default-features = false, features = ["rt", "macros"] }

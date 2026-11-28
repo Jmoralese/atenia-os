@@ -76,7 +76,7 @@ done
 for file in atenia.db atenia.db.sig atenia.files atenia.files.sig; do
     [[ -f "${REPO}/${file}" && ! -L "${REPO}/${file}" ]] || fail "${file} is missing or a link"
 done
-assert_eq "atenia-common atenia-keyring" \
+assert_eq "atenia-capd atenia-common atenia-keyring" \
     "$(bsdtar -tf "${REPO}/atenia.db" | sed -n 's|-[^-]*-[^-]*/desc$||p' | sort | paste -sd' ')" \
     "packages in the database"
 
@@ -99,7 +99,7 @@ pm "${WORK}/good.conf" good -Sy
 assert_eq 0 "${RUN_STATUS}" "pacman -Sy (${RUN_OUT} ${RUN_ERR})"
 # Only [atenia] is configured, so dependencies on Arch packages (pacman)
 # cannot resolve; -dd skips that check, not the signature checks.
-pm "${WORK}/good.conf" good -Swdd atenia-common atenia-keyring
+pm "${WORK}/good.conf" good -Swdd atenia-capd atenia-common atenia-keyring
 assert_eq 0 "${RUN_STATUS}" "pacman -Sw (${RUN_OUT} ${RUN_ERR})"
 assert_contains "${RUN_OUT}" "checking package integrity" "pacman -Sw"
 
@@ -224,6 +224,13 @@ assert_eq "usr/share/doc/atenia/configuration.md usr/share/licenses/atenia-commo
     "files of ${common_pkg}"
 assert_eq "$(sha256sum <"${REPO_ROOT}/NOTICE")" \
     "$(bsdtar -xOf "${REPO}/${common_pkg}" usr/share/licenses/atenia-common/NOTICE | sha256sum)" "NOTICE"
+
+t "atenia-capd ships the service, its bus, polkit and sysusers files, and its configuration"
+capd_pkg="$(printf '%s\n' "${PACKAGES[@]}" | grep '^atenia-capd-')"
+assert_eq "usr/lib/atenia/atenia-capd usr/lib/systemd/system/atenia-capd.service usr/lib/sysusers.d/atenia-capd.conf usr/share/atenia/capd.toml usr/share/dbus-1/interfaces/org.atenia.Capabilities1.xml usr/share/dbus-1/system-services/org.atenia.Capabilities1.service usr/share/dbus-1/system.d/org.atenia.Capabilities1.conf usr/share/doc/atenia/capd.md usr/share/polkit-1/actions/org.atenia.capabilities.policy" \
+    "$(bsdtar -tf "${REPO}/${capd_pkg}" | grep -vE '^\.(PKGINFO|BUILDINFO|MTREE)$' | grep -v '/$' | sort | paste -sd' ')" \
+    "files of ${capd_pkg}"
+assert_contains "$(bsdtar -xOf "${REPO}/${capd_pkg}" .PKGINFO)" "optdepend = polkit: " ".PKGINFO of ${capd_pkg}"
 
 t "the key is a development key, and no private key material is in the output"
 packets="$(gpg --batch --list-packets "${KEYS}/atenia.gpg" 2>&1)"

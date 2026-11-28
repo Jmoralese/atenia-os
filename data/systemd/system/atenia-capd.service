@@ -1,0 +1,56 @@
+# atenia-capd, the capability broker of AtenIA OS (ADR-0005). Pre-alpha.
+#
+# D-Bus activated on the system bus (org.atenia.Capabilities1). It runs as the
+# static system user atenia-capd (sysusers.d/atenia-capd.conf), never as root,
+# with the hardening ADR-0005 "capd's own unit" lists. ProtectProc= stays at
+# its default: capd reads the cgroup of callers of every uid from
+# /proc/<pid>/cgroup through their pidfds.
+
+[Unit]
+Description=AtenIA capability broker
+Documentation=file:///usr/share/doc/atenia/capd.md
+After=dbus.service
+
+[Service]
+Type=dbus
+BusName=org.atenia.Capabilities1
+ExecStart=/usr/lib/atenia/atenia-capd
+# SIGHUP reloads the tool manifests.
+ExecReload=/usr/bin/kill -HUP $MAINPID
+User=atenia-capd
+Group=atenia-capd
+StateDirectory=atenia-capd
+StateDirectoryMode=0700
+UMask=0077
+Restart=on-failure
+
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+# Only the system bus, a socket in the file system.
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+LimitCORE=0
+
+# No [Install] section: the bus starts capd on the first call
+# (dbus-1/system-services/org.atenia.Capabilities1.service).

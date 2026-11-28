@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!--
+  polkit actions of atenia-capd (ADR-0003 "Authorization", ADR-0005).
+
+  capd runs as atenia-capd, not root, so the owner annotation lets it ask
+  polkit about subjects of other users.
+-->
+<policyconfig>
+  <vendor>AtenIA OS</vendor>
+  <vendor_url>https://github.com/Jmoralese/atenia-os</vendor_url>
+
+  <action id="org.atenia.capabilities.grant-privileged">
+    <description>Grant a task a privileged scope</description>
+    <message>Authentication is required to let an AtenIA task use files outside your home, protected files, devices on your local network, or a privileged scope.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_admin_keep</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.owner">unix-user:atenia-capd</annotate>
+  </action>
+</policyconfig>

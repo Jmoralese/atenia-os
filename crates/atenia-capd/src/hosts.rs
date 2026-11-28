@@ -1,0 +1,196 @@
+//! Host entries that are literal addresses (ADR-0015 section 3).
+//!
+//! `HostPattern` (atenia-proto) already accepts a literal only in its
+//! canonical form and never after `*.`. At `Issue` capd classifies each
+//! literal:
+//!
+//! * **refused** (`PolicyDenied`, also with polkit): loopback, unspecified,
+//!   link-local (which holds cloud metadata services), multicast and the
+//!   limited broadcast address;
+//! * **privileged** (polkit): every other address that is not globally
+//!   reachable, such as private, shared (CGNAT), documentation and reserved
+//!   ranges, and IPv6 unique-local addresses;
+//! * **ordinary**: global unicast addresses.
+//!
+//! An IPv4-mapped (`::ffff:a.b.c.d`), IPv4-compatible (`::a.b.c.d`) or NAT64
+//! (`64:ff9b::/96`, `64:ff9b:1::/48`) address is classified by the IPv4
+//! address it embeds.
+//!
+//! The ranges are those of the IANA special-purpose address registries
+//! (RFC 6890 and its updates). Where the registry marks a range as globally
+//! reachable with exceptions, capd treats the whole range as not global, so
+//! a doubtful address needs polkit rather than passing.
+
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+/// How capd treats a literal address in a host entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AddressClass {
+    /// Never grantable.
+    Refused,
+    /// Grantable with polkit, shown as "a device on your local network or
+    /// VPN".
+    Privileged,
+    /// An ordinary host entry.
+    Global,
+}
+
+/// The class of `addr`.
+#[must_use]
+pub fn classify(addr: IpAddr) -> AddressClass {
+    match addr {
+        IpAddr::V4(v4) => classify_v4(v4),
+        IpAddr::V6(v6) => classify_v6(v6),
+    }
+}
+
+fn in_v4(addr: Ipv4Addr, net: [u8; 4], prefix: u32) -> bool {
+    let mask = if prefix == 0 {
+        0
+    } else {
+        u32::MAX << (32 - prefix)
+    };
+    (u32::from(addr) & mask) == (u32::from(Ipv4Addr::from(net)) & mask)
+}
+
+fn classify_v4(a: Ipv4Addr) -> AddressClass {
+    const REFUSED: &[([u8; 4], u32)] = &[
+        ([0, 0, 0, 0], 8),          // "this network", including 0.0.0.0
+        ([127, 0, 0, 0], 8),        // loopback
+        ([169, 254, 0, 0], 16),     // link-local, cloud metadata
+        ([224, 0, 0, 0], 4),        // multicast
+        ([255, 255, 255, 255], 32), // limited broadcast
+    ];
+    const NOT_GLOBAL: &[([u8; 4], u32)] = &[
+        ([10, 0, 0, 0], 8),
+        ([100, 64, 0, 0], 10),
+        ([172, 16, 0, 0], 12),
+        ([192, 0, 0, 0], 24),
+        ([192, 0, 2, 0], 24),
+        ([192, 31, 196, 0], 24),
+        ([192, 52, 193, 0], 24),
+        ([192, 88, 99, 0], 24),
+        ([192, 168, 0, 0], 16),
+        ([192, 175, 48, 0], 24),
+        ([198, 18, 0, 0], 15),
+        ([198, 51, 100, 0], 24),
+        ([203, 0, 113, 0], 24),
+        ([240, 0, 0, 0], 4),
+    ];
+    if REFUSED.iter().any(|&(n, p)| in_v4(a, n, p)) {
+        AddressClass::Refused
+    } else if NOT_GLOBAL.iter().any(|&(n, p)| in_v4(a, n, p)) {
+        AddressClass::Privileged
+    } else {
+        AddressClass::Global
+    }
+}
+
+fn in_v6(addr: Ipv6Addr, net: Ipv6Addr, prefix: u32) -> bool {
+    let mask = if prefix == 0 {
+        0
+    } else {
+        u128::MAX << (128 - prefix)
+    };
+    (u128::from(addr) & mask) == (u128::from(net) & mask)
+}
+
+/// The IPv4 address an IPv6 address embeds, for the forms ADR-0015 names.
+fn embedded_v4(a: Ipv6Addr) -> Option<Ipv4Addr> {
+    let low = Ipv4Addr::from(u32::try_from(u128::from(a) & 0xffff_ffff).unwrap_or(0));
+    let seg = a.segments();
+    let mapped = seg[..5] == [0; 5] && seg[5] == 0xffff;
+    let compatible = seg[..6] == [0; 6];
+    let nat64 = in_v6(a, Ipv6Addr::new(0x64, 0xff9b, 0, 0, 0, 0, 0, 0), 96)
+        || in_v6(a, Ipv6Addr::new(0x64, 0xff9b, 1, 0, 0, 0, 0, 0), 48);
+    (mapped || compatible || nat64).then_some(low)
+}
+
+fn classify_v6(a: Ipv6Addr) -> AddressClass {
+    if a.is_loopback() || a.is_unspecified() || a.is_multicast() {
+        return AddressClass::Refused;
+    }
+    if in_v6(a, Ipv6Addr::new(0xfe80, 0, 0, 0, 0, 0, 0, 0), 10) {
+        return AddressClass::Refused;
+    }
+    if let Some(v4) = embedded_v4(a) {
+        return classify_v4(v4);
+    }
+    // Global unicast is 2000::/3, without the special ranges inside it.
+    let not_global_in_2000: &[(Ipv6Addr, u32)] = &[
+        (Ipv6Addr::new(0x2001, 0, 0, 0, 0, 0, 0, 0), 23), // IETF protocol assignments
+        (Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 0), 32), // documentation
+        (Ipv6Addr::new(0x2002, 0, 0, 0, 0, 0, 0, 0), 16), // 6to4
+        (Ipv6Addr::new(0x3fff, 0, 0, 0, 0, 0, 0, 0), 20), // documentation
+    ];
+    let in_2000 = in_v6(a, Ipv6Addr::new(0x2000, 0, 0, 0, 0, 0, 0, 0), 3);
+    if in_2000 && !not_global_in_2000.iter().any(|&(n, p)| in_v6(a, n, p)) {
+        AddressClass::Global
+    } else {
+        AddressClass::Privileged
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AddressClass, classify};
+
+    fn class(s: &str) -> AddressClass {
+        classify(s.parse().unwrap())
+    }
+
+    /// The cases ADR-0015 section 3 names, and a few more of each class.
+    #[test]
+    fn literals_are_refused_privileged_or_global() {
+        for refused in [
+            "127.0.0.1",
+            "127.255.0.9",
+            "::1",
+            "::ffff:127.0.0.1",
+            "0.0.0.0",
+            "::",
+            "169.254.169.254",
+            "fe80::1",
+            "febf::1",
+            "224.0.0.1",
+            "239.1.2.3",
+            "ff02::1",
+            "255.255.255.255",
+            "::127.0.0.1",
+            "64:ff9b::7f00:1",
+            "64:ff9b:1::a9fe:a9fe",
+            "::ffff:169.254.169.254",
+        ] {
+            assert_eq!(class(refused), AddressClass::Refused, "{refused}");
+        }
+        for privileged in [
+            "10.0.0.5",
+            "100.64.1.2",
+            "172.16.0.1",
+            "172.31.255.255",
+            "192.168.1.1",
+            "192.0.2.1",
+            "198.18.0.1",
+            "240.0.0.1",
+            "fc00::1",
+            "fd12:3456::1",
+            "2001:db8::1",
+            "2002:c000:201::1",
+            "::ffff:10.0.0.5",
+            "64:ff9b::a00:5",
+            "100::1",
+        ] {
+            assert_eq!(class(privileged), AddressClass::Privileged, "{privileged}");
+        }
+        for global in [
+            "93.184.215.14",
+            "8.8.8.8",
+            "172.32.0.1",
+            "2606:4700::1111",
+            "2a00:1450:4001::1",
+            "::ffff:93.184.215.14",
+        ] {
+            assert_eq!(class(global), AddressClass::Global, "{global}");
+        }
+    }
+}

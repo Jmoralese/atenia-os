@@ -73,7 +73,10 @@ The agent asks for a tool call. taskd:
    `.direnv` (ADR-0015 §1). On a match it adds `irreversible` to a
    `needs_decision`; an `allow` with `exact_match` false is not forwarded but
    raised with `Capabilities1.Escalate` (reason `repository_in_subtree`) and
-   continues as a `needs_decision`; an `allow` with `exact_match` true goes on;
+   continues as a `needs_decision`; an `allow` with `exact_match` true goes on.
+   If `Escalate` fails with any error (the grant expired or was revoked in
+   between, a limit, capd unreachable), the call fails and is **never
+   forwarded**: the original `allow` is not used (fail closed, follow-up #52);
 4. on `allow`, records the before state of every path the call writes, creates
    or deletes in the task's write record and journals `journal_paths` if any,
    tells the egress proxy that a call to this tool is in flight (if the tool has

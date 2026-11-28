@@ -1,0 +1,64 @@
+# Vendor configuration of atenia-capd, installed as /usr/share/atenia/capd.toml.
+# Do not edit: add to /etc/atenia/capd.toml instead. See docs/reference/capd.md.
+#
+# Protected by default (ADR-0005 tier 2), on top of every hidden entry
+# directly in the home and the whole of each XDG base directory, which capd
+# protects without a list. An entry is relative to the home ("~/") or to an
+# XDG base directory ("$XDG_CONFIG_HOME/", "$XDG_DATA_HOME/",
+# "$XDG_STATE_HOME/", "$XDG_CACHE_HOME/"). The administrator's file adds to
+# this list and cannot remove from it.
+protected = [
+    # The person's own commands on PATH.
+    "~/bin",
+    "~/.local/bin",
+    # User units, run unconfined at the next login (systemd.unit(5)).
+    "$XDG_CONFIG_HOME/systemd",
+    "$XDG_DATA_HOME/systemd",
+    # The session environment (environment.d(5)).
+    "$XDG_CONFIG_HOME/environment.d",
+    # Programs started at login (XDG Autostart).
+    "$XDG_CONFIG_HOME/autostart",
+    # Session bus services, which can replace any activatable service,
+    # AtenIA's own included.
+    "$XDG_DATA_HOME/dbus-1",
+    "$XDG_DATA_HOME/applications",
+    "$XDG_CONFIG_HOME/labwc",
+    # Python's user site directory: .pth files run at every Python start.
+    "~/.local/lib",
+    # Scripts run inside user services.
+    "$XDG_CONFIG_HOME/wireplumber",
+    "$XDG_CONFIG_HOME/pipewire",
+    "$XDG_CONFIG_HOME/mimeapps.list",
+    "$XDG_CONFIG_HOME/user-dirs.dirs",
+    "~/.ssh",
+    "~/.gnupg",
+    "~/.gitconfig",
+    "$XDG_CONFIG_HOME/git",
+    "~/.pam_environment",
+    # Shell start-up files.
+    "~/.profile",
+    "~/.bash_profile",
+    "~/.bash_login",
+    "~/.bashrc",
+    "~/.bash_logout",
+    "~/.zshenv",
+    "~/.zprofile",
+    "~/.zshrc",
+    "~/.zlogin",
+    "~/.zlogout",
+    "$XDG_CONFIG_HOME/fish",
+]
+
+# Paths outside the home that a grant may name without polkit. None by
+# default.
+allowed_outside_home = []
+
+# Per-uid limits (ADR-0015 section 7). Beyond them capd answers
+# org.atenia.Error.PolicyDenied with a message that starts with rate_limited
+# or too_many_grants.
+[limits]
+max_active_grants = 64
+max_pending_approvals = 256
+max_calls_per_second = 50
+# The longest a grant may live, in seconds; at most 86400 (24 hours).
+max_grant_seconds = 86400

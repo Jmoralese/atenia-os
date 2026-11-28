@@ -261,7 +261,7 @@ for desc in "${local_descs[@]}"; do
     [[ ",${validation}," == *,pgp,* ]] || not_pgp+=" ${desc#var/lib/pacman/local/}(${validation:-none})"
 done
 assert_eq "" "${not_pgp}" "packages not validated by signature"
-for pkg in atenia-common atenia-keyring; do
+for pkg in atenia-common atenia-keyring atenia-capd; do
     grep -qE "^var/lib/pacman/local/${pkg}-[^/-]+-[^/-]+/desc$" < <(printf '%s\n' "${local_descs[@]}") ||
         fail "${pkg} is not in the image's local database"
 done

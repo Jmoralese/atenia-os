@@ -16,8 +16,8 @@ use std::time::Duration;
 use atenia_proto::capability::{
     Access, AccessSet, ActionName, Arguments, Budget, Capability, Currency, Expiry, Grant,
     GrantPath, GrantRequest, GrantState, HostPattern, HostScope, MemoryScope, ModelScope, Money,
-    PathScope, Preapproved, PreapprovedRequest, PublicDir, RemotePolicy, Scheme, Scope,
-    Sha256Digest, Snapshot, ToolId, ToolScope, UndoCoverage, Usage,
+    PathScope, Preapproved, PreapprovedRequest, ProtectedAdditions, PublicDir, RemotePolicy,
+    Scheme, Scope, Sha256Digest, Snapshot, ToolId, ToolScope, UndoCoverage, Usage,
 };
 use atenia_proto::catalog::Code;
 use atenia_proto::decision::{
@@ -175,6 +175,13 @@ pub fn grant_request() -> GrantRequest {
             uses: 2,
         }],
         undo: undo(),
+        protected: Some(Box::new(ProtectedAdditions {
+            xdg_config_home: Some(path("/home/person/conf")),
+            xdg_data_home: Some(path("/home/person/data")),
+            xdg_state_home: Some(path("/home/person/state")),
+            xdg_cache_home: Some(path("/home/person/cache")),
+            paths: vec![path("/home/person/dotfiles/bashrc")],
+        })),
     }
 }
 
