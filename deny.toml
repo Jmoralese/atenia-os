@@ -1,0 +1,57 @@
+# cargo-deny policy for the AtenIA OS workspace (run by `scripts/dev.sh check`).
+# Docs: https://embarkstudios.github.io/cargo-deny/
+
+[graph]
+# AtenIA OS ships for x86-64 Linux only; crates needed only on other targets do
+# not end up in the product, so they are not checked.
+targets = ["x86_64-unknown-linux-gnu"]
+all-features = true
+
+[advisories]
+# Every RustSec advisory (vulnerability, unmaintained, unsound) fails the gate
+# unless it is listed here with the reason it does not apply.
+yanked = "deny"
+ignore = []
+
+[licenses]
+# Permissive licences compatible with distributing the whole under Apache-2.0.
+# Copyleft licences (GPL, LGPL, AGPL) and weak copyleft (MPL, EPL) are not on
+# the list; adding one is a decision for the maintainers, recorded in an ADR.
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+confidence-threshold = 0.93
+# The list is a policy, not an inventory: a licence may be allowed before any
+# dependency uses it.
+unused-allowed-license = "allow"
+
+[licenses.private]
+# Workspace crates are not published; their licence comes from Cargo.toml.
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Path dependencies inside the workspace have no version and are fine.
+allow-wildcard-paths = true
+
+[sources]
+# Only crates.io. A git or alternative registry dependency needs an explicit
+# entry here, reviewed like any other dependency.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

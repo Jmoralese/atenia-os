@@ -1,0 +1,45 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+# Metadata every member inherits with `<field>.workspace = true`.
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100"
+license = "Apache-2.0"
+repository = "https://github.com/Jmoralese/atenia-os"
+authors = ["AtenIA OS contributors"]
+publish = false
+
+# Shared dependency versions: every external crate is declared here once, and
+# members use `<crate> = { workspace = true }` without a version of their own.
+# An entry is added together with its first user (cargo warns about unused
+# entries, and the gates allow no warnings).
+[workspace.dependencies]
+
+# Lints shared by every member (`[lints] workspace = true`). The gates run
+# clippy with `-D warnings`, so every `warn` here fails a pull request.
+[workspace.lints.rust]
+# `deny` rather than `forbid` so that a crate whose ADR allows `unsafe` can
+# opt in with a crate-level `#![allow(unsafe_code)]` and a comment saying why.
+unsafe_code = "deny"
+unsafe_op_in_unsafe_fn = "deny"
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+unused_lifetimes = "warn"
+unused_qualifications = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+# Errors are handled, not ignored (allowed in tests, see clippy.toml).
+unwrap_used = "warn"
+expect_used = "warn"
+# Leftovers that must not reach main.
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+# Every `unsafe` block carries a `// SAFETY:` comment.
+undocumented_unsafe_blocks = "warn"

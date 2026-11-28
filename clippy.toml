@@ -1,0 +1,9 @@
+# The minimum supported Rust version comes from `rust-version` in Cargo.toml.
+
+# Tests may unwrap: a panic is how a test reports failure.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+
+# Names that `clippy::doc_markdown` must not ask to put in backticks. ".."
+# keeps clippy's default list.
+doc-valid-idents = ["AtenIA", ".."]
