@@ -136,9 +136,9 @@ images than the distribution's.
 ### Who QEMU runs as
 
 Started as root, as WSL usually is, QEMU opens its files and devices as root
-and then becomes `nobody` (`-runas`, or `-run-with user=` on QEMU 9.1 and
-later) before the guest runs. If QEMU can do neither, the script refuses to
-start it.
+and then becomes `nobody` (`-run-with user=` when its `-help` offers it,
+otherwise `-runas`, as on QEMU 8.2) before the guest runs. If QEMU can do
+neither, the script refuses to start it.
 
 QEMU also runs under its seccomp filter (`-sandbox on`): no obsolete system
 calls, no new processes, no changes to its scheduling or resource limits.
