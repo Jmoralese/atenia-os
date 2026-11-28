@@ -285,7 +285,9 @@ build() {
 agents_of() {
     local proc cmd
     for proc in /proc/[0-9]*; do
-        cmd="$(tr '\0' ' ' <"${proc}/cmdline" 2>/dev/null)" || continue
+        # A process can exit between the glob and the read. Redirections run
+        # left to right, so stderr is silenced before the open can fail.
+        cmd="$(tr '\0' ' ' 2>/dev/null <"${proc}/cmdline")" || continue
         [[ "${cmd}" == *gpg-agent*"$1"* ]] && printf '%s\n' "${proc##*/}"
     done
     return 0
