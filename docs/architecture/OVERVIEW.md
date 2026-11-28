@@ -1,6 +1,6 @@
 # AtenIA OS — Architecture overview
 
-Status: baseline, refined by ADR-0001 to ADR-0013 (2026-11-28). The decisions
+Status: baseline, refined by ADR-0001 to ADR-0015 (2026-11-28). The decisions
 and their reasons live in [`docs/adr/`](../adr/README.md); this file is the
 summary. When an ADR and this file disagree, the ADR wins and this file is
 updated. Interface drafts are in [`dbus/`](dbus/README.md).
@@ -122,7 +122,9 @@ cannot be undone is treated as irreversible. `atenia-ctl task undo <id>` reverts
 
 ## 7. Security model (summary)
 
-The full threat model lives in `docs/security/THREAT_MODEL.md` (T003). In short:
+The full threat model, with every control, the task that implements it and the
+test that will attack it, lives in
+[`docs/security/THREAT_MODEL.md`](../security/THREAT_MODEL.md) (T003). In short:
 
 - **Grants** (ADR-0005): default deny, never widened, checked per call by capd
   outside the user's trust domain; a task cannot issue or approve anything, and
@@ -134,7 +136,8 @@ The full threat model lives in `docs/security/THREAT_MODEL.md` (T003). In short:
   state and the snapshots can never be granted; the others only by name with
   administrator approval, and every write there needs a decision. Inside a
   granted project, writes to git's configuration and hooks and to direnv's
-  files need a decision too. Whether a file change can be undone is decided
+  files need a decision too, also when a call moves or copies a directory that
+  contains them into place (ADR-0015). Whether a file change can be undone is decided
   from the paths an action writes, never from the effect its manifest
   declares, and taskd forwards no write whose path goes through a symbolic link
   or names a file that has another name through a hard link, so these name
@@ -151,12 +154,15 @@ The full threat model lives in `docs/security/THREAT_MODEL.md` (T003). In short:
   Landlock and seccomp. The proxy connects only to globally reachable unicast
   addresses, so a granted name that resolves to a loopback, private, shared or
   other special-purpose address reaches nothing, unless the grant names that
-  address literally. No task process reaches a bus, the desktop, the cgroup
+  address literally; a literal local-network address is then a privileged
+  scope, and loopback and link-local addresses are refused (ADR-0015). No task process reaches a bus, the desktop, the cgroup
   file system or another process of the person: `/run` is empty, each unit has
   its own PID namespace and a Landlock domain. Task units see only pseudo
   devices in `/dev` (no microphone, camera, tokens or the host's shared
   memory), nothing of `/var`, `/srv`, `/opt`, `/mnt` or `/media` (so no core
-  dumps or journal files), and leave no core dumps. The residual risk is stated
+  dumps or journal files), and leave no core dumps. No task unit or tool can
+  use io_uring, and the tools unit opens no netlink socket but `NETLINK_ROUTE`
+  (ADR-0015). The residual risk is stated
   honestly: a toolhost compromised by a malicious tool server can act within the
   grant without decisions (ADR-0005); T003 lists it.
 - **Labels** (ADR-0012): integrity and confidentiality labels, computed by taskd
@@ -164,10 +170,21 @@ The full threat model lives in `docs/security/THREAT_MODEL.md` (T003). In short:
   irreversible actions after untrusted content, and private data leaving after
   untrusted content (including what a network tool can read), need a decision
   bound to the exact canonical arguments.
+- **Decisions** (Decisions1, ADR-0015): titles and explanations come from fixed
+  templates, arguments are shown exactly, with control, bidirectional, line
+  separator and invisible characters escaped; a task has at most one pending
+  decision, is not asked again about a call the person denied, and ends after
+  20 decisions.
 - **Audit**: every grant operation and check is logged to the journal with
   structured fields, written by capd's own unit.
 - **Secrets**: provider keys encrypted with systemd credentials, never logged;
   routerd, which holds them decrypted, is not dumpable and leaves no core dumps.
+- **Forgetting** (ADR-0015): AtenIA's own data and state are outside home
+  snapshots, and memd overwrites what it forgets in its database, its indexes
+  and its write-ahead log before `Forget` returns. `Forget` reaches memd's store
+  only: the context and trace of a task that remembered or retrieved the fact
+  keep it until the task is deleted, and deleted tasks are not yet scrubbed
+  from taskd's database (threat model R32, gap G4).
 
 ## 8. Build, test and release
 
