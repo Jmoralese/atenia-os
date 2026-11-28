@@ -354,3 +354,103 @@ pub async fn run(router: &Router, request: ModelRequest) -> Result<Vec<ModelEven
         .map(|l| ModelEvent::from_line(l).unwrap())
         .collect())
 }
+
+/// Every event a call wrote to `reader`, once the call closed it.
+pub async fn read_events(mut reader: tokio::io::DuplexStream) -> Vec<ModelEvent> {
+    let mut text = String::new();
+    reader.read_to_string(&mut text).await.unwrap();
+    text.lines()
+        .map(|l| ModelEvent::from_line(l).unwrap())
+        .collect()
+}
+
+/// The outcomes of the `routing` events, in order.
+pub fn routing(events: &[ModelEvent]) -> Vec<atenia_proto::routing::RoutingOutcome> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            ModelEvent::Routing { decision } => Some(decision.outcome),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The text of every `delta` event, joined.
+pub fn deltas(events: &[ModelEvent]) -> String {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            ModelEvent::Delta { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Writes the provider `id` into the vendor layer of `dir`.
+pub fn vendor_provider(dir: &Path, id: &str, toml: &str) {
+    let providers = dir.join("vendor/providers");
+    std::fs::create_dir_all(&providers).unwrap();
+    std::fs::write(providers.join(format!("{id}.toml")), toml).unwrap();
+}
+
+/// A router over the layers in `dir` and the given parts.
+pub fn router_in(
+    dir: &Path,
+    config: RouterConfig,
+    keys: Arc<dyn KeyStore>,
+    local: Arc<dyn atenia_routerd::local::LocalRuntime>,
+    capd: Arc<dyn Capd>,
+    transport: Arc<dyn Transport>,
+) -> Router {
+    Router::new(RouterParts {
+        config,
+        layers: ConfigLayers::with_dirs(
+            dir.join("vendor"),
+            dir.join("admin"),
+            Some(dir.join("user")),
+        ),
+        user_config_dir: Some(dir.join("user")),
+        mode_file: None,
+        keys,
+        local,
+        capd,
+        transport,
+    })
+    .unwrap()
+}
+
+/// A sink for log lines.
+#[derive(Clone, Default)]
+pub struct Captured(pub Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Captured {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Captured {
+    /// Everything logged so far.
+    pub fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
+
+/// Captures every log line at `TRACE` on this thread until the guard is
+/// dropped. Use it on a current-thread runtime, so every task of the router
+/// logs through it.
+pub fn capture_logs() -> (tracing::subscriber::DefaultGuard, Captured) {
+    let captured = Captured::default();
+    let writer = captured.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    (tracing::subscriber::set_default(subscriber), captured)
+}

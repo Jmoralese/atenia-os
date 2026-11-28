@@ -15,7 +15,7 @@ mod common;
 
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use atenia_common::config::ConfigLayers;
 use atenia_proto::capability::RemotePolicy;
@@ -29,24 +29,10 @@ use atenia_routerd::keys::{self, KeyStore, SystemdCredsStore};
 use atenia_routerd::local::MockLocal;
 use atenia_routerd::provider::mock::MockProvider;
 use atenia_routerd::router::{Router, RouterParts};
-use common::{ANTHROPIC_PROVIDER, FakeCapd, FakeTransport, KEY, fixture, request, run};
+use common::{ANTHROPIC_PROVIDER, Captured, FakeCapd, FakeTransport, KEY, fixture, request, run};
 
 /// Text the prompts carry, which must not be logged either.
 const PROMPT: &str = "prompt-marker-do-not-log";
-
-#[derive(Clone, Default)]
-struct Captured(Arc<Mutex<Vec<u8>>>);
-
-impl Write for Captured {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
 
 /// A stand-in for `systemd-creds`: records its arguments, and "encrypts"
 /// by copying stdin to the output file (decrypt copies it back).

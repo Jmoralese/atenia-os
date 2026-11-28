@@ -27,6 +27,7 @@ size from one byte up, so that events split anywhere still parse.
 |---|---|
 | `text.sse` | A text answer in two deltas, `finish_reason: "stop"`, usage chunk, `[DONE]`. |
 | `tool_call.sse` | One tool call whose `arguments` arrive in three fragments, `finish_reason: "tool_calls"`. |
+| `parallel_tools.sse` | Two parallel tool calls (`index` 0 and 1) whose `arguments` fragments interleave (`tests/adapter_edges.rs`). |
 
 The same files serve the `local` adapter: llama.cpp's `llama-server` speaks
 this API on the local socket.
@@ -50,6 +51,7 @@ this API on the local socket.
 | `text.sse` | A text answer with a `ping`, `stop_reason: "end_turn"`. |
 | `tool_use.sse` | A text block, then a `tool_use` block whose input arrives as `partial_json` fragments, `stop_reason: "tool_use"`. |
 | `error.sse` | An `overloaded_error` event in the middle of an answer. |
+| `thinking_two_tools.sse` | A `thinking` block (`thinking_delta`, `signature_delta`), then two `tool_use` blocks, one without input; `message_start` usage with `cache_creation_input_tokens` and `cache_read_input_tokens` (`tests/adapter_edges.rs`). Thinking blocks (the `signature_delta` just before `content_block_stop`) and the prompt-caching usage fields as documented at <https://platform.claude.com/docs/en/build-with-claude/thinking>, <https://platform.claude.com/docs/en/build-with-claude/streaming> and <https://platform.claude.com/docs/en/build-with-claude/prompt-caching>, retrieved 2026-11-28. |
 
 ## Keys in the tests
 
