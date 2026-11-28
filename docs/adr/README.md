@@ -24,6 +24,7 @@ is updated.
 | [0012](0012-taint-model.md) | Taint model: integrity and confidentiality labels, computed by taskd | accepted | 2026-11-28 |
 | [0013](0013-vm-test-harness.md) | A Rust QEMU harness with declarative TOML scenarios | accepted | 2026-11-28 |
 | [0014](0014-serial-autologin-test-images.md) | Root autologin on the serial console is for test images; the F0 live medium is one | accepted | 2026-11-28 |
+| [0014](0014-threat-model-controls.md) | Controls added by the threat model (refines 0004 to 0009) | accepted | 2026-11-28 |
 
 ADR-0001 and ADR-0010 record decisions Javier Morales made on 2026-11-28. The
 others were proposed by the architect agent and are accepted when the pull

@@ -1,0 +1,193 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="820" viewBox="0 0 1200 820" font-family="DejaVu Sans, Arial, sans-serif" font-size="12">
+  <title>AtenIA OS: trust boundaries (THREAT_MODEL.md section 5)</title>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#333333"/>
+    </marker>
+    <marker id="arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#8a1f1f"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1200" height="820" fill="#ffffff"/>
+  <text x="20" y="32" font-size="16" font-weight="bold" fill="#111111">Trust boundaries of AtenIA OS (THREAT_MODEL.md, section 5)</text>
+
+  <!-- Legend -->
+  <rect x="10" y="50" width="270" height="170" rx="6" fill="#ffffff" stroke="#999999"/>
+  <text x="22" y="70" font-weight="bold" fill="#111111">Legend</text>
+  <line x1="22" y1="88" x2="62" y2="88" stroke="#8a1f1f" stroke-width="2" stroke-dasharray="6 4"/>
+  <text x="72" y="92" fill="#111111">trust boundary</text>
+  <rect x="174" y="80" width="26" height="16" rx="3" fill="#8a1f1f"/>
+  <text x="187" y="92" text-anchor="middle" font-size="11" font-weight="bold" fill="#ffffff">Bn</text>
+  <line x1="22" y1="110" x2="62" y2="110" stroke="#333333" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <text x="72" y="114" fill="#111111">channel (D-Bus, socket, HTTPS)</text>
+  <rect x="22" y="124" width="40" height="14" rx="3" fill="#f3f6fb" stroke="#5b7bb2"/>
+  <text x="72" y="136" fill="#111111">the person's trust domain</text>
+  <rect x="22" y="146" width="40" height="14" rx="3" fill="#fff8ec" stroke="#8a1f1f" stroke-dasharray="6 4"/>
+  <text x="72" y="158" fill="#111111">confined task processes</text>
+  <rect x="22" y="168" width="40" height="14" rx="3" fill="#eeeeee" stroke="#8a1f1f" stroke-dasharray="6 4"/>
+  <text x="72" y="180" fill="#111111">other system users</text>
+  <text x="22" y="206" font-size="11" fill="#444444">Bn, An and Cnn are defined in THREAT_MODEL.md</text>
+
+  <!-- The person -->
+  <rect x="20" y="240" width="250" height="50" rx="6" fill="#ffffff" stroke="#333333"/>
+  <text x="145" y="261" text-anchor="middle" font-weight="bold" fill="#111111">The person (A6)</text>
+  <text x="145" y="279" text-anchor="middle" fill="#444444">supervises and decides</text>
+
+  <!-- Outside the machine -->
+  <rect x="10" y="330" width="270" height="340" rx="6" fill="#f7f7f7" stroke="#999999"/>
+  <text x="22" y="350" font-weight="bold" fill="#111111">Outside the machine</text>
+  <rect x="20" y="365" width="250" height="60" rx="6" fill="#ffffff" stroke="#333333"/>
+  <text x="145" y="383" text-anchor="middle" font-weight="bold" fill="#111111">Web, mail, documents</text>
+  <text x="145" y="400" text-anchor="middle" fill="#444444">granted hosts, via atenia-egress</text>
+  <text x="145" y="417" text-anchor="middle" fill="#444444">untrusted content (A1)</text>
+  <rect x="20" y="440" width="250" height="60" rx="6" fill="#ffffff" stroke="#333333"/>
+  <text x="145" y="458" text-anchor="middle" font-weight="bold" fill="#111111">Remote model providers</text>
+  <text x="145" y="475" text-anchor="middle" fill="#444444">routerd, HTTPS only</text>
+  <text x="145" y="492" text-anchor="middle" fill="#444444">see what it sends (A3)</text>
+  <rect x="20" y="510" width="250" height="65" rx="6" fill="#ffffff" stroke="#333333"/>
+  <text x="145" y="529" text-anchor="middle" font-weight="bold" fill="#111111">Upstream (A9)</text>
+  <text x="145" y="546" text-anchor="middle" fill="#444444">Arch archive, crates, llama.cpp,</text>
+  <text x="145" y="562" text-anchor="middle" fill="#444444">model files, MCP servers</text>
+  <rect x="20" y="590" width="250" height="60" rx="6" fill="#ffffff" stroke="#333333"/>
+  <text x="145" y="612" text-anchor="middle" font-weight="bold" fill="#111111">Stolen device (A5)</text>
+  <text x="145" y="630" text-anchor="middle" fill="#444444">disk of a powered-off machine</text>
+
+  <!-- Machine -->
+  <rect x="300" y="50" width="890" height="760" rx="8" fill="none" stroke="#8a1f1f" stroke-width="2" stroke-dasharray="8 5"/>
+  <text x="312" y="68" font-weight="bold" fill="#8a1f1f">AtenIA OS machine</text>
+
+  <!-- System services -->
+  <rect x="320" y="80" width="850" height="110" rx="6" fill="#eeeeee" stroke="#8a1f1f" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="332" y="98" font-weight="bold" fill="#333333">System services: own system users, system bus</text>
+  <rect x="340" y="108" width="190" height="70" rx="6" fill="#ffffff" stroke="#333333"/>
+  <text x="435" y="128" text-anchor="middle" font-weight="bold" fill="#111111">atenia-capd</text>
+  <text x="435" y="145" text-anchor="middle" fill="#444444">user atenia-capd</text>
+  <text x="435" y="162" text-anchor="middle" fill="#444444">grants, policy, audit</text>
+  <rect x="545" y="108" width="160" height="70" rx="6" fill="#ffffff" stroke="#333333"/>
+  <text x="625" y="128" text-anchor="middle" font-weight="bold" fill="#111111">snapperd, polkit</text>
+  <text x="625" y="145" text-anchor="middle" fill="#444444">journald (root)</text>
+  <text x="625" y="162" text-anchor="middle" fill="#444444">snapshots, auth, logs</text>
+  <rect x="720" y="108" width="180" height="70" rx="6" fill="#ffffff" stroke="#333333"/>
+  <text x="810" y="128" text-anchor="middle" font-weight="bold" fill="#111111">atenia-llm</text>
+  <text x="810" y="145" text-anchor="middle" fill="#444444">user atenia-llm</text>
+  <text x="810" y="162" text-anchor="middle" fill="#444444">UNIX socket, no network</text>
+  <rect x="935" y="108" width="215" height="70" rx="6" fill="#ffffff" stroke="#8a1f1f" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="1042" y="128" text-anchor="middle" font-weight="bold" fill="#111111">Other local users (A4)</text>
+  <text x="1042" y="145" text-anchor="middle" fill="#444444">system bus, atenia-llm</text>
+  <text x="1042" y="162" text-anchor="middle" fill="#444444">group, file permissions</text>
+
+  <!-- Person's session -->
+  <rect x="320" y="210" width="850" height="200" rx="6" fill="#f3f6fb" stroke="#5b7bb2" stroke-width="1.5"/>
+  <text x="332" y="228" font-weight="bold" fill="#2c4a7c">Person's session: person's uid, session bus (one trust domain)</text>
+  <rect x="340" y="240" width="160" height="60" rx="6" fill="#ffffff" stroke="#333333"/>
+  <text x="420" y="262" text-anchor="middle" font-weight="bold" fill="#111111">atenia-shell</text>
+  <text x="420" y="279" text-anchor="middle" fill="#444444">atenia-ctl</text>
+  <text x="420" y="294" text-anchor="middle" font-size="11" fill="#444444">decision tray</text>
+  <rect x="340" y="320" width="160" height="70" rx="6" fill="#ffffff" stroke="#333333"/>
+  <text x="420" y="342" text-anchor="middle" font-weight="bold" fill="#111111">Person's own</text>
+  <text x="420" y="358" text-anchor="middle" font-weight="bold" fill="#111111">programs (A7)</text>
+  <text x="420" y="376" text-anchor="middle" font-size="11" fill="#444444">manual mode, not confined</text>
+  <rect x="520" y="240" width="220" height="85" rx="6" fill="#ffffff" stroke="#333333"/>
+  <text x="630" y="262" text-anchor="middle" font-weight="bold" fill="#111111">atenia-taskd</text>
+  <text x="630" y="279" text-anchor="middle" fill="#444444">Tasks1, Decisions1</text>
+  <text x="630" y="296" text-anchor="middle" fill="#444444">labels, path resolution,</text>
+  <text x="630" y="312" text-anchor="middle" fill="#444444">write record, undo</text>
+  <rect x="760" y="240" width="190" height="60" rx="6" fill="#ffffff" stroke="#333333"/>
+  <text x="855" y="262" text-anchor="middle" font-weight="bold" fill="#111111">atenia-routerd</text>
+  <text x="855" y="279" text-anchor="middle" fill="#444444">Router1, provider keys</text>
+  <text x="855" y="294" text-anchor="middle" font-size="11" fill="#444444">routing policy</text>
+  <rect x="970" y="240" width="180" height="60" rx="6" fill="#ffffff" stroke="#333333"/>
+  <text x="1060" y="262" text-anchor="middle" font-weight="bold" fill="#111111">atenia-memd</text>
+  <text x="1060" y="279" text-anchor="middle" fill="#444444">Memory1</text>
+  <text x="1060" y="294" text-anchor="middle" font-size="11" fill="#444444">facts with labels</text>
+  <text x="760" y="370" fill="#2c4a7c">peer-to-peer D-Bus on socket pairs</text>
+  <text x="760" y="386" fill="#2c4a7c">that only taskd creates</text>
+
+  <!-- Task slice -->
+  <rect x="320" y="430" width="850" height="240" rx="6" fill="#fff8ec" stroke="#8a1f1f" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="332" y="448" font-weight="bold" fill="#7a5210">Task slice app-atenia-task-&lt;id&gt;.slice: person's uid, confined</text>
+  <rect x="340" y="465" width="210" height="115" rx="6" fill="#ffffff" stroke="#333333"/>
+  <text x="445" y="487" text-anchor="middle" font-weight="bold" fill="#111111">atenia-agent-&lt;id&gt;</text>
+  <text x="445" y="505" text-anchor="middle" fill="#444444">agent loop, parses model</text>
+  <text x="445" y="521" text-anchor="middle" fill="#444444">output; no files, network,</text>
+  <text x="445" y="537" text-anchor="middle" fill="#444444">buses or devices</text>
+  <text x="445" y="553" text-anchor="middle" fill="#444444">own PID namespace, Landlock</text>
+  <rect x="570" y="465" width="370" height="190" rx="6" fill="#ffffff" stroke="#333333"/>
+  <text x="755" y="487" text-anchor="middle" font-weight="bold" fill="#111111">atenia-tools-&lt;id&gt;</text>
+  <text x="755" y="505" text-anchor="middle" fill="#444444">atenia-toolhost: parses MCP; grant paths only,</text>
+  <text x="755" y="521" text-anchor="middle" fill="#444444">private network namespace, no buses</text>
+  <text x="755" y="539" text-anchor="middle" font-size="11" fill="#444444">MCP over stdio to each sandbox</text>
+  <rect x="585" y="550" width="155" height="95" rx="6" fill="#fdf1f1" stroke="#8a1f1f" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="662" y="572" text-anchor="middle" font-weight="bold" fill="#111111">tool server</text>
+  <text x="662" y="590" text-anchor="middle" fill="#444444">bubblewrap, Landlock,</text>
+  <text x="662" y="606" text-anchor="middle" fill="#444444">seccomp, own netns</text>
+  <text x="662" y="624" text-anchor="middle" font-size="11" fill="#444444">(A2 runs here)</text>
+  <rect x="775" y="550" width="150" height="95" rx="6" fill="#fdf1f1" stroke="#8a1f1f" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="850" y="572" text-anchor="middle" font-weight="bold" fill="#111111">tool server</text>
+  <text x="850" y="590" text-anchor="middle" fill="#444444">own paths only</text>
+  <text x="850" y="606" text-anchor="middle" fill="#444444">network: proxy only</text>
+  <rect x="960" y="465" width="190" height="115" rx="6" fill="#ffffff" stroke="#333333"/>
+  <text x="1055" y="487" text-anchor="middle" font-weight="bold" fill="#111111">atenia-egress-&lt;id&gt;</text>
+  <text x="1055" y="505" text-anchor="middle" fill="#444444">CONNECT proxy, the only</text>
+  <text x="1055" y="521" text-anchor="middle" fill="#444444">unit in the host network</text>
+  <text x="1055" y="537" text-anchor="middle" fill="#444444">granted hosts, during calls</text>
+  <text x="1055" y="553" text-anchor="middle" fill="#444444">global unicast only</text>
+  <text x="965" y="600" font-size="11" fill="#7a5210">per-tool sockets from</text>
+  <text x="965" y="614" font-size="11" fill="#7a5210">the network tools</text>
+
+  <!-- Data at rest -->
+  <rect x="320" y="690" width="850" height="105" rx="6" fill="#f7f7f7" stroke="#8a1f1f" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="332" y="708" font-weight="bold" fill="#333333">Data at rest</text>
+  <rect x="340" y="718" width="300" height="65" rx="6" fill="#ffffff" stroke="#333333"/>
+  <text x="490" y="738" text-anchor="middle" font-weight="bold" fill="#111111">Person's home</text>
+  <text x="490" y="755" text-anchor="middle" fill="#444444">files, AtenIA state and memory,</text>
+  <text x="490" y="771" text-anchor="middle" fill="#444444">snapshots in ~/.snapshots</text>
+  <rect x="660" y="718" width="230" height="65" rx="6" fill="#ffffff" stroke="#333333"/>
+  <text x="775" y="738" text-anchor="middle" font-weight="bold" fill="#111111">/var/lib/atenia-capd</text>
+  <text x="775" y="755" text-anchor="middle" fill="#444444">grants and approvals,</text>
+  <text x="775" y="771" text-anchor="middle" fill="#444444">mode 0700, capd only</text>
+  <rect x="910" y="718" width="240" height="65" rx="6" fill="#ffffff" stroke="#333333"/>
+  <text x="1030" y="738" text-anchor="middle" font-weight="bold" fill="#111111">Provider keys, models</text>
+  <text x="1030" y="755" text-anchor="middle" fill="#444444">systemd-creds --user,</text>
+  <text x="1030" y="771" text-anchor="middle" fill="#444444">/var/lib/atenia-llm</text>
+
+  <!-- Channels -->
+  <line x1="270" y1="265" x2="340" y2="265" stroke="#333333" stroke-width="1.2" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <line x1="500" y1="270" x2="520" y2="270" stroke="#333333" stroke-width="1.2" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <line x1="740" y1="262" x2="760" y2="262" stroke="#333333" stroke-width="1.2" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <polyline points="740,315 1060,315 1060,300" fill="none" stroke="#333333" stroke-width="1.2" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <line x1="525" y1="240" x2="525" y2="178" stroke="#333333" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <line x1="625" y1="240" x2="625" y2="178" stroke="#333333" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <line x1="820" y1="240" x2="820" y2="178" stroke="#333333" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <polyline points="930,240 930,200 292,200 292,470 270,470" fill="none" stroke="#333333" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <line x1="535" y1="325" x2="535" y2="465" stroke="#333333" stroke-width="1.2" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <text x="541" y="404" font-size="11" fill="#111111">TaskRuntime1</text>
+  <line x1="650" y1="325" x2="650" y2="465" stroke="#333333" stroke-width="1.2" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <text x="656" y="404" font-size="11" fill="#111111">ToolHost1</text>
+  <polyline points="725,325 725,420 1040,420 1040,465" fill="none" stroke="#333333" stroke-width="1.2" marker-start="url(#arrow)" marker-end="url(#arrow)"/>
+  <text x="731" y="404" font-size="11" fill="#111111">Egress1</text>
+  <line x1="925" y1="570" x2="960" y2="570" stroke="#333333" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <polyline points="1100,580 1100,680 284,680 284,395 270,395" fill="none" stroke="#8a1f1f" stroke-width="1.2" marker-end="url(#arrow-red)"/>
+  <line x1="270" y1="542" x2="300" y2="542" stroke="#333333" stroke-width="1.2" marker-end="url(#arrow)"/>
+  <line x1="270" y1="620" x2="340" y2="735" stroke="#8a1f1f" stroke-width="1.2" marker-end="url(#arrow-red)"/>
+
+  <!-- Boundary labels -->
+  <rect x="303" y="413" width="26" height="16" rx="3" fill="#8a1f1f"/>
+  <text x="316" y="425" text-anchor="middle" font-size="11" font-weight="bold" fill="#ffffff">B1</text>
+  <rect x="1136" y="438" width="26" height="16" rx="3" fill="#8a1f1f"/>
+  <text x="1149" y="450" text-anchor="middle" font-size="11" font-weight="bold" fill="#ffffff">B2</text>
+  <rect x="541" y="410" width="26" height="16" rx="3" fill="#8a1f1f"/>
+  <text x="554" y="422" text-anchor="middle" font-size="11" font-weight="bold" fill="#ffffff">B3</text>
+  <rect x="744" y="585" width="26" height="16" rx="3" fill="#8a1f1f"/>
+  <text x="757" y="597" text-anchor="middle" font-size="11" font-weight="bold" fill="#ffffff">B4</text>
+  <rect x="1136" y="86" width="26" height="16" rx="3" fill="#8a1f1f"/>
+  <text x="1149" y="98" text-anchor="middle" font-size="11" font-weight="bold" fill="#ffffff">B5</text>
+  <rect x="905" y="135" width="26" height="16" rx="3" fill="#8a1f1f"/>
+  <text x="918" y="147" text-anchor="middle" font-size="11" font-weight="bold" fill="#ffffff">B6</text>
+  <rect x="240" y="244" width="26" height="16" rx="3" fill="#8a1f1f"/>
+  <text x="253" y="256" text-anchor="middle" font-size="11" font-weight="bold" fill="#ffffff">B7</text>
+  <rect x="1136" y="698" width="26" height="16" rx="3" fill="#8a1f1f"/>
+  <text x="1149" y="710" text-anchor="middle" font-size="11" font-weight="bold" fill="#ffffff">B8</text>
+  <rect x="240" y="514" width="26" height="16" rx="3" fill="#8a1f1f"/>
+  <text x="253" y="526" text-anchor="middle" font-size="11" font-weight="bold" fill="#ffffff">B9</text>
+</svg>
