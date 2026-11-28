@@ -61,7 +61,8 @@ assigns the grant ID, and computes each preapproved call's digest itself.
 ```
 Check(in s grant_id, in s tool, in s action, in s arguments_json, in (ss) labels,
       out s verdict, out s reason, out as reasons, out s check_id,
-      out s args_digest, out s canonical_arguments, out as journal_paths)
+      out s args_digest, out s canonical_arguments, out a(ss) paths,
+      out as journal_paths)
 ```
 
 Evaluates one call (ADR-0005, rules 1 to 7).
@@ -83,9 +84,15 @@ Evaluates one call (ADR-0005, rules 1 to 7).
   `deny` (`out_of_scope`, `protected_path`, `budget_exhausted`, `expired`, ...). `reasons`: codes
   for `needs_decision` (`irreversible`, `private_egress`, `declassify`). `check_id`
   identifies the audit record and, for `needs_decision`, the pending call.
-* `journal_paths`: on `allow` of a `reversible_if_undo` call covered by the
-  journal, the paths taskd must journal before forwarding (ADR-0009). Empty
-  otherwise.
+* `paths`: on `allow` and `needs_decision`, every path capd extracted from the
+  canonical arguments, with its access (`read`, `write`, `create` or
+  `delete`). taskd resolves each one before it forwards the call or raises a
+  decision, and refuses the call if a write, create or delete path does not
+  resolve without links, or if a write or create path names a file that has a
+  second name through a hard link (ADR-0005 rule 5, ADR-0009). Empty for
+  `deny`.
+* `journal_paths`: on `allow` of a call covered by the journal, the paths taskd
+  must journal before forwarding (ADR-0009). Empty otherwise.
 * `allow` debits one step from the budget atomically, and consumes the recorded
   approval or one use of the `preapproved` entry it relied on.
 * Model calls use the reserved tool `atenia.model`, action `call`, arguments

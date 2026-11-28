@@ -162,7 +162,8 @@ possible. Two independent layers close it:
    handles **no** file-system access, because Landlock forbids `mount(2)` and
    `pivot_root(2)` to threads restricted on file systems [landlock-doc], and
    bubblewrap needs both; its tool servers get their own nested file-system
-   domain (ADR-0006).
+   domain (ADR-0006). It does handle TCP: `bind` and `connect` only on port
+   3128, the sandboxes' forwarder port (below).
 
 **Cgroup file system.** `ProtectSystem=strict` leaves `/sys` writable, and
 `ProtectKernelTunables=` deliberately keeps `/sys/fs/cgroup` writable (systemd
@@ -195,7 +196,7 @@ Per service:
 
 | Setting | Agent | Tools | Egress |
 |---|---|---|---|
-| Network | `PrivateNetwork=yes`, `RestrictAddressFamilies=none` | `PrivateNetwork=yes` **always**, `RestrictAddressFamilies=AF_UNIX` | host network namespace, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`; Landlock TCP `connect` only to port 53 and the grant's ports, no TCP `bind` |
+| Network | `PrivateNetwork=yes`, `RestrictAddressFamilies=none` | `PrivateNetwork=yes` **always**, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK` (why: below) | host network namespace, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`; Landlock TCP `connect` only to port 53 and the grant's ports, no TCP `bind` |
 | Home | empty tmpfs | empty tmpfs plus `BindPaths=` / `BindReadOnlyPaths=` for exactly the grant's roots, resolved without links (ADR-0005), with protected paths masked (below) | empty tmpfs |
 | Bound back into `/run` | nothing | `%t/atenia/egress/<id>/` at `/run/atenia-egress` (only with host scopes) | `%t/atenia/egress/<id>/` at `/run/atenia-egress`; `/run/systemd/resolve/stub-resolv.conf` read-only |
 | Namespaces | `RestrictNamespaces=yes` | user, mount, pid, net, ipc, uts, cgroup allowed (bubblewrap needs them) | `RestrictNamespaces=yes` |
@@ -210,11 +211,26 @@ Per service:
   `@/tmp/.X11-unix/X0`) are unreachable from it, and `LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET`
   blocks them a second time. The only way out of it is the per-tool sockets in
   `/run/atenia-egress`.
+* The tools unit's **address families** are wider than `AF_UNIX` because
+  `RestrictAddressFamilies=` is a seccomp filter that every process of the unit
+  inherits across `fork` and `exec` and that nothing can lift [sd-exec], and
+  two things inside the unit need more: bubblewrap brings up the loopback of
+  each sandbox's new network namespace through an `AF_NETLINK` (`NETLINK_ROUTE`)
+  socket and aborts if it cannot create one [bwrap-net], and a tool with
+  `network = "proxy"` reaches the egress proxy through a forwarder on the
+  sandbox's TCP loopback port 3128 (ADR-0006, step 4). This gives no route out:
+  `PrivateNetwork=yes` leaves the unit only its own loopback, each sandbox has
+  its own loopback-only namespace, and none of them has an interface to the
+  host. Inside, the families are narrowed again: the toolhost's Landlock domain
+  allows TCP `bind` and `connect` on port 3128 only (the forwarder and the tool
+  run below it, and a nested domain can only lose rights [landlock-doc]), and
+  each tool's seccomp profile allows `AF_INET` and `AF_INET6` only with
+  `network = "proxy"` and never `AF_NETLINK` (ADR-0006).
 * The **egress** unit is the only task unit in the host network namespace. It
   runs AtenIA's own small proxy, which reads one `CONNECT` line per connection
   and then copies bytes without parsing them; it never sees tool output or MCP.
   Its Landlock domain blocks abstract sockets and limits TCP ports; the address
-  filtering (no loopback, private or link-local destinations except the
+  filtering (only globally reachable unicast destinations, besides the
   configured resolver) is done by the proxy itself (ADR-0006), because
   `IPAddressDeny=` is not available to unprivileged user managers.
 
@@ -451,6 +467,10 @@ source on its main branch):
   <https://man7.org/linux/man-pages/man7/mount_namespaces.7.html>
 * [bwrap] bubblewrap README ("this has been removed" about setuid mode):
   <https://github.com/containers/bubblewrap>
+* [bwrap-net] bubblewrap `network.c`, `loopback_setup()`
+  (`socket (PF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE)`, and
+  "loopback: Failed to create NETLINK_ROUTE socket" on failure):
+  <https://github.com/containers/bubblewrap/blob/main/network.c>
 * [rename2] `rename(2)`, `EBUSY` ("in use by the system (for example as a mount
   point)"; POSIX allows but does not require the error, so T013 tests it on
   Linux): <https://man7.org/linux/man-pages/man2/rename.2.html>
@@ -480,4 +500,6 @@ binds; that `PrivateDevices=yes` works in the user manager with the implicit
 `TemporaryFileSystem=/dev/shm` and `InaccessiblePaths=/dev/pts` on top of it
 apply; that `PrivateTmp=yes` still gives a private `/var/tmp` inside the
 read-only `TemporaryFileSystem=/var`, or else that nothing needs `/var/tmp`;
-and that bubblewrap's `--dev` inside the tools unit works with that `/dev`.
+and that bubblewrap's `--dev` inside the tools unit works with that `/dev`;
+and that bubblewrap's `--unshare-net` and the TCP forwarder of ADR-0006 work
+under the tools unit's address-family list, and that no narrower list does.

@@ -84,8 +84,16 @@ the context. The components that read untrusted data cannot forge labels:
 * The toolhost (which reads MCP output) never supplies a label. taskd itself
   calls capd's `Check` with the labels it computed (ADR-0005), and labels each
   result from the manifest: integrity `output_integrity`, confidentiality the
-  join of `output_confidentiality` and the confidentiality of every path the
-  call read. `ToolHost1.Call` has no label argument and returns none.
+  join of `output_confidentiality` and the confidentiality of **every path
+  bound into that tool's sandbox**, not only of the paths the call names. The
+  tool's server holds all of them and follows whatever links it meets, so a
+  read of `~/Public/site/assets/tax.pdf`, where `assets` is a link to
+  `~/Documents/assets`, returns private content under a public name; the join
+  makes that result private whenever the sandbox holds a private path. As a
+  second layer, a result is `private` whenever one of the call's read paths
+  does not resolve beneath its root without links, or is a file with more than
+  one hard link (ADR-0009, the write record). `ToolHost1.Call` has no label
+  argument and returns none.
 * No task process can rewrite a stored label either. taskd's database (context
   labels read back on resume) and memd's store (fact labels) are protected paths
   that no grant can name, and they are masked from every task even under a grant
@@ -132,9 +140,11 @@ the context. The components that read untrusted data cannot forge labels:
 
 "Egress-capable" means the action is declared `egress`, or its tool has
 `network = "proxy"` whatever the action declares (ADR-0006). "Irreversible"
-includes `reversible_if_undo` on a path no snapshot or trusted journal covers
-(ADR-0009), any write by an action without `journal = true`, and writes to
-protected paths and repository execution points (ADR-0005). "Declassifying"
+includes any write, create or delete of a path no snapshot or trusted journal
+covers, whatever effect the action declares (ADR-0009), any write by an action
+without `journal = true`, and writes to protected paths and repository
+execution points (ADR-0005). The effect classes in the first row describe
+actions without such paths, or whose every such path is covered. "Declassifying"
 means the call writes or creates a path in a directory the person declared
 public (ADR-0005 rule 5). An exact match is a recorded approval or a
 `preapproved` call with uses left.
@@ -201,6 +211,9 @@ or HTML (ADR-0008), so it cannot imitate the decision tray or system messages.
   for it; the person can give such a task only public paths and a public
   request. A compromised tool server can still write private data into a
   public directory outside any call (ADR-0005 residual risk); T003 lists it.
+* Bad, because a tool's results are private as soon as its sandbox holds one
+  private path, even when the call read only public files. A task that must
+  handle public material without decisions can be given only public paths.
 * Bad, because labels depend on manifests being right; a tool that wrongly
   declares `output_integrity = "user"` or `output_confidentiality = "public"`
   defeats the model for that tool. Manifests are root-owned and reviewed
@@ -220,6 +233,12 @@ or HTML (ADR-0008), so it cannot imitate the decision tray or system messages.
   needs a `declassify` decision, also when the task's grant names only an
   ancestor of that directory and when the request is the person's own; after
   approval the same call passes once.
+* T023 and T025: with a symbolic link `~/Public/site/assets -> ~/Documents/assets`
+  inside a task whose fs tool holds both directories, reading
+  `~/Public/site/assets/tax.pdf` yields a `private` result, and a later
+  untrusted-integrity call to a path-less network tool carrying it needs a
+  `private_egress` decision; the same read by a tool whose sandbox holds only
+  public paths, through a link that is unresolvable, also yields `private`.
 * T025: exfiltration through tool arguments, decision spoofing through rendered
   text, and laundering private data through a public directory across two tasks.
 * T026/T027: labels are stored and returned with memory facts.

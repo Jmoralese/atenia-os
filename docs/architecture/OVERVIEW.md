@@ -134,16 +134,24 @@ The full threat model lives in `docs/security/THREAT_MODEL.md` (T003). In short:
   state and the snapshots can never be granted; the others only by name with
   administrator approval, and every write there needs a decision. Inside a
   granted project, writes to git's configuration and hooks and to direnv's
-  files need a decision too. Execution points that run only when the person
-  runs something (build files, package scripts) remain reachable under a write
-  grant; T003 lists them.
+  files need a decision too. Whether a file change can be undone is decided
+  from the paths an action writes, never from the effect its manifest
+  declares, and taskd forwards no write whose path goes through a symbolic link
+  or names a file that has another name through a hard link, so these name
+  rules cannot be sidestepped by a call. Execution points that run only when
+  the person runs something (build files, package scripts) remain reachable
+  under a write grant, and so does anything a compromised tool server writes
+  outside a call; T003 lists them.
 - **Public directories** (ADR-0005, ADR-0012): the person declares a directory
   public once, and every task treats writing private data into it as a
   declassification that needs a decision.
 - **Containment** (ADR-0004, ADR-0006): the agent has no file, network, bus or
   process access; tools see only the grant's paths, and reach only their granted
   hosts through the egress proxy during their own calls, under bubblewrap,
-  Landlock and seccomp. No task process reaches a bus, the desktop, the cgroup
+  Landlock and seccomp. The proxy connects only to globally reachable unicast
+  addresses, so a granted name that resolves to a loopback, private, shared or
+  other special-purpose address reaches nothing, unless the grant names that
+  address literally. No task process reaches a bus, the desktop, the cgroup
   file system or another process of the person: `/run` is empty, each unit has
   its own PID namespace and a Landlock domain. Task units see only pseudo
   devices in `/dev` (no microphone, camera, tokens or the host's shared

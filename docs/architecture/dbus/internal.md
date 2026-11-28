@@ -62,17 +62,23 @@ The agent asks for a tool call. taskd:
 
 1. sets the arguments' labels to the current context label (ADR-0012);
 2. calls `Capabilities1.Check` itself with those labels;
-3. on `allow`, records the before state of every path the call writes, creates
-   or deletes in the task's write record and journals `journal_paths` if any
-   (ADR-0009; a path that no longer resolves beneath its root without links
-   fails the call with `undo_unavailable` when its coverage depended on it),
+3. on `allow` or `needs_decision`, resolves every path in capd's `paths`, read
+   or write, beneath its grant root without following links (ADR-0009, the
+   write record). A write, create or delete path that is `unresolvable` (a link
+   or mount on the way, or, for write and create, a file with a second name
+   through a hard link) fails
+   the call with `path_unresolvable`, whatever the verdict, and no decision is
+   raised for it;
+4. on `allow`, records the before state of every path the call writes, creates
+   or deletes in the task's write record and journals `journal_paths` if any,
    tells the egress proxy that a call to this tool is in flight (if the tool has
    network), and forwards `check_id` and the **canonical arguments** capd
    returned to `ToolHost1.Call`; for `atenia.memory` it calls `Memory1` instead
    (T027);
-4. when the call returns, records the after state of the same paths;
-5. labels the result from the manifest, appends it to the context and the trace,
-   and returns:
+5. when the call returns, records the after state of the same paths;
+6. labels the result from the manifest and the paths bound into the tool's
+   sandbox (`private` if a read path was unresolvable, ADR-0012), appends it to
+   the context and the trace, and returns:
 
 * `outcome` `ok` or `tool_error`: `result_json` holds the MCP result (with
   `isError` for tool errors, which the model may use to correct itself);

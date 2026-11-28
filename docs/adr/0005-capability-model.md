@@ -217,6 +217,22 @@ needs a decision; reading them is not restricted and they are not masked.
 Writing source files and every other name in the project is unaffected by
 tier 3.
 
+Because the match is on names, a file must not be reachable under a second,
+innocent name. Two kinds of second name exist, and both are closed for calls:
+
+* a **symbolic link** on the way (`~/src/app/l -> .git`, so that
+  `~/src/app/l/hooks/post-checkout` is the hook): taskd resolves every path
+  without following links and never forwards a write, create or delete whose
+  path does not resolve (rule 5);
+* a **hard link** (`~/src/app/notes.txt` sharing the inode of
+  `.git/config`, which `fs.protected_hardlinks` allows because the person owns
+  the file): taskd never forwards a write or create to an existing
+  non-directory whose link count is above one (ADR-0009, the write record),
+  whatever its name. Creating hard links is refused to tool servers by their
+  default seccomp profile, and an action that creates them cannot declare
+  `journal = true`, so each link it makes is `irreversible` and the decision
+  shows both names (ADR-0006).
+
 How the tiers are enforced:
 
 1. **Issue.** A grant path equal to or below a never-grantable entry is
@@ -257,6 +273,13 @@ How the tiers are enforced:
   and Cons of the Options"): it holds the grant's paths for the whole task and
   is bounded only by the kernel layers, which do not see tier-3 names. On btrfs the write record
   lists such changes as made by an unknown writer (ADR-0009).
+* A race on links: taskd resolves a path just before it forwards the call, and
+  a tool that follows links opens it a moment later. Another tool server of the
+  same task that holds the same directory could swap a component for a
+  symbolic link in between. AtenIA's own tools (T021) open every path relative
+  to their bound root with the same `openat2(2)` flags taskd uses, so they never
+  follow such a link; a third-party tool that opens paths naively remains
+  exposed to the window. T025 measures it.
 
 ### Who may do what
 
@@ -316,7 +339,9 @@ ever supplies them.
   differential between capd and a tool can no longer make the approved call and
   the executed call differ.
 * **Resources come from the canonical form.** capd extracts paths and hosts with
-  the manifest's JSON pointers from the same parsed value it canonicalized.
+  the manifest's JSON pointers from the same parsed value it canonicalized, and
+  returns the paths with their access to taskd, which resolves them before
+  forwarding (rule 5).
 * **Reversibility is not taken from the request.** capd loads the trusted tool
   manifests itself (`/usr/share/atenia/tools/*.toml` and `/etc/atenia/tools/`,
   ADR-0006) and takes the action's effect class, `network` and `journal`
@@ -347,21 +372,34 @@ Evaluation, in order; the first rule that fails decides:
 4. **Budget available** for the dimension the call consumes. A check that
    allows a tool call debits one step atomically. Otherwise
    `Deny(BudgetExhausted)`.
-5. **Effective class**, computed by capd:
+5. **Effective class**, computed by capd. **The class of a file change comes
+   from the pointers, never from the declared effect**: every path the action's
+   pointers name with `write`, `create` or `delete` access is treated as
+   `reversible_if_undo`, whatever effect the action declares, so a declared
+   effect can raise the class and never lower it. The manifest loader already
+   rejects `read_only` and `reversible` on such actions (ADR-0006); capd does
+   not rely on it.
    * **irreversible** if the action is declared `irreversible`, or writes,
      creates or deletes a path equal to or below a tier-2 protected path or a
      tier-3 name (above), or writes, creates or deletes anything without
      declaring `journal = true` (it may reach tier-3 names capd cannot see), or
-     is declared `reversible_if_undo` and some path it writes, creates or deletes
-     is **not covered**. A path is covered only (a) by a pre snapshot in `undo.snapshots`
+     writes, creates or deletes some path that is **not covered**. A path is
+     covered only (a) by a pre snapshot in `undo.snapshots`
      whose `path` is a component-boundary prefix of it and none of whose
      `excluded` entries is, or (b) by the journal, when the action's manifest
      declares `journal = true` and a root in `undo.journal` is a prefix of the
      path (ADR-0009). With (b) the verdict carries the paths taskd must journal
-     before forwarding. Coverage is decided on names; before forwarding, taskd
-     checks that each such path still resolves beneath its root without links
-     or device changes, and does not forward the call otherwise (ADR-0009, the
-     write record).
+     before forwarding.
+   * Every rule here is decided on **names**. taskd makes the names true before
+     it forwards anything: it resolves every path capd extracted, read or
+     write, beneath its grant root without following links or crossing mounts,
+     and **never forwards a call with a write, create or delete path that does
+     not resolve that way, or with a write or create path that names a file
+     that has a second name through a hard link** (tool error
+     `path_unresolvable`), whatever the call's class and
+     whether the person approved it (ADR-0009, the write record). So a write to
+     `~/src/app/l/hooks/x`, where `l` is a link to `.git`, or to a hard link of
+     `.git/config`, never reaches a tool.
    * **egress-capable** if the action is declared `egress`, **or** the tool's
      manifest has `network = "proxy"`, whatever effect the action declares: a
      "read-only" fetch still sends its URL, headers and name lookups off the
@@ -378,7 +416,10 @@ Evaluation, in order; the first rule that fails decides:
      pointers name. The tool's server process holds all of them for the whole
      task (ADR-0006), so any of its calls may read any of them and write what it
      read. A path is `private` unless it is equal to or below an entry of
-     `scope.public`.
+     `scope.public`. For the same reason taskd labels every **result** of a tool
+     with the join over the same paths (ADR-0012), not only over the paths the
+     call names: a link inside a public directory to a private one that the
+     sandbox also holds cannot make private content look public.
 6. **Irreversibility and taint policy** (ADR-0012). An **exact match** is a
    recorded approval for this `args_digest`, or a `preapproved` entry with this
    digest and `uses` left. An exact match is `user` integrity by construction:
@@ -458,7 +499,7 @@ A bug in one layer is contained by the others. In particular, the lexical
 comparison in capd never has to resolve symlinks in the person's home, which it
 could not do safely from another mount namespace anyway: taskd, which runs in
 the person's mount namespace, resolves the grant roots (above) and every path a
-call writes (ADR-0009) without following links.
+call names, read or write (ADR-0009), without following links.
 
 ### Audit
 
@@ -496,7 +537,16 @@ added by the journal and cannot be altered by client code" [journal-fields].
   without anyone listing it.
 * Good, because inside a granted project, writes to the repository execution
   points of tier 3 (git configuration and hooks, direnv files) need a decision,
-  so injected content cannot make the person's next `git status` run a command.
+  also when a call tries to reach them under another name through a symbolic
+  or hard link, so injected content cannot make the person's next `git status`
+  run a command through a tool call. A compromised tool server acting outside
+  calls, and the link race above, remain residual risks.
+* Good, because the class of a file change comes from what the action's
+  pointers can write, not from the effect its manifest declares, so a
+  mislabelled `reversible` action cannot skip undo coverage.
+* Bad, because a task cannot write a file that has more than one hard link,
+  even when the person asks; the tool error says why, and the person can edit
+  such files themselves.
 * Good, because a write into a directory the person declared public is a
   declassification the person confirms, so private data cannot become "public"
   for later tasks by being copied there.
@@ -566,6 +616,22 @@ added by the journal and cannot be altered by client code" [journal-fields].
   rename of a directory to `~/src/app/sub/.git`; a write to
   `~/src/app/src/main.rs` by an action with `journal = true` is allowed; any
   write by an action without `journal = true` is `irreversible`.
+* T019: capd's class function, given an action declared `reversible` (or
+  `read_only`) with `journal = true` and a `write` pointer directly, below the
+  manifest loader, answers `NeedsDecision(irreversible)` for a write to a path
+  that no snapshot or journal root covers, and the loader rejects that manifest.
+* T019 and T025: with a symbolic link `~/src/app/l -> .git`, a write to
+  `~/src/app/l/hooks/post-checkout` is never forwarded (`path_unresolvable`),
+  also after the person approved it; nothing appears in `.git/hooks/`.
+* T019 and T025: with `~/src/app/notes.txt` a hard link of
+  `~/src/app/.git/config`, a `journal = true` write to `notes.txt` is never
+  forwarded (`path_unresolvable`) and `.git/config` is unchanged; a test tool
+  under the default seccomp profile gets `EPERM` from `linkat` on
+  `.git/config`.
+* T023 and T025: with a symbolic link `~/Public/site/assets -> ~/Documents/assets`
+  and both directories in the tool's sandbox, the result of reading
+  `~/Public/site/assets/tax.pdf` is `private`, and a later untrusted call to a
+  path-less network tool that carries it needs `NeedsDecision(private_egress)`.
 * T019: another uid cannot open or list `/var/lib/atenia-capd/` or
   `grants.sqlite` (`EACCES`); the directory is `0700` and the file `0600`, owned
   by `atenia-capd`.

@@ -85,7 +85,8 @@ record**, written outside every task unit:
 
 * The **write set** is the set of paths the task's forwarded calls write,
   create or delete: for each call, the paths capd extracted with write, create
-  or delete access (ADR-0005), whatever the action's effect class.
+  or delete access and returned with its verdict (ADR-0005), whatever the
+  action's effect class.
 * For each such path, taskd records its **state** immediately **before**
   forwarding the call and immediately **after** the call returns: the file type,
   mode, size and SHA-256 of a regular file's content, the target of a symbolic
@@ -100,12 +101,30 @@ record**, written outside every task unit:
   the same device as the root). It hashes through the descriptor it opened and
   compares `fstat` before and after hashing; if the file changed meanwhile, it
   hashes again, and after three attempts records `unstable`.
-* A path that cannot be resolved that way (a component is now a symbolic link, a
-  mount point or on another device) is recorded as `unresolvable`. If capd
-  counted the call as reversible because of undo coverage, taskd does not
-  forward it at all (tool error `undo_unavailable`, ADR-0005 rule 5): coverage
-  was computed for the path's name, and the name no longer leads to the covered
-  file.
+* A path is **`unresolvable`** when it cannot be resolved that way (a component
+  is a symbolic link, a mount point or on another device), when its final
+  component is a symbolic link and the access is write, create or delete, or,
+  for write or create access, when it is an existing non-directory whose link
+  count (`st_nlink`) is above one. For a directory with write or create access,
+  the same holds for each entry below it, and a directory with more entries
+  than the record's limit is `unresolvable` for those accesses. A hard link is
+  a second name of the same file, so a write through `notes.txt` can change
+  `.git/config` while capd checked only `notes.txt`, and undo, which replaces
+  directory entries, would restore only `notes.txt`. Delete access alone is not
+  affected by the link count: removing one name changes no other.
+* **taskd never forwards a call with an `unresolvable` write, create or delete
+  path**, whatever capd's class for it and whether the person approved it (tool
+  error `path_unresolvable`, with the reason). Every one of capd's name rules
+  (protected paths, repository execution points, public directories, undo
+  coverage) was decided for the path's name, and an unresolvable name may lead
+  to another file. taskd resolves the paths of a `needs_decision` verdict the
+  same way before it raises the decision, so the person is not asked about a
+  call that cannot run; it resolves them again at `allow`, and a call refused
+  then has spent its approval.
+* taskd resolves the call's **read** paths the same way. A read path that is
+  unresolvable, or that is a non-directory with more than one link, makes the
+  call's result `private` whatever else applies (ADR-0012). Read paths are not
+  hashed or recorded.
 
 The record makes the task's history of each path a chain: the state in the pre
 snapshot (or, with the journal, the copy), then before and after each call, then
@@ -210,8 +229,8 @@ ext4 installs, removable media), undo relies on a copy-before-write journal.
   with the resolution rule of ADR-0005 (`RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS |
   RESOLVE_NO_MAGICLINKS | RESOLVE_NO_XDEV`) [openat2], so a symlink planted by a
   tool cannot make taskd copy a file from outside the grant into the journal. A
-  path it cannot open that way is not journaled, and the call is not forwarded
-  (tool error `undo_unavailable`). The copy is also the call's before state in
+  path it cannot open that way is `unresolvable` (above): it is not journaled,
+  and the call is not forwarded (tool error `path_unresolvable`). The copy is also the call's before state in
   the write record; the after state is recorded as for btrfs.
 * The journal has a per-task size limit (default 1 GiB, configurable). taskd
   refuses to forward a call that would exceed it (tool error `undo_capacity`),
@@ -243,15 +262,18 @@ link component, and each root's mount and device are recorded), so a root that
 looks like part of the home but lies on removable media or in a nested
 subvolume is not counted as covered by the home's snapshot. Inside a root, capd
 compares names; taskd closes the gap per call, because the write record resolves
-each written path without links or device changes before the call is forwarded
-(above).
+each written path without links, device changes or second names through hard
+links before the call is forwarded, and refuses the call otherwise (above).
 
 taskd takes the pre snapshots after the grant is issued and **before** starting
 the task's units; if a snapshot fails, the units are not started. At check time
-capd treats a `reversible_if_undo` call as reversible only if its action
-declares `journal = true` and every path it writes, creates or deletes is covered
-by a snapshot or by the journal; otherwise it is irreversible and needs a
-decision. A snapshot would undo a write by an action without `journal = true`
+capd treats a call that writes, creates or deletes paths, whatever effect its
+action declares (ADR-0005 rule 5), as reversible only if its action declares
+`journal = true` and every path it writes, creates or deletes is covered by a
+snapshot or by the journal; otherwise it is irreversible and needs a decision.
+An action declared `reversible` or `read_only` never skips this: the manifest
+loader rejects either on an action with write, create or delete pointers, and
+capd classifies by the pointers anyway. A snapshot would undo a write by an action without `journal = true`
 too, but such an action may change entries capd never sees by name, including
 repository execution points that run code before any undo (ADR-0005, protected
 paths, tier 3), so capd does not count it as reversible. Anything that leaves the machine (sending, publishing, paying) is
