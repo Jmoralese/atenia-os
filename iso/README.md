@@ -29,14 +29,22 @@ The result is `out/atenia-<version>-x86_64.iso` and its `.sha256` file;
 2. It downloads the packages into `/work/pkg/<date>`, retrying, because the
    Archive throttles parallel downloads and sometimes stalls. Caches of other
    dates are deleted. `/work` is the Docker volume `atenia-work-<id>`, so
-   later builds of the same date download nothing.
-3. It runs `mkarchiso` in an empty work directory.
+   later builds of the same date download nothing. `ATENIA_ISO_WORK_DIR`
+   moves it; it must be an absolute path of letters, digits and `. _ + - /`
+   only, because pacman splits `CacheDir` at spaces, and the build stops
+   with that message before it deletes or downloads anything.
+3. It runs `mkarchiso` in an empty work directory. Our `/etc/issue` and
+   mirror list are in place before pacman installs the packages that own
+   them, so pacman writes the stock files next to them as `.pacnew`;
+   mkarchiso deletes every `.pacnew`, `.pacsave` and `.pacorig` file after
+   installing, and `tests/iso/image.test.sh` checks that none is left.
 
 `SOURCE_DATE_EPOCH` sets the timestamps, the version and the volume label.
-`scripts/dev.sh iso` sets it to the commit time of `HEAD` (ADR-0011). Where
-Git cannot read the checkout (a Git worktree made on Windows has a `.git`
-file pointing to a Windows path, which WSL cannot follow), set it yourself,
-for example from Git for Windows:
+`scripts/dev.sh iso` sets it to the commit time of `HEAD` (ADR-0011). In a
+Git worktree made on Windows, whose `.git` file names its Git directory by a
+Windows path that Git in WSL cannot follow, `dev.sh` translates that path
+with `wslpath` and reads the commit time from there. Where neither works,
+set it yourself, for example from Git for Windows:
 
 ```sh
 SOURCE_DATE_EPOCH=<output of: git log -1 --format=%ct> scripts/dev.sh iso
@@ -116,9 +124,11 @@ clean shutdown and guest information, not display integration.
 
 | Command | What it checks |
 |---|---|
-| `bash tests/iso/profile.test.sh` | The profile and `build-iso.sh` without building: one archive date, staged correctly, rejected when malformed; `SOURCE_DATE_EPOCH`; branding; serial console on every boot entry; VM conditions; no symlinks; LF endings. |
-| `scripts/dev.sh run bash tests/iso/image.test.sh` | A built `out/atenia-*.iso`: checksum, label, BIOS and UEFI El Torito images, boot menus, `/etc/os-release`, the pinned mirror list, enabled services, no leftover hooks. |
-| `scripts/dev.sh vm tests/vm/scenarios/boot-smoke.toml` | Booting it (T007). |
+| `bash tests/iso/run.sh` | Runs `profile.test.sh` and `build.test.sh`, which need no root, no network and no built ISO. `scripts/dev.sh check` runs it as the `iso-tests` gate, so CI runs it on every pull request. |
+| `bash tests/iso/profile.test.sh` | The profile and `build-iso.sh` without building: one archive date, staged correctly, rejected when malformed; the work directory; `SOURCE_DATE_EPOCH`; branding; serial console on every boot entry; VM conditions; no symlinks; LF endings. |
+| `bash tests/iso/build.test.sh` | The build path of `build-iso.sh` with fake `id`, `pacman`, `mkarchiso`, `sleep` and `chown`: order of the steps, their arguments, download retries, what is left in `out/` and in the work directory, and every failure it handles, including a non-root user and a work directory pacman cannot hold. |
+| `scripts/dev.sh run bash tests/iso/run.sh --image` | The above, plus `image.test.sh` on a built `out/atenia-*.iso`: checksum, label, BIOS and UEFI El Torito images, boot menus, `/etc/os-release`, the pinned mirror list, enabled services, no leftover hooks or `.pacnew` files. |
+| `scripts/dev.sh vm tests/vm/scenarios/boot-smoke.toml` | Booting it (T007; the harness does not exist yet). |
 
 ## Known limits
 

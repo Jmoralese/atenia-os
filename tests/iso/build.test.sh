@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # Tests of the build path of scripts/build-iso.sh (what `scripts/dev.sh iso`
-# runs in the container), with fake pacman, mkarchiso, sleep and chown on
-# PATH: no network, no mounts, no real ISO. They check the order of the
-# steps, what each step is given, and what is left in out/ and in the work
+# runs in the container), with fake id, pacman, mkarchiso, sleep and chown on
+# PATH: no root, no network, no mounts, no real ISO. They check the order of
+# the steps, what each step is given, and what is left in out/ and in the work
 # directory, on success and on every failure the script handles.
 #
-# Usage: tests/iso/build.test.sh   (on the host or in the dev container)
+# Usage: tests/iso/build.test.sh   (on the host or in the dev container; it is
+# part of `scripts/dev.sh check` through tests/iso/run.sh)
 #
-# The script insists on running as root; as another user these tests use a
-# user namespace (unshare -r) and are skipped where that is not allowed.
+# The script insists on running as root. The fake id says uid 0 (or
+# FAKE_UID), so these tests run as any user, also where user namespaces are
+# not allowed (an unprivileged container, as in CI).
 # tests/iso/image.test.sh checks a real ISO.
 
 # Single-quoted strings with '$' are scripts for an inner shell.
@@ -26,20 +28,17 @@ DOCKERFILE="${REPO_ROOT}/tools/dev-container/Dockerfile"
 DATE="$(sed -n 's/^ARG ARCHIVE_DATE=//p' "${DOCKERFILE}")"
 EPOCH=1700000000
 
-# as_root <cmd...>: run as uid 0, in a user namespace when we are not root.
-if ((EUID == 0)); then
-    as_root() { "$@"; }
-elif unshare --user --map-root-user true >/dev/null 2>&1; then
-    as_root() { unshare --user --map-root-user "$@"; }
-else
-    printf 'build.test.sh: SKIP: not root and user namespaces are not available\n'
-    exit 0
-fi
-
 # --- fakes ------------------------------------------------------------------
 
 FAKE_BIN="${WORK}/bin"
 mkdir -p "${FAKE_BIN}"
+
+# id: `id -u` prints FAKE_UID (default 0); build-iso.sh asks nothing else.
+cat >"${FAKE_BIN}/id" <<'EOF'
+#!/usr/bin/env bash
+[[ "$*" == "-u" ]] || { printf 'fake id: unexpected arguments: %s\n' "$*" >&2; exit 1; }
+printf '%s\n' "${FAKE_UID:-0}"
+EOF
 
 # pacman: records each call; fails the first FAKE_PACMAN_FAILS calls.
 cat >"${FAKE_BIN}/pacman" <<'EOF'
@@ -108,7 +107,7 @@ build() {
     local -a epoch=(SOURCE_DATE_EPOCH="${EPOCH}")
     [[ -n "${EPOCH}" ]] || epoch=()
     FAKE_LOG="$(mktemp -d "${WORK}/log.XXXXXX")"
-    run as_root env -u ATENIA_ISO_WORK_DIR -u ATENIA_ISO_OUT_DIR -u SOURCE_DATE_EPOCH \
+    run env -u ATENIA_ISO_WORK_DIR -u ATENIA_ISO_OUT_DIR -u SOURCE_DATE_EPOCH \
         ATENIA_DEV_CONTAINER=1 ${epoch[@]+"${epoch[@]}"} \
         ATENIA_ISO_WORK_DIR="${BW}" ATENIA_ISO_OUT_DIR="${BO}" \
         FAKE_LOG="${FAKE_LOG}" PATH="${FAKE_BIN}:${PATH}" "$@" \
@@ -190,7 +189,7 @@ assert_not_contains "${RUN_ERR}" "cannot be rebuilt" "stderr"
 t "the output is handed to the owner of the checkout"
 reset_dirs
 build
-owner="$(as_root stat -c %u:%g "${FIX}")"
+owner="$(stat -c %u:%g "${FIX}")"
 assert_eq "${owner}|${BO}|${BO}/atenia-2023.11.11-x86_64.iso|${BO}/atenia-2023.11.11-x86_64.iso.sha256|" \
     "$(tr '\n' '|' <"${FAKE_LOG}/chown.args")" "chown arguments"
 
@@ -306,12 +305,58 @@ assert_ne 0 "${RUN_STATUS}" "exit status"
 assert_contains "${RUN_ERR}" "lists no packages" "stderr"
 [[ ! -e "${FAKE_LOG}/mkarchiso.args" ]] || fail "mkarchiso ran"
 
-t "a work directory with spaces in its name works"
+t "a build as a user other than root stops before it downloads or deletes anything"
 reset_dirs
-BW="${WORK}/work dir"
+mkdir -p "${BO}" "${BW}/pkg/2020-01-01"
+printf 'old\n' >"${BO}/atenia-2000.01.01-x86_64.iso"
+build FAKE_UID=1000
+assert_ne 0 "${RUN_STATUS}" "exit status"
+assert_contains "${RUN_ERR}" "mkarchiso needs root; run 'scripts/dev.sh iso'" "stderr"
+[[ ! -e "${FAKE_LOG}/pacman.count" ]] || fail "pacman ran"
+[[ ! -e "${FAKE_LOG}/mkarchiso.args" ]] || fail "mkarchiso ran"
+assert_eq "atenia-2000.01.01-x86_64.iso" "$(isos)" "ISOs in out/"
+[[ -d "${BW}/pkg/2020-01-01" ]] || fail "a package cache was deleted"
+
+t "the staged pacman.conf has exactly the one package cache, as pacman reads it"
+if command -v pacman-conf >/dev/null 2>&1; then
+    reset_dirs
+    build
+    assert_eq 0 "${RUN_STATUS}" "exit status (stderr: ${RUN_ERR})"
+    assert_eq "${BW}/pkg/${DATE//\//-}" \
+        "$(pacman-conf --config "${FAKE_LOG}/mkarchiso.pacman.conf" CacheDir 2>&1)" \
+        "CacheDir of the staged pacman.conf, read by pacman-conf"
+else
+    skip "pacman-conf is not installed (it is in the dev container)"
+fi
+
+# pacman splits CacheDir at spaces ("/a b" is the two cache directories "/a"
+# and "b"), and staging writes the path with sed, where & and | are special.
+for bad in "${WORK}/work dir" "${WORK}/a&b" "${WORK}/a|b" "${WORK}/tab"$'\t'"dir"; do
+    t "work directory '${bad}' is rejected before anything is downloaded or deleted"
+    reset_dirs
+    BW="${bad}"
+    mkdir -p "${BO}" "${BW}/pkg/2020-01-01"
+    printf 'old\n' >"${BO}/atenia-2000.01.01-x86_64.iso"
+    build
+    assert_ne 0 "${RUN_STATUS}" "exit status"
+    assert_contains "${RUN_ERR}" "ATENIA_ISO_WORK_DIR must be an absolute path of letters, digits and . _ + - / only" "stderr"
+    assert_contains "${RUN_ERR}" "found '${bad}'" "stderr"
+    [[ ! -e "${FAKE_LOG}/pacman.count" ]] || fail "pacman ran"
+    [[ ! -e "${FAKE_LOG}/mkarchiso.args" ]] || fail "mkarchiso ran"
+    assert_eq "atenia-2000.01.01-x86_64.iso" "$(isos)" "ISOs in out/"
+    [[ -d "${BW}/pkg/2020-01-01" ]] || fail "a package cache was deleted"
+    rm -rf "${BW}"
+    BW="${WORK}/work"
+done
+
+t "a relative work directory is rejected"
+reset_dirs
+BW="relative/work"
 build
-assert_eq 0 "${RUN_STATUS}" "exit status (stderr: ${RUN_ERR})"
-assert_line "${FAKE_LOG}/mkarchiso.pacman.conf" "CacheDir    = ${BW}/pkg/${DATE//\//-}"
 BW="${WORK}/work"
+assert_ne 0 "${RUN_STATUS}" "exit status"
+assert_contains "${RUN_ERR}" "must be an absolute path" "stderr"
+assert_contains "${RUN_ERR}" "found 'relative/work'" "stderr"
+[[ ! -e "${FAKE_LOG}/pacman.count" ]] || fail "pacman ran"
 
 finish

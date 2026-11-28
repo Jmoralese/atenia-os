@@ -63,6 +63,14 @@ printf '%s\n' "$@" >/log/shellcheck-args
 [[ " ${FAKE_FAIL:-} " != *" shellcheck "* ]]
 EOF
 chmod 755 "${FAKE}/cargo" "${FAKE}/shellcheck"
+# Fake ISO profile tests in the fixture: the iso-tests gate runs this file.
+mkdir -p "${SRC}/tests/iso"
+cat >"${SRC}/tests/iso/run.sh" <<'EOF2'
+#!/usr/bin/env bash
+printf 'iso-tests %s\n' "$*" >>/log/calls
+[[ " ${FAKE_FAIL:-} " != *" iso "* ]]
+EOF2
+chmod 755 "${SRC}/tests/iso/run.sh"
 
 # in_container [FAKE_FAIL] -- <dev.sh args...>: run the fixture's dev.sh in
 # the dev container image, as the calling user, with no network.
@@ -78,28 +86,31 @@ in_container() {
         "${IMAGE}" bash -c 'PATH="/fake:${PATH}"; exec bash /src/scripts/dev.sh "$@"' dev.sh "$@"
 }
 
+# The fake tests/iso/run.sh logs its arguments after its name; the gate passes
+# none, hence the trailing space.
 GATE_CALLS="cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 cargo deny --locked check
-shellcheck"
+shellcheck
+iso-tests "
 
 # --- check: gates and reporting --------------------------------------------
 
-t "check runs the five gates of ENGINEERING.md, in order, and exits 0 when all pass"
+t "check runs the six gates of ENGINEERING.md, in order, and exits 0 when all pass"
 in_container "" -- check
 assert_eq 0 "${RUN_STATUS}" "exit status"
 assert_eq "${GATE_CALLS}" "$(cat "${LOGDIR}/calls")" "gate commands"
 assert_contains "${RUN_OUT}" "dev.sh check: all gates passed" "stdout"
-for gate in rustfmt clippy tests cargo-deny shellcheck; do
+for gate in rustfmt clippy tests cargo-deny shellcheck iso-tests; do
     assert_contains "${RUN_OUT}" "==> ${gate}: passed" "stdout"
 done
 assert_not_contains "${RUN_ERR}" "FAILED" "stderr"
 
 # fake name of each gate, as FAKE_FAIL takes it.
-declare -A FAKE_NAME=([rustfmt]=fmt [clippy]=clippy [tests]=test [cargo-deny]=deny [shellcheck]=shellcheck)
+declare -A FAKE_NAME=([rustfmt]=fmt [clippy]=clippy [tests]=test [cargo-deny]=deny [shellcheck]=shellcheck [iso-tests]=iso)
 
-for gate in rustfmt clippy tests cargo-deny shellcheck; do
+for gate in rustfmt clippy tests cargo-deny shellcheck iso-tests; do
     t "check: a failing ${gate} gate fails check, is named, and every other gate still runs"
     in_container "${FAKE_NAME[${gate}]}" -- check
     assert_eq 1 "${RUN_STATUS}" "exit status"
@@ -113,9 +124,9 @@ t "check: several failing gates are all named, in gate order"
 in_container "deny fmt" -- check
 assert_eq 1 "${RUN_STATUS}" "exit status"
 assert_contains "${RUN_ERR}" "FAILED gates: rustfmt cargo-deny" "stderr"
-in_container "fmt clippy test deny shellcheck" -- check
+in_container "fmt clippy test deny shellcheck iso" -- check
 assert_eq 1 "${RUN_STATUS}" "exit status"
-assert_contains "${RUN_ERR}" "FAILED gates: rustfmt clippy tests cargo-deny shellcheck" "stderr"
+assert_contains "${RUN_ERR}" "FAILED gates: rustfmt clippy tests cargo-deny shellcheck iso-tests" "stderr"
 assert_eq "${GATE_CALLS}" "$(cat "${LOGDIR}/calls")" "gate commands"
 
 t "check takes no arguments and then runs no gate"
@@ -157,7 +168,8 @@ expected="./a.sh
 ./bin/tool
 ./has space.sh
 ./scripts/dev.sh
-./sub/target/nested.sh"
+./sub/target/nested.sh
+./tests/iso/run.sh"
 actual="$(grep -v '^--' "${LOGDIR}/shellcheck-args" | sort)"
 assert_eq "${expected}" "${actual}" "files given to shellcheck"
 assert_line "${LOGDIR}/shellcheck-args" "--external-sources" "shellcheck arguments"

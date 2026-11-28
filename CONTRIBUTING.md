@@ -143,6 +143,7 @@ host. The gates are:
 - `cargo test --workspace`
 - `cargo deny check` (licence allow-list and security advisories)
 - `shellcheck` on every shell script
+- the ISO profile tests, `tests/iso/run.sh` (no root, no network, no built ISO)
 
 One command will run all of them inside the container:
 

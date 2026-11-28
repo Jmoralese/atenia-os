@@ -119,6 +119,13 @@ t "the build hooks are gone from the live system"
 hooks="$(grep -E ' /etc/pacman.d/hooks/' <<<"${LISTING}" || true)"
 assert_eq "" "${hooks}" "hooks left"
 
+# Our /etc/issue and mirror list are in place before pacman installs the
+# packages that own them, so pacman writes the stock files next to them as
+# .pacnew; mkarchiso deletes those after installing. Stock text there would
+# carry Arch's branding and mirrors that are not the pinned snapshot.
+t "no .pacnew, .pacsave or .pacorig file is left on the live system"
+assert_eq "" "$(grep -E '\.pac(new|save|orig)$' <<<"${LISTING}" || true)" "pacman leftovers"
+
 # enabled <wants dir> <unit>: the unit is enabled in that .wants directory.
 enabled() {
     grep -qE " /etc/systemd/system/$1/$2 -> " <<<"${LISTING}" ||

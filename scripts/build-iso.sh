@@ -21,7 +21,9 @@
 # Environment:
 #   SOURCE_DATE_EPOCH     timestamps in the ISO (default: commit time of HEAD;
 #                         scripts/dev.sh passes it in from the host)
-#   ATENIA_ISO_WORK_DIR   work directory (default: /work, a Docker volume)
+#   ATENIA_ISO_WORK_DIR   work directory (default: /work, a Docker volume); an
+#                         absolute path of letters, digits and . _ + - / only,
+#                         because pacman.conf splits CacheDir at spaces
 #   ATENIA_ISO_OUT_DIR    output directory (default: out/ in the checkout)
 #
 # See iso/README.md.
@@ -47,6 +49,24 @@ Usage:
                                        scripts/dev.sh iso)
   scripts/build-iso.sh --stage <dir>   only stage the profile into <dir>
 EOF
+}
+
+# pacman_path <what> <path>: stop unless <path> can be written into pacman.conf
+# as it is. pacman splits CacheDir at spaces, so "/a b" would become two cache
+# directories, and the staging step writes the path with sed, where & and |
+# are special. An absolute path of letters, digits and . _ + - / has none of
+# these problems.
+pacman_path() {
+    local what="$1" path="$2"
+    [[ "${path}" =~ ^/[A-Za-z0-9._+/-]*$ ]] ||
+        die "${what} must be an absolute path of letters, digits and . _ + - / only (pacman.conf splits CacheDir at spaces), found '${path}'"
+}
+
+# The work directory: ATENIA_ISO_WORK_DIR, or /work.
+work_dir() {
+    local work="${ATENIA_ISO_WORK_DIR:-/work}"
+    pacman_path ATENIA_ISO_WORK_DIR "${work}"
+    printf '%s\n' "${work}"
 }
 
 # The package cache for one archive date, under the work directory.
@@ -111,6 +131,7 @@ stage_profile() {
     local -a templates=(pacman.conf airootfs/etc/pacman.d/mirrorlist)
 
     [[ -f "${root}/iso/profiledef.sh" ]] || die "${root}/iso/profiledef.sh does not exist"
+    pacman_path "the package cache directory" "${cache}"
     # A Windows checkout turns symbolic links into small text files, so the
     # profile must not rely on them (iso/README.md says how units are enabled).
     links="$(find "${root}/iso" -type l)"
@@ -157,10 +178,13 @@ build() {
     local root="$1" work out date epoch cache profile iso owner
     [[ "${ATENIA_DEV_CONTAINER:-}" == "1" ]] ||
         die "run this through 'scripts/dev.sh iso', inside the dev container"
-    ((EUID == 0)) || die "mkarchiso needs root; run 'scripts/dev.sh iso'"
+    # id(1) rather than $EUID, so the tests can run the build path as any user
+    # with a fake id on PATH (a user namespace is not always available).
+    [[ "$(id -u)" == 0 ]] || die "mkarchiso needs root; run 'scripts/dev.sh iso'"
     command -v mkarchiso >/dev/null 2>&1 || die "mkarchiso is not installed"
 
-    work="${ATENIA_ISO_WORK_DIR:-/work}"
+    # Checked before anything under it is deleted.
+    work="$(work_dir)"
     out="${ATENIA_ISO_OUT_DIR:-${root}/out}"
     date="$(archive_date "${root}")"
     epoch="$(source_date_epoch "${root}")"
@@ -194,7 +218,7 @@ build() {
 }
 
 main() {
-    local root date
+    local root date work
     root="$(repo_root)"
     case "${1:-}" in
         "")
@@ -203,8 +227,8 @@ main() {
         --stage)
             (($# == 2)) || die "--stage needs exactly one directory"
             date="$(archive_date "${root}")"
-            stage_profile "${root}" "$2" "${date}" \
-                "$(cache_dir "${ATENIA_ISO_WORK_DIR:-/work}" "${date}")"
+            work="$(work_dir)"
+            stage_profile "${root}" "$2" "${date}" "$(cache_dir "${work}" "${date}")"
             ;;
         -h | --help)
             usage

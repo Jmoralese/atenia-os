@@ -102,6 +102,28 @@ stage "${WORK}/link" "${WORK}/link-staged"
 assert_ne 0 "${RUN_STATUS}" "exit status"
 assert_contains "${RUN_ERR}" "must not contain symbolic links" "stderr"
 
+t "staging takes the work directory from ATENIA_ISO_WORK_DIR"
+run env ATENIA_ISO_WORK_DIR=/var/tmp/atenia-work \
+    bash "${REPO_ROOT}/scripts/build-iso.sh" --stage "${WORK}/staged-work"
+assert_eq 0 "${RUN_STATUS}" "exit status (stderr: ${RUN_ERR})"
+assert_line "${WORK}/staged-work/pacman.conf" "CacheDir    = /var/tmp/atenia-work/pkg/${DATE//\//-}"
+
+t "staging refuses a work directory that pacman.conf cannot hold, and writes nothing"
+for bad in "/work dir" "/a&b" "/a|b" "work"; do
+    run env ATENIA_ISO_WORK_DIR="${bad}" \
+        bash "${REPO_ROOT}/scripts/build-iso.sh" --stage "${WORK}/staged-bad"
+    assert_ne 0 "${RUN_STATUS}" "exit status for '${bad}'"
+    assert_contains "${RUN_ERR}" "ATENIA_ISO_WORK_DIR must be an absolute path" "stderr for '${bad}'"
+    [[ ! -e "${WORK}/staged-bad" ]] || fail "staging wrote ${WORK}/staged-bad for '${bad}'"
+done
+
+t "stage_profile itself refuses a cache directory pacman.conf cannot hold"
+run bash -c 'source "$1/scripts/build-iso.sh" && stage_profile "$1" "$2" 2026/01/01 "/a b"' \
+    _ "${REPO_ROOT}" "${WORK}/staged-cache"
+assert_ne 0 "${RUN_STATUS}" "exit status"
+assert_contains "${RUN_ERR}" "the package cache directory must be an absolute path" "stderr"
+[[ ! -e "${WORK}/staged-cache" ]] || fail "stage_profile wrote ${WORK}/staged-cache"
+
 t "staging refuses a directory that is not empty"
 stage "${REPO_ROOT}" "${WORK}/staged"
 assert_ne 0 "${RUN_STATUS}" "exit status"
