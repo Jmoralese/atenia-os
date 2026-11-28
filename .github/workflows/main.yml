@@ -1,0 +1,299 @@
+# CI on main (T009): on every push to main, once a night, and on demand,
+# build the signed [atenia] packages and the live ISO with scripts/dev.sh,
+# check both, boot the ISO in QEMU with KVM and run every VM scenario
+# (ADR-0013). The ISO and the VM logs are uploaded as artifacts kept 3 days.
+# A second job scans the whole Git history, every branch, tag and pull
+# request head, for private key material (issue #53).
+#
+# The gates themselves (`scripts/dev.sh check`) run in ci.yml, on main as on
+# pull requests; this workflow does not repeat them. ci.yml also runs, on
+# every pull request, the tests of this file (tests/dev/main-ci.test.sh) and
+# of the history scan, so a change that breaks either is caught before the
+# merge.
+#
+# The repository is private and Actions minutes are limited, so:
+#   * a newer run on main cancels an older one still running: after a burst
+#     of merges only the latest commit is built;
+#   * the dev container image comes from the same Actions cache entry ci.yml
+#     uses (same key, same tarball), built here only if neither workflow has
+#     saved it yet;
+#   * the Arch packages the ISO is made of are cached per Arch Linux Archive
+#     date (ADR-0011: the Archive is one community-run service, used gently),
+#     so a run downloads only packages it has not cached yet.
+#
+# Every action is pinned by the commit SHA of a release (ADR-0011); the pin
+# check in ci.yml covers this file too. Tests: tests/dev/main-ci.test.sh.
+
+name: Main
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    # Every night at 02:23 UTC, off the hour, when GitHub's queues are busy.
+    - cron: "23 2 * * *"
+  workflow_dispatch:
+
+# Both jobs only read the repository. The caches and artifacts need no token
+# permission.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build-and-boot:
+    name: packages, ISO and VM scenarios
+    runs-on: ubuntu-24.04
+    # A run with every cache warm takes about 25 minutes; the limit leaves room
+    # for one that builds the dev container image and downloads every package.
+    timeout-minutes: 90
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The scenarios must run with KVM: under TCG every timeout grows
+      # fivefold and a run would no longer fit. scripts/dev.sh passes
+      # /dev/kvm into the container and adds the device's group, so that
+      # group must be able to read and write it. The VM steps also pass
+      # --accel kvm, so the harness fails instead of falling back to TCG.
+      - name: Check that the runner has KVM
+        run: |
+          set -euo pipefail
+          if [[ ! -c /dev/kvm ]]; then
+            echo "::error::this runner has no /dev/kvm; the VM scenarios need KVM (ADR-0013)"
+            exit 1
+          fi
+          ls -l /dev/kvm
+          mode="$(stat -c %a /dev/kvm)"
+          if (((8#${mode} & 8#060) != 8#060)); then
+            echo "::error::the group of /dev/kvm cannot read and write it (mode ${mode}); scripts/dev.sh gives the container that group only"
+            exit 1
+          fi
+          echo "KVM: /dev/kvm, mode ${mode}, group $(stat -c %G /dev/kvm)"
+
+      # The next six steps are those of ci.yml, with the same cache key, so
+      # both workflows share one image tarball.
+      - name: Restore the dev container image
+        id: image-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/atenia-dev-image.tar
+          key: atenia-dev-image-${{ runner.os }}-${{ hashFiles('tools/dev-container/Dockerfile', 'rust-toolchain.toml') }}
+
+      - name: Load the cached image
+        if: steps.image-cache.outputs.cache-hit == 'true'
+        run: |
+          set -euo pipefail
+          docker load --input "${RUNNER_TEMP}/atenia-dev-image.tar"
+          rm -f "${RUNNER_TEMP}/atenia-dev-image.tar"
+
+      - name: Build the dev container image if needed
+        run: scripts/dev.sh image
+
+      - name: Export the image for the cache
+        id: export
+        if: steps.image-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mapfile -t images < <(docker image ls --filter reference='atenia-dev:*' \
+            --format '{{.Repository}}:{{.Tag}}')
+          if ((${#images[@]} != 1)); then
+            printf '::error::expected one atenia-dev image, found %d: %s\n' \
+              "${#images[@]}" "${images[*]}"
+            exit 1
+          fi
+          docker save --output "${RUNNER_TEMP}/atenia-dev-image.tar" "${images[0]}"
+          ls -l "${RUNNER_TEMP}/atenia-dev-image.tar"
+
+      # ci.yml on the same push may save the same key first; then this save
+      # only warns, and the entry ci.yml saved is the same image.
+      - name: Save the dev container image
+        if: steps.export.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/atenia-dev-image.tar
+          key: ${{ steps.image-cache.outputs.cache-primary-key }}
+
+      - name: Remove the image tarball
+        if: steps.export.outcome == 'success'
+        run: rm -f "${RUNNER_TEMP}/atenia-dev-image.tar"
+
+      # build-iso.sh keeps the packages it downloads in /work/pkg/<date> of
+      # the work volume scripts/dev.sh mounts for `iso`, atenia-work-<id>,
+      # where <id> is the first 12 hex digits of the SHA-256 of the checkout
+      # path. The date is read by build-iso.sh's own function.
+      - name: Find the ISO package cache
+        id: pkg
+        run: |
+          set -euo pipefail
+          root="$(pwd -P)"
+          # shellcheck source=scripts/build-iso.sh
+          source scripts/build-iso.sh
+          date="$(archive_date "${root}")"
+          volume="atenia-work-$(printf '%s' "${root}" | sha256sum | cut -c1-12)"
+          image="$(docker image ls --filter reference='atenia-dev:*' --format '{{.Repository}}:{{.Tag}}' | head -n 1)"
+          [[ -n "${image}" ]] || { echo "::error::no atenia-dev image"; exit 1; }
+          {
+            echo "date=${date//\//-}"
+            echo "volume=${volume}"
+            echo "image=${image}"
+          } >>"${GITHUB_OUTPUT}"
+          echo "archive date ${date}, work volume ${volume}"
+
+      # The exact key also covers the package list; a change to the list
+      # restores the entry of the same date and adds what is new to it.
+      - name: Restore the ISO package cache
+        id: pkg-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/atenia-iso-pkg.tar
+          key: atenia-iso-pkg-${{ runner.os }}-${{ steps.pkg.outputs.date }}-${{ hashFiles('iso/packages.x86_64') }}
+          restore-keys: atenia-iso-pkg-${{ runner.os }}-${{ steps.pkg.outputs.date }}-
+
+      - name: Put the cached packages into the work volume
+        if: steps.pkg-cache.outputs.cache-matched-key != ''
+        env:
+          VOLUME: ${{ steps.pkg.outputs.volume }}
+          IMAGE: ${{ steps.pkg.outputs.image }}
+        run: |
+          set -euo pipefail
+          docker volume create "${VOLUME}" >/dev/null
+          docker run --rm --user 0:0 --entrypoint tar \
+            --volume "${VOLUME}:/work" --volume "${RUNNER_TEMP}:/cache:ro" \
+            "${IMAGE}" -C /work -xf /cache/atenia-iso-pkg.tar
+          rm -f "${RUNNER_TEMP}/atenia-iso-pkg.tar"
+          docker run --rm --user 0:0 --entrypoint du --volume "${VOLUME}:/work:ro" \
+            "${IMAGE}" -sh /work/pkg
+
+      - name: Build the signed [atenia] packages
+        run: scripts/dev.sh packages
+
+      # packages.test.sh and image.test.sh run pacman -Sy and -Sw on copies
+      # of the repository, and pacman allows those only to root. Through
+      # sudo, scripts/dev.sh runs the container as root (not privileged).
+      - name: Check the built packages
+        run: sudo scripts/dev.sh run bash tests/packaging/run.sh --built
+
+      - name: Build the ISO
+        id: iso
+        run: scripts/dev.sh iso
+
+      # Only after a successful build, so a download cut short is never
+      # saved under the exact key.
+      - name: Export the ISO package cache
+        id: pkg-export
+        if: steps.pkg-cache.outputs.cache-hit != 'true'
+        env:
+          VOLUME: ${{ steps.pkg.outputs.volume }}
+          IMAGE: ${{ steps.pkg.outputs.image }}
+        run: |
+          set -euo pipefail
+          if ! docker volume inspect "${VOLUME}" >/dev/null 2>&1; then
+            echo "::warning::scripts/dev.sh did not use the work volume ${VOLUME}; the package cache step no longer matches how dev.sh names it, so nothing is cached"
+            exit 0
+          fi
+          docker run --rm --user 0:0 --entrypoint tar \
+            --volume "${VOLUME}:/work:ro" --volume "${RUNNER_TEMP}:/cache" \
+            "${IMAGE}" -C /work -cf /cache/atenia-iso-pkg.tar pkg
+          ls -l "${RUNNER_TEMP}/atenia-iso-pkg.tar"
+          echo "saved=true" >>"${GITHUB_OUTPUT}"
+
+      - name: Save the ISO package cache
+        if: steps.pkg-export.outputs.saved == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/atenia-iso-pkg.tar
+          key: ${{ steps.pkg-cache.outputs.cache-primary-key }}
+
+      - name: Check the built ISO
+        run: sudo scripts/dev.sh run bash tests/iso/run.sh --image
+
+      # Every scenario in tests/vm/scenarios/. The harness exits 1 when a
+      # scenario fails, and that fails this step and the run.
+      - name: Run the VM scenarios
+        id: vm
+        run: scripts/dev.sh vm --accel kvm
+
+      # The deliberately broken scenario must fail, and at the step that is
+      # wrong: proof on this runner that a failing scenario is reported.
+      - name: Check that a failing scenario fails
+        run: |
+          set -euo pipefail
+          status=0
+          scripts/dev.sh vm --accel kvm tests/vm/fixtures/boot-smoke-broken.toml || status=$?
+          if ((status != 1)); then
+            echo "::error::tests/vm/fixtures/boot-smoke-broken.toml exited ${status}, expected 1: the harness did not report the failing scenario"
+            exit 1
+          fi
+          if ! grep -qE '^FAILED boot-smoke-broken, step [0-9]+ "os-release"' out/vm/boot-smoke-broken/result.txt; then
+            echo "::error::boot-smoke-broken did not fail at its os-release step:"
+            cat out/vm/boot-smoke-broken/result.txt || true
+            exit 1
+          fi
+          echo "boot-smoke-broken failed at its broken step, as it must"
+
+      - name: Upload the ISO
+        if: ${{ !cancelled() && steps.iso.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: atenia-iso-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            out/atenia-*.iso
+            out/atenia-*.iso.sha256
+          if-no-files-found: error
+          retention-days: 3
+          # The ISO is compressed already (squashfs).
+          compression-level: 0
+
+      - name: Upload the VM logs
+        if: ${{ !cancelled() && steps.iso.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: vm-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: out/vm/
+          if-no-files-found: error
+          retention-days: 3
+
+      - name: Report disk space
+        if: always()
+        run: df -h / "${RUNNER_TEMP}"
+
+  history:
+    name: no private key in the Git history
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out the whole history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Pull request heads stay on GitHub after their branch is deleted, and
+      # become public with the repository. The token, read-only, is given to
+      # this one command and not stored in the checkout.
+      - name: Fetch every pull request head
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          auth="$(printf 'x-access-token:%s' "${TOKEN}" | base64 -w0)"
+          echo "::add-mask::${auth}"
+          git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic ${auth}" \
+            fetch --quiet --no-tags origin '+refs/pull/*/head:refs/remotes/origin/pull/*'
+          echo "refs to scan: $(git for-each-ref | wc -l)"
+
+      - name: Test the history scan
+        run: bash tests/security/history-keys.test.sh
+
+      - name: Scan the history for private keys
+        run: bash tests/security/history-keys.sh

@@ -26,7 +26,8 @@ zbus = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
-rustix = { workspace = true }
+# pidfd_open in the tests of the caller classification.
+rustix = { workspace = true, features = ["process"] }
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 tempfile = { workspace = true }
 

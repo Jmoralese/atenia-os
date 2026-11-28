@@ -23,6 +23,9 @@ the choice will be an ADR before the first release (T041).
 The ISO built from that repository trusts that one key and no other of ours.
 The private key is not in the repository and not in the ISO;
 `tests/packaging/packages.test.sh` and `tests/iso/image.test.sh` check both.
+No private key is in the Git history either, on any branch, tag or pull
+request head, in a file or in a commit or tag message: CI on `main` runs
+`tests/security/history-keys.sh` on every push and every night.
 
 What this gives:
 

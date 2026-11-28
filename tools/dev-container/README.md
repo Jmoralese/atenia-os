@@ -79,6 +79,44 @@ request's cache entries. If you change which files `image_ref` in
 `scripts/dev.sh` hashes, change the cache key in the workflow too; the
 workflow warns when a cache hit still made `dev.sh` build a new image.
 
+`.github/workflows/main.yml` runs on every push to `main`, every night and
+on demand (`gh workflow run main.yml`). With the same image, from the same
+cache entry, it runs `scripts/dev.sh packages`, `tests/packaging/run.sh
+--built`, `scripts/dev.sh iso`, `tests/iso/run.sh --image`, and then
+`scripts/dev.sh vm --accel kvm` (every scenario in `tests/vm/scenarios/`).
+The two checks of built output run pacman sync operations, which pacman
+allows only to root, so the workflow runs them with `sudo scripts/dev.sh
+run ...` (a container as root, not privileged).
+
+- The runner must have `/dev/kvm` and the scenarios must run with KVM; the
+  workflow fails instead of falling back to TCG.
+- A failing scenario fails the run. To show that this still holds, the run
+  also boots `tests/vm/fixtures/boot-smoke-broken.toml` and requires it to
+  fail at its broken step.
+- The ISO and `out/vm/` (serial, QEMU and QMP logs, the guest journal) are
+  uploaded as artifacts kept 3 days, also when a scenario failed.
+- The Arch packages `build-iso.sh` downloads are kept in the Actions cache,
+  one entry per Arch Linux Archive date and package list, so a run fetches
+  from the Archive only what it has not cached (ADR-0011). The workflow puts
+  them into, and takes them from, the work volume `dev.sh` mounts for `iso`
+  (`atenia-work-<id>`); if `dev.sh` names that volume differently, the
+  workflow warns that nothing was cached.
+- A newer run on `main` cancels an older one still running, so a burst of
+  merges builds only the latest commit.
+- A second job scans the whole Git history, every branch, tag and pull
+  request head, for private key material in files and in commit and tag
+  messages (`tests/security/history-keys.sh`, after its own tests).
+
+`tests/dev/main-ci.test.sh` tests the workflow without GitHub, and the
+`check` job of `ci.yml` runs it on every pull request, with the other
+suites of `tests/dev/run.sh` and the tests of the history scan;
+`tests/dev/main-ci-remote.test.sh`, on a commit of `main`, checks that its
+run passed, that every build, check, VM and upload step ran, that both
+artifacts are kept 3 days, and, from the uploaded VM logs, that every
+scenario passed under KVM and the broken fixture failed at its broken step.
+`MAIN_CI_RUN_ID=<run id>` points it at another run, such as one on a task
+branch; that is not the check on `main`, and the test says so.
+
 ## Pinned inputs
 
 The image is rebuilt from pinned inputs only:

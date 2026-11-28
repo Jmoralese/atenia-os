@@ -20,10 +20,16 @@ publish = false
 # entries, and the gates allow no warnings).
 [workspace.dependencies]
 base64 = { version = "0.22.1", default-features = false, features = ["std"] }
+bytes = "1.12.2"
 futures-util = { version = "0.3.34", default-features = false }
 # ULIDs for grant and check IDs (atenia-capd); already in the lock file
 # through tempfile.
 getrandom = "0.4.3"
+http = "1.5.0"
+http-body-util = "0.1.5"
+# HTTP/1.1 client only, driven by hand over TLS or a UNIX socket (routerd).
+hyper = { version = "1.13.0", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }
 # The owner's home directory from the user database (getpwuid_r through NSS)
 # in atenia-capd, without unsafe code of our own.
 nix = { version = "0.32.0", default-features = false, features = ["user"] }
@@ -35,8 +41,12 @@ regex = { version = "1.13.2", default-features = false, features = ["std", "perf
 # SQLite the crate bundles, so the database code does not depend on the
 # version the system ships.
 rusqlite = { version = "0.43.0", features = ["bundled"] }
-# pidfd_open in atenia-capd's tests of the caller classification.
-rustix = { version = "1.1.6", default-features = false, features = ["std", "process"] }
+# Linux system calls without unsafe in our code (prctl, getrandom, fstat).
+rustix = { version = "1.1.6", default-features = false, features = ["std"] }
+# TLS in Rust with the ring provider, so untrusted bytes from providers are
+# parsed by Rust code (threat model C62) and no OpenSSL is linked.
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8.5"
 serde = { version = "1.0.229", default-features = false, features = ["std"] }
 serde_json = { version = "1.0.154", default-features = false, features = ["std"] }
 serde_path_to_error = "0.1.20"
@@ -45,6 +55,7 @@ sha2 = { version = "0.11.2", default-features = false }
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", default-features = false, features = ["rt", "macros"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 tracing-journald = "0.3.2"
