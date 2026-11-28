@@ -28,8 +28,9 @@ use std::time::{Duration, Instant};
 
 use atenia_proto::Code;
 use atenia_proto::dbus::Dict;
+use atenia_proto::dbus::decisions::{Decision1Proxy, Decisions1Proxy, decision_path};
 use atenia_proto::dbus::tasks::{Task1Proxy, TaskUnits, Tasks1Proxy, task_path};
-use atenia_proto::id::TaskId;
+use atenia_proto::id::{DecisionId, TaskId};
 use atenia_proto::task::TaskState;
 use atenia_proto::trace::{NoteEvent, StateEvent, TraceEvent, TracePayload, TraceSource};
 use atenia_taskd::config::Config;
@@ -42,7 +43,9 @@ const CHILD_HOME: &str = "ATENIA_TASKD_TEST_CHILD_HOME";
 const CHILD_BUS: &str = "ATENIA_TASKD_TEST_CHILD_BUS";
 
 /// The file in which the child names its tasks once they are set up:
-/// running, done, created, one per line.
+/// running, done, created, then the waiting task whose units were alive and
+/// its decision, and the waiting task without units and its decision, one
+/// per line.
 fn ready_file(home: &std::path::Path) -> PathBuf {
     home.join("child-ready")
 }
@@ -100,7 +103,41 @@ async fn child_serves_taskd_until_killed() {
     ] {
         taskd.transition(&done, s, None).await.unwrap();
     }
-    let idle = taskd.create_task("idle".into(), options).await.unwrap();
+    let idle = taskd
+        .create_task("idle".into(), options.clone())
+        .await
+        .unwrap();
+    // Two tasks waiting for approval with a pending decision: one whose
+    // units were alive (interrupted by the crash, decision withdrawn) and
+    // one whose units were already stopped (keeps both).
+    let now = atenia_proto::time::Timestamp::now().unwrap();
+    let mut waiting = Vec::new();
+    for live in [true, false] {
+        let id = taskd
+            .create_task(format!("waiting {live}"), options.clone())
+            .await
+            .unwrap();
+        for s in [TaskState::Planning, TaskState::AwaitingApproval] {
+            taskd.transition(&id, s, None).await.unwrap();
+        }
+        if live {
+            taskd
+                .set_units(
+                    &id,
+                    TaskUnits {
+                        slice: Some(format!("atenia-task-{id}.slice")),
+                        agent: Some(format!("atenia-agent@{id}.service")),
+                        tools: None,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        let d = common::pending_decision(taskd.ids().decision_id().unwrap(), &id, now);
+        let decision = d.id.clone();
+        taskd.insert_decision(d).await.unwrap();
+        waiting.push(format!("{id}\n{decision}\n"));
+    }
     let note = |i: u64| {
         TracePayload::Note(NoteEvent {
             text: format!("step {i} {}", "y".repeat(2000)),
@@ -112,7 +149,11 @@ async fn child_serves_taskd_until_killed() {
             .await
             .unwrap();
     }
-    std::fs::write(ready_file(&home), format!("{busy}\n{done}\n{idle}\n")).unwrap();
+    std::fs::write(
+        ready_file(&home),
+        format!("{busy}\n{done}\n{idle}\n{}", waiting.concat()),
+    )
+    .unwrap();
     let mut i = 20;
     loop {
         taskd
@@ -157,12 +198,9 @@ async fn kill_9_during_a_running_task_leaves_it_interrupted() {
     let deadline = Instant::now() + Duration::from_secs(60);
     let ids = loop {
         if let Ok(text) = std::fs::read_to_string(ready_file(home.path()))
-            && text.lines().count() == 3
+            && text.lines().count() == 7
         {
-            break text
-                .lines()
-                .map(|l| l.parse::<TaskId>().unwrap())
-                .collect::<Vec<_>>();
+            break text.lines().map(str::to_owned).collect::<Vec<_>>();
         }
         assert!(
             child.try_wait().unwrap().is_none(),
@@ -174,7 +212,19 @@ async fn kill_9_during_a_running_task_leaves_it_interrupted() {
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
-    let (busy, done, idle) = (&ids[0], &ids[1], &ids[2]);
+    let task_ids: Vec<TaskId> = [0, 1, 2, 3, 5]
+        .iter()
+        .map(|&i| ids[i].parse().unwrap())
+        .collect();
+    let (busy, done, idle, waiting_live, waiting_stopped) = (
+        &task_ids[0],
+        &task_ids[1],
+        &task_ids[2],
+        &task_ids[3],
+        &task_ids[4],
+    );
+    let live_decision: DecisionId = ids[4].parse().unwrap();
+    let kept_decision: DecisionId = ids[6].parse().unwrap();
     // Let it write for a while, then kill it mid-write.
     tokio::time::sleep(Duration::from_millis(300)).await;
     child.kill().unwrap(); // SIGKILL
@@ -236,8 +286,45 @@ async fn kill_9_during_a_running_task_leaves_it_interrupted() {
         .build()
         .await
         .unwrap();
-    assert_eq!(tasks.list(&[], "", 0).await.unwrap().0.len(), 3);
+    assert_eq!(tasks.list(&[], "", 0).await.unwrap().0.len(), 5);
     assert_eq!(tasks.running_count().await.unwrap(), 0);
+
+    // The waiting task whose units were alive is interrupted and its
+    // decision withdrawn; the one without units keeps its state and its
+    // decision (ADR-0004).
+    let decision = |id: &DecisionId| {
+        let path = decision_path(id).unwrap();
+        let conn = conn.clone();
+        async move {
+            Decision1Proxy::builder(&conn)
+                .path(path)
+                .cache_properties(CacheProperties::No)
+                .build()
+                .await
+                .unwrap()
+        }
+    };
+    let live = task(waiting_live).await;
+    assert_eq!(live.state().await.unwrap(), "interrupted");
+    assert_eq!(live.units().await.unwrap().len(), 0);
+    assert_eq!(live.pending_decisions().await.unwrap().len(), 0);
+    assert_eq!(
+        decision(&live_decision).await.state().await.unwrap(),
+        "withdrawn"
+    );
+    let stopped = task(waiting_stopped).await;
+    assert_eq!(stopped.state().await.unwrap(), "awaiting_approval");
+    assert_eq!(
+        decision(&kept_decision).await.state().await.unwrap(),
+        "pending"
+    );
+    assert_eq!(tasks.waiting_count().await.unwrap(), 1);
+    let decisions = Decisions1Proxy::builder(&conn)
+        .cache_properties(CacheProperties::No)
+        .build()
+        .await
+        .unwrap();
+    assert_eq!(decisions.pending_count().await.unwrap(), 1);
 
     // Resume is refused only for want of task execution (T013), not by the
     // state machine; Cancel works.
@@ -253,4 +340,38 @@ async fn kill_9_during_a_running_task_leaves_it_interrupted() {
     assert!(taskd.stop().success());
     let store = Store::open(&home.store(), Config::default().trace_limit_bytes).unwrap();
     assert_eq!(store.integrity_check().unwrap(), "ok");
+    drop(store);
+
+    // The counters next to each task agree with its rows: no event was
+    // counted without being stored, or stored without being counted.
+    let db = rusqlite::Connection::open(home.store()).unwrap();
+    let mut stmt = db
+        .prepare(
+            "SELECT t.id, t.last_seq, t.stored_bytes, \
+             (SELECT count(*) FROM trace WHERE task_id = t.id), \
+             (SELECT coalesce(max(seq), 0) FROM trace WHERE task_id = t.id), \
+             (SELECT coalesce(sum(length(CAST(payload AS BLOB))), 0) FROM trace \
+              WHERE task_id = t.id) \
+             FROM tasks t",
+        )
+        .unwrap();
+    let rows = stmt
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, i64>(5)?,
+            ))
+        })
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(rows.len(), 5);
+    for (id, last_seq, stored, count, max, summed) in rows {
+        assert_eq!((last_seq, last_seq), (count, max), "task {id}: sequence");
+        assert_eq!(stored, summed, "task {id}: stored bytes");
+    }
 }
