@@ -87,7 +87,7 @@ Use `-accel tcg` where `/dev/kvm` is missing. The VM test harness
 | `airootfs/etc/os-release` | `NAME="AtenIA OS"`, `ID=atenia`, `ID_LIKE=arch`; mkarchiso appends `IMAGE_ID` and `IMAGE_VERSION`. It is a file in `/etc` because `/usr/lib/os-release` belongs to Arch's `filesystem` package; `/etc/os-release` takes precedence (os-release(5)). |
 | `airootfs/etc/issue`, `motd`, `hostname` | AtenIA OS branding text; the motd says where to report problems (our tracker, never Arch's). |
 | Serial console | The kernel command line has `console=ttyS0,115200 console=tty0`: kernel messages go to both, the screen stays `/dev/console`, and systemd starts a getty on `ttyS0`. |
-| Root shell | `getty@tty1` and `serial-getty@ttyS0` log root in automatically, as releng does on tty1. Live medium only; the root password stays locked. |
+| Root shell | `getty@tty1` and `serial-getty@ttyS0` log root in automatically, as releng does on tty1. Live medium only; the root password stays locked. The serial autologin makes this ISO a test image; an installer or release image must not have it ([ADR-0014](../docs/adr/0014-serial-autologin-test-images.md)). |
 | Network | `systemd-networkd` with DHCP on wired interfaces, `systemd-resolved` (no multicast DNS), `systemd-timesyncd`. |
 | pacman | `atenia-pacman-keyring.service` creates the keyring at every boot, on a tmpfs of its own with `noswap` (`etc-pacman.d-gnupg.mount`), so no two copies of the ISO share a private key; the mirror list is the pinned snapshot. |
 | `journald.conf.d/`, `logind.conf.d/` | The journal stays in memory; suspend and hibernate keys and the lid do nothing. |
@@ -133,7 +133,7 @@ clean shutdown and guest information, not display integration.
 | `bash tests/iso/profile.test.sh` | The profile and `build-iso.sh` without building: one archive date, staged correctly, rejected when malformed; the work directory; `SOURCE_DATE_EPOCH`; branding; serial console on every boot entry; VM conditions; the self-removing build hook; the licence rules below; no symlinks; LF endings. |
 | `bash tests/iso/build.test.sh` | The build path of `build-iso.sh` with fake `id`, `pacman`, `mkarchiso`, `sleep` and `chown`: order of the steps, their arguments, download retries, what is left in `out/` and in the work directory, and every failure it handles, including a non-root user and a work directory pacman cannot hold. |
 | `scripts/dev.sh run bash tests/iso/run.sh --image` | The above, plus `image.test.sh` on a built `out/atenia-*.iso`: checksum, label, BIOS and UEFI El Torito images, boot menus, `/etc/os-release`, the pinned mirror list, enabled services, no leftover hooks or `.pacnew` files. |
-| `scripts/dev.sh vm tests/vm/scenarios/boot-smoke.toml` | Booting it (T007; the harness does not exist yet). |
+| `scripts/dev.sh vm` | Boots it in QEMU and runs the scenarios in `tests/vm/scenarios/`: `boot-smoke` (UEFI) and `boot-smoke-bios` (BIOS, booted twice) check that it reaches multi-user with no failed units and reports AtenIA OS. See [tests/vm/README.md](../tests/vm/README.md). |
 
 ## Licence
 

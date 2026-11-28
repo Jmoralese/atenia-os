@@ -1,0 +1,17 @@
+[!p]104\[0m[?7h[1G[0J7[32766;32766H[6n8[!p]104\[0m[?7h[1G[0J7[32766;32766H[6n8]3008;start=3d64fdc777a74e80a4f89dae9d6e7d24;user=root;hostname=atenia;machineid=eee93d88556b48a485ef2d538243a687;bootid=b1880b960aae4b2f99fe72b6c4b092a1;pid=516;pidfdid=219;comm=(agetty);servicename=serial-getty@ttyS0.service;invocationid=4831fa952ee44019b131c1a105c27f0a;type=service\P+q6E616D65\
+AtenIA OS (pre-alpha) 7.3.5-arch1-1 (ttyS0)
+
+atenia login: root (automatic login)
+
+stty -echo 2>/dev/null; dmesg -n 1 2>/dev/null; set +o emacs +o vi 2>/dev/null; unset PROMPT_COMMAND; PS0=''; PS1=''; PS2=''; mkdir -p -m 0700 /run/atenia-vmtest && printf '\n%s%s\n' 'ATENIA-VM' 'TEST-READY-be6ec944561aced6-1'
+AtenIA OS live medium (pre-alpha).
+
+This is a development build. It boots a minimal live system; it has no agent
+services and no installer yet. AtenIA OS is based on Arch Linux but is not an
+Arch Linux product: report problems at
+https://github.com/Jmoralese/atenia-os/issues, never to Arch Linux.
+
+]3008;start=edb7732f5502403f9102b6e3bddadf60;user=root;hostname=atenia;machineid=eee93d88556b48a485ef2d538243a687;bootid=b1880b960aae4b2f99fe72b6c4b092a1;pid=516;pidfdid=219;comm=login;targetuser=root;sessionid=3;type=session\]3008;start=f38d287d-96c1-471d-9a10-c08282f91173;type=shell;machineid=eee93d88556b48a485ef2d538243a687;user=root;hostname=atenia;bootid=b1880b96-0aae-4b2f-99fe-72b6c4b092a1;pid=776;cwd=/root\[?2004h[root@atenia ~]# stty -echo 2>/dev/null; dmesg -n 1 2>/dev/null; set +o emacs +o vi 2>/dev/null; unset PROMPT_COMMAND; PS0=''; PS1=''; PS2=''; mkdir -p -m 0700 /run/atenia-vmtest && printf '\n%s%s\n' 'ATENIA-VM' 'TEST-READY-be6ec944561aced6-2'
+[?2004l]3008;start=3bfb761b-0292-4f56-a49a-8b9976ee384d;type=command;machineid=eee93d88556b48a485ef2d538243a687;user=root;hostname=atenia;bootid=b1880b96-0aae-4b2f-99fe-72b6c4b092a1;pid=776;cwd=/root\
+ATENIA-VMTEST-READY-be6ec944561aced6-2
+ATENIA-VMTEST-BEGIN-be6ec944561aced6-1:0:cnVubmluZwo=::ATENIA-VMTEST-END-be6ec944561aced6-1

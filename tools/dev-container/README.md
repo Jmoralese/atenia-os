@@ -19,8 +19,8 @@ Use it through `scripts/dev.sh`.
 
 `iso` builds the live ISO and passes `SOURCE_DATE_EPOCH` (the commit time of
 `HEAD`, or yours if set) into the container; see [iso/README.md](../../iso/README.md).
-`vm` calls a script that a later task adds; until then it stops with an error
-saying the script does not exist.
+`vm` builds the VM test harness and runs the scenarios given, or every
+scenario in `tests/vm/scenarios/`; see [tests/vm/README.md](../../tests/vm/README.md).
 
 The D-Bus introspection check uses the DTD of the `dbus` package
 (`/usr/share/xml/dbus-1/introspect.dtd`) and `xmllint` from `libxml2`, which
