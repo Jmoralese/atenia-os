@@ -169,9 +169,10 @@ while IFS= read -r value; do
     pin_of["${repo}"]="${sha}"
 done <<<"${USES}"
 
-t "every action is on a line the pin check step can see"
-# The pin check greps for `uses:` lines; an action written another way (a
-# flow mapping, a quoted key) would be used by GitHub but not checked.
+t "every action is on a line the release comment check can see"
+# The pin check step parses the YAML, but the check above, that each pin
+# names its release, reads `uses:` lines; an action written another way (a
+# flow mapping, a quoted key) would escape it.
 assert_eq "$(printf '%s\n' "${USES}" | wc -l)" \
     "$(grep -cE '^[[:space:]-]*uses:' "${WF}")" "uses in the YAML vs uses: lines"
 
@@ -277,8 +278,10 @@ pin_check() {
     run bash -c 'cd "$1" && bash "$2"' _ "$1" "${WORK}/pins.sh"
 }
 
-# pin_check_rejects WHAT LINE: a workflow with LINE fails the check and the
-# error names that line.
+# pin_check_rejects WHAT LINES [REPORTED]: a workflow with LINES fails the
+# check and the error names REPORTED, by default LINES without its leading
+# spaces. When LINES spans several lines, REPORTED is the one with the
+# offending `uses` key, as file:number:text.
 FX_N=0
 pin_check_rejects() {
     local dir
@@ -287,7 +290,7 @@ pin_check_rejects() {
     pin_check "${dir}"
     assert_ne 0 "${RUN_STATUS}" "exit status for $1"
     assert_contains "${RUN_OUT}" "::error::actions not pinned by commit SHA" "stdout for $1"
-    assert_contains "${RUN_OUT}" "${2#"${2%%[! ]*}"}" "stdout for $1"
+    assert_contains "${RUN_OUT}" "${3:-${2#"${2%%[! ]*}"}}" "stdout for $1"
 }
 
 pin_check_accepts() {
@@ -323,7 +326,7 @@ pin_check_rejects "an upper-case SHA" "      - uses: actions/checkout@${SHA^^}"
 pin_check_rejects "a SHA only in the comment" "      - uses: actions/checkout@v4 # ${SHA}"
 pin_check_rejects "no ref" "      - uses: actions/checkout"
 
-t "the pin check rejects what it cannot verify: docker, local and quoted references"
+t "the pin check rejects docker and local references, and quoted unpinned values"
 pin_check_rejects "a docker image" "      - uses: docker://alpine:3.20"
 pin_check_rejects "a local action" "      - uses: ./.github/actions/x"
 pin_check_rejects "a double-quoted value" '      - uses: "actions/checkout@v4"'
@@ -347,6 +350,35 @@ pin_check_rejects "a flow mapping" "      - { name: x, uses: actions/checkout@v4
 
 t "the pin check rejects an unpinned action under a quoted key"
 pin_check_rejects "a quoted key" '      - "uses": actions/checkout@v4'
+
+t "the pin check reads the YAML, not lines: other spellings of an unpinned action"
+pin_check_rejects "a single-quoted key" "      - 'uses': actions/checkout@v4"
+pin_check_rejects "an escaped key" '      - "\x75ses": actions/checkout@v4'
+WF_FX=".github/workflows/ci.yml"
+pin_check_rejects "a flow mapping over two lines" "$(printf '      - { name: x,\n          uses: actions/checkout@v4 }')" \
+    "${WF_FX}:5:          uses: actions/checkout@v4 }"
+pin_check_rejects "a value on the next line" "$(printf '      - uses:\n          actions/checkout@v4')" \
+    "${WF_FX}:4:      - uses:"
+pin_check_rejects "a block scalar" "$(printf '      - uses: >-\n          actions/checkout@v4')" \
+    "${WF_FX}:4:      - uses: >-"
+pin_check_rejects "an alias of an unpinned value" "$(printf '      - name: &ref actions/checkout@v4\n      - uses: *ref')" \
+    "${WF_FX}:5:      - uses: *ref"
+pin_check_rejects "a duplicate key after a pinned one" "$(printf '      - uses: o/r@%s\n        uses: actions/checkout@v4' "${SHA}")" \
+    "${WF_FX}:5:        uses: actions/checkout@v4"
+pin_check_rejects "a SHA tagged as binary" "      - uses: !!binary o/r@${SHA}"
+pin_check_rejects "a second YAML document" "$(printf '      - uses: o/r@%s\n---\nx:\n  - uses: actions/checkout@v4' "${SHA}")" \
+    "${WF_FX}:7:  - uses: actions/checkout@v4"
+
+t "the pin check accepts a pinned action however the YAML spells it"
+pin_check_accepts "a flow mapping" "      - { name: x, uses: o/r@${SHA} }"
+pin_check_accepts "a quoted key" "      - \"uses\": o/r@${SHA}"
+pin_check_accepts "a quoted value" "      - uses: \"o/r@${SHA}\""
+
+t "the pin check fails on a workflow it cannot parse"
+dir="$(fixture broken ci.yml "$(printf 'jobs:\n  x: [\n    steps:\n      - uses: o/r@%s' "${SHA}")")"
+pin_check "${dir}"
+assert_ne 0 "${RUN_STATUS}" "exit status"
+assert_contains "${RUN_OUT}" "::error::cannot read .github/workflows/ci.yml as YAML" "stdout"
 
 # --- the image cache steps, run with a fake docker ------------------------------
 
