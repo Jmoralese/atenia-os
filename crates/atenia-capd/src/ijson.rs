@@ -14,7 +14,8 @@
 //! * a number outside the range of an IEEE 754 double: one that overflows to
 //!   infinity, or a non-zero number that underflows to zero;
 //! * an integer (a number written without fraction or exponent) outside
-//!   ±(2⁵³−1);
+//!   ±(2⁵³−1), unless it is exactly the RFC 8785 form of its own value (see
+//!   below);
 //! * nesting deeper than [`MAX_DEPTH`] (32) arrays and objects.
 //!
 //! [`Value::canonical`] then writes the RFC 8785 form: no whitespace, object
@@ -23,12 +24,21 @@
 //! `Number.prototype.toString` writes them. That text is what capd digests
 //! and returns, and what the tool receives.
 //!
-//! One asymmetry follows from the two RFCs: ECMA-262 writes a double of
-//! magnitude from 2⁵³ to 10²¹ as an integer (`2.5e18` becomes
-//! `2500000000000000000`), which [`parse`] refuses as input. capd never
-//! parses its own canonical text again (the digest is taken from the parsed
-//! value), so the asymmetry changes no verdict; a client that sends the
-//! canonical text back is refused rather than misread.
+//! The canonical text is itself accepted, and canonicalizes to itself
+//! (threat model C17): taskd forwards it and may check it again, after an
+//! approval or on a retry, and a preapproved call stores it. ECMA-262
+//! writes a double of magnitude from 2⁵³ to 10²¹ as an integer (`1e16`
+//! becomes `10000000000000000`), so the integer rule cannot refuse every
+//! integer beyond ±(2⁵³−1). It refuses those that canonicalization would
+//! rewrite, so that what the person approves and the tool receives is never
+//! a different number from the one the caller wrote: `9007199254740993`
+//! would become `9007199254740992`, and `12345678901234567890` would become
+//! `12345678901234567000`. An integer that already is the RFC 8785 form of
+//! its double is accepted and reaches the person and the tool byte for
+//! byte. Such a number need not be the double's exact value
+//! (`2090024450918505000` is the double `2090024450918504960`), so a tool
+//! that reads it as a 64-bit integer and one that reads it as a double can
+//! still differ; the bytes they are given are the same.
 //!
 //! Errors never quote the document: it may hold the person's data.
 
@@ -436,8 +446,10 @@ impl Parser<'_> {
         }
         // An integer is a number written without fraction or exponent (the
         // JSON grammar's `int`), as RFC 7493 section 2.2 means it; RFC 8785's
-        // own examples use `1E30`, which is a double, not an integer.
-        if integer && !is_safe_integer_literal(token) {
+        // own examples use `1E30`, which is a double, not an integer. One
+        // beyond ±(2^53-1) is accepted only when it is already the RFC 8785
+        // form of the double it denotes (module documentation).
+        if integer && !is_safe_integer_literal(token) && format_number(value) != token {
             return Err(out_of_range(JsonErrorKind::IntegerOutOfRange));
         }
         if value == 0.0 && mantissa_is_nonzero(token) {
@@ -847,11 +859,16 @@ mod tests {
                 "{bad}"
             );
         }
+        // Integers beyond ±(2^53-1) that canonicalization would rewrite.
         for bad in [
-            "9007199254740992",
-            "-9007199254740992",
+            "9007199254740993",
+            "-9007199254740993",
+            "9007199254740995",
+            "10000000000000001",
+            "2090024450918504960",
             "12345678901234567890",
             "123456789012345678901234567890",
+            "1000000000000000000000",
         ] {
             assert_eq!(
                 kind(&format!("{{\"n\":{bad}}}")),
@@ -872,11 +889,21 @@ mod tests {
         ] {
             assert!(parse(&format!("{{\"n\":{ok}}}")).is_ok(), "{ok}");
         }
-        // ECMA-262 writes a double from 2^53 to 10^21 as an integer, which
-        // this parser refuses as input (module documentation).
-        let big = parse(r#"{"n":-2.090024450918505e18}"#).unwrap().canonical();
-        assert_eq!(big, r#"{"n":-2090024450918505000}"#);
-        assert_eq!(kind(&big), JsonErrorKind::IntegerOutOfRange);
+        // ECMA-262 writes a double from 2^53 to 10^21 as an integer; that
+        // integer is accepted and is a fixed point (module documentation).
+        for (input, want) in [
+            (
+                r#"{"n":-2.090024450918505e18}"#,
+                r#"{"n":-2090024450918505000}"#,
+            ),
+            (r#"{"n":1e16}"#, r#"{"n":10000000000000000}"#),
+            (r#"{"n":9007199254740992}"#, r#"{"n":9007199254740992}"#),
+            (r#"{"n":1e20}"#, r#"{"n":100000000000000000000}"#),
+        ] {
+            let canonical = parse(input).unwrap().canonical();
+            assert_eq!(canonical, want, "{input}");
+            assert_eq!(parse(&canonical).unwrap().canonical(), want, "{input}");
+        }
         assert_eq!(parse(r#"{"n":-0}"#).unwrap().canonical(), r#"{"n":0}"#);
     }
 

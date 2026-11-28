@@ -5,7 +5,10 @@
 //! `ATENIA_TASK`, `ATENIA_TOOL`, `ATENIA_ACTION`, `ATENIA_RESULT`,
 //! `ATENIA_REASON`, `ATENIA_ARGS_DIGEST` and `ATENIA_CHECK` of ADR-0005, and
 //! two more: `ATENIA_OPERATION` (which method) and `ATENIA_CALLER_UID`.
-//! Fields that do not apply are left out. Arguments are never logged.
+//! A call to one of these methods that capd refuses once it knows the
+//! caller's uid is an entry too, with `ATENIA_RESULT=refused` and the
+//! error's catalog code as `ATENIA_REASON`. Fields that do not apply are
+//! left out. Arguments are never logged.
 //!
 //! The entries go through `tracing` with target `atenia_capd::audit`, which
 //! `atenia_common::logging` writes to the journal with each field as a

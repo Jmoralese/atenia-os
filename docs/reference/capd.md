@@ -49,8 +49,9 @@ Under a grant on your home, capd keeps some places out of reach
   `/usr/share/atenia/capd.toml` (for example `~/bin`), and paths outside your
   home. A write there always needs your decision.
 * **Always your decision**: writing a repository's `.git` entry, its
-  `config`, hooks or submodules, or a direnv file (`.envrc`, `.direnv/`) in a
-  granted project.
+  `config`, its `commondir` (which tells git where its configuration and
+  hooks are), its hooks or submodules, or a direnv file (`.envrc`,
+  `.direnv/`) in a granted project.
 
 A grant on a device on your local network, named by its address, also needs
 polkit; loopback, link-local and multicast addresses are refused.
@@ -108,7 +109,11 @@ not affected.
 ## Reading the audit trail
 
 Every grant, check, charge, approval, escalation, revocation and expiry is one
-journal entry. Arguments are never logged; the entry carries their SHA-256
+journal entry. So is every one of these calls that capd refuses, for example
+a check from a program other than taskd or from another user: its
+`ATENIA_RESULT` is `refused` and its `ATENIA_REASON` the error's code
+(`access_denied`, `invalid_argument`, `rate_limited`, ...). Arguments are
+never logged; the entry of a check that was evaluated carries their SHA-256
 digest.
 
 ```sh

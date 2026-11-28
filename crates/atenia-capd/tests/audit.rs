@@ -233,10 +233,36 @@ async fn every_operation_is_one_audit_record_without_arguments() {
         assert!(ops.contains(&want), "{want:?} missing from {ops:?}");
     }
 
-    // The fields of ADR-0005 on each check record.
+    // The three refused checks are records of their own, with the error's
+    // code and no digest: capd refused them before evaluating anything.
+    let refused: Vec<&Captured> = records
+        .iter()
+        .filter(|r| {
+            r.get("atenia_operation") == Some("check") && r.get("atenia_result") == Some("refused")
+        })
+        .collect();
+    let reasons: Vec<&str> = refused
+        .iter()
+        .map(|r| r.get("atenia_reason").unwrap_or("?"))
+        .collect();
+    assert_eq!(
+        reasons,
+        ["invalid_argument", "invalid_argument", "access_denied"]
+    );
+    for r in &refused {
+        assert_eq!(r.get("atenia_grant"), Some(g.as_str()), "{r:?}");
+        assert_eq!(r.get("atenia_task"), Some(common::task().as_str()), "{r:?}");
+        assert_eq!(r.get("atenia_tool"), Some("fs"), "{r:?}");
+        assert_eq!(r.get("atenia_action"), Some("read"), "{r:?}");
+        assert_eq!(r.get("atenia_args_digest"), None, "{r:?}");
+    }
+
+    // The fields of ADR-0005 on each evaluated check's record.
     let checks: Vec<&Captured> = records
         .iter()
-        .filter(|r| r.get("atenia_operation") == Some("check"))
+        .filter(|r| {
+            r.get("atenia_operation") == Some("check") && r.get("atenia_result") != Some("refused")
+        })
         .collect();
     assert_eq!(checks.len(), 3, "{checks:?}");
     for (c, response) in checks.iter().zip([&allowed, &denied, &pending]) {
@@ -318,4 +344,120 @@ async fn refused_calls_on_a_grant_are_audited() {
         })
         .count();
     assert_eq!(refused, 3, "{:?}", capture.audit());
+}
+
+/// The refusals of the other methods on a grant, and of the per-uid limit
+/// on pending approvals, are audited with the code the caller receives.
+#[tokio::test]
+async fn refused_charges_approvals_escalations_and_revocations_are_audited() {
+    let capture = Capture::default();
+    let _guard = tracing::subscriber::set_default(capture.clone());
+    let mut config = unlimited_rate();
+    config.limits.max_pending_approvals = 1;
+    let env = Env::with_config(config);
+    let g = env.issue().await;
+    let allowed = env.check(&g, "write", &format!("{PROJECT}/a")).await;
+    let pending = env
+        .check_as(TASKD, &g, "fs", "send", r#"{"to":"a"}"#)
+        .await
+        .unwrap();
+
+    // Over the pending-approval limit: a second needs_decision and an
+    // escalation.
+    assert!(
+        env.check_as(TASKD, &g, "fs", "send", r#"{"to":"b"}"#)
+            .await
+            .is_err()
+    );
+    assert!(
+        env.capd
+            .escalate(
+                caller(TASKD),
+                g.clone(),
+                allowed.check_id.clone(),
+                CheckEscalationReason::RepositoryInSubtree,
+            )
+            .await
+            .is_err()
+    );
+    // The wrong unit for each method.
+    assert!(
+        env.capd
+            .charge(caller(TASKD), g.clone(), ChargeAmounts::default())
+            .await
+            .is_err()
+    );
+    assert!(
+        env.capd
+            .record_approval(
+                caller(SHELL),
+                g.clone(),
+                pending.check_id.clone(),
+                decision()
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        env.capd
+            .escalate(
+                caller(IN_TASK),
+                g.clone(),
+                allowed.check_id.clone(),
+                CheckEscalationReason::RepositoryInSubtree,
+            )
+            .await
+            .is_err()
+    );
+    // Another uid, and a reason that is not a token.
+    assert!(
+        env.capd
+            .revoke(caller(common::OTHER_TASKD), g.clone(), String::new())
+            .await
+            .is_err()
+    );
+    assert!(
+        env.capd
+            .revoke(caller(TASKD), g.clone(), "Not A Token".into())
+            .await
+            .is_err()
+    );
+
+    let refused: Vec<(String, String, String)> = capture
+        .audit()
+        .iter()
+        .filter(|r| r.get("atenia_result") == Some("refused"))
+        .map(|r| {
+            assert_eq!(r.get("atenia_grant"), Some(g.as_str()), "{r:?}");
+            assert_eq!(r.get("atenia_task"), Some(common::task().as_str()), "{r:?}");
+            (
+                r.get("atenia_operation").unwrap_or("?").to_owned(),
+                r.get("atenia_reason").unwrap_or("?").to_owned(),
+                r.get("atenia_caller_uid").unwrap_or("?").to_owned(),
+            )
+        })
+        .collect();
+    let want: Vec<(String, String, String)> = [
+        ("check", "rate_limited", UID),
+        ("escalate", "rate_limited", UID),
+        ("charge", "access_denied", UID),
+        ("record_approval", "access_denied", UID),
+        ("escalate", "access_denied", UID),
+        ("revoke", "access_denied", common::OTHER_UID),
+        ("revoke", "invalid_argument", UID),
+    ]
+    .iter()
+    .map(|(o, r, u)| ((*o).to_owned(), (*r).to_owned(), u.to_string()))
+    .collect();
+    assert_eq!(refused, want);
+    // The refused second needs_decision names its tool and action.
+    let check = capture
+        .audit()
+        .into_iter()
+        .find(|r| {
+            r.get("atenia_operation") == Some("check") && r.get("atenia_result") == Some("refused")
+        })
+        .unwrap();
+    assert_eq!(check.get("atenia_tool"), Some("fs"));
+    assert_eq!(check.get("atenia_action"), Some("send"));
 }

@@ -1564,7 +1564,10 @@ async fn check_refuses_arguments_beyond_the_limits() {
         r#"{"to":"\ud800"}"#,
         r#"{"to":"\udfff\ud800"}"#,
         r#"{"to":"￾"}"#,
-        r#"{"to":"x","n":-9007199254740992}"#,
+        // Beyond -(2^53-1), and rewritten by canonicalization (to
+        // -9007199254740992), so refused.
+        r#"{"to":"x","n":-9007199254740993}"#,
+        r#"{"to":"x","n":12345678901234567890}"#,
         r#"{"to":"x","n":1e309}"#,
         r#"{"to":"x","n":NaN}"#,
         r#"{"to":"x","n":01}"#,

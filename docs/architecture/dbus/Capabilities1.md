@@ -96,7 +96,11 @@ Evaluates one call (ADR-0005, rules 1 to 7).
 * `arguments_json` is parsed strictly as I-JSON (RFC 7493): duplicate member
   names, invalid UTF-8, escaped lone surrogates or noncharacters, numbers
   outside the IEEE 754 double range, integers outside ±(2⁵³−1), nesting deeper
-  than 32 levels and more than 1 MiB are `InvalidArgument`. capd then
+  than 32 levels and more than 1 MiB are `InvalidArgument`. One exception
+  keeps `canonical_arguments` acceptable to `Check` itself: an integer outside
+  ±(2⁵³−1) that is already the RFC 8785 form of its value (as `1e16` is
+  written `10000000000000000`) is accepted, because canonicalization leaves
+  it unchanged; any other, such as `9007199254740993`, is refused. capd then
   canonicalizes it (RFC 8785), computes `args_digest`, and extracts the
   resources itself with the manifest's JSON pointers. It never accepts a digest
   or a resource list from the caller.
@@ -297,7 +301,10 @@ the fields listed in ADR-0005 (`ATENIA_GRANT`, `ATENIA_TASK`, `ATENIA_TOOL`,
 `ATENIA_ACTION`, `ATENIA_RESULT`, `ATENIA_REASON`, `ATENIA_ARGS_DIGEST`,
 `ATENIA_CHECK`), plus `ATENIA_OPERATION` (the method, or `expire`,
 `exhaust` and `rate_limit`) and `ATENIA_CALLER_UID`. Fields that do not
-apply are absent. A refused `Issue` and a refused call over the rate limit
-are audited too. Arguments are never logged. A reader trusts an entry when
+apply are absent. Every call to a method other than `Get` and `List` that
+capd refuses once it knows the caller's uid is audited too, with
+`ATENIA_RESULT=refused` and the error's catalog code (or the more specific
+`rate_limited` or `too_many_grants`) as `ATENIA_REASON`; a call over the rate
+limit is one `rate_limit` entry. Arguments are never logged. A reader trusts an entry when
 the journal's own fields say it came from capd (`_SYSTEMD_UNIT=atenia-capd.service`
 and the `_UID` of `atenia-capd`), which no client can set.

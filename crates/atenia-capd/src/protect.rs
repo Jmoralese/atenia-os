@@ -6,8 +6,9 @@
 //! * **Tier 2, protected by default and grantable only by name** with polkit:
 //!   every hidden entry directly in the home, the four XDG base directories
 //!   and `~/.local`, and the entries of the vendor and administrator lists.
-//! * **Tier 3**: `.git` entries and what lies below them that git runs or
-//!   reads as configuration, `.envrc` and `.direnv`, at any depth.
+//! * **Tier 3**: `.git` entries and what lies below them that git runs,
+//!   reads as configuration or follows to its configuration (`commondir`),
+//!   `.envrc` and `.direnv`, at any depth.
 //!
 //! capd computes the tier-1 and tier-2 lists of a grant once, at `Issue`,
 //! from the owner's home directory in the user database, the defaults of
@@ -217,7 +218,12 @@ impl Protected {
 /// execution point (ADR-0005 tier 3), compared lexically, component by
 /// component: an entry named `.git`, `.envrc` or `.direnv`, anything below
 /// `.direnv`, and below a `.git` component `config`, `config.worktree`,
-/// `hooks/`, `info/attributes`, `modules/` and `worktrees/`.
+/// `commondir`, `hooks/`, `info/attributes`, `modules/` and `worktrees/`.
+///
+/// `commondir` is not in ADR-0005's list but follows its rule: git reads it
+/// in every repository and takes `config` and `hooks/` from the directory
+/// it names (gitrepository-layout(5)), so a write to it can point git at a
+/// project directory holding a `config` with `core.fsmonitor`.
 #[must_use]
 pub fn is_execution_point(path: &GrantPath) -> bool {
     let parts: Vec<&str> = path.components().collect();
@@ -228,7 +234,7 @@ pub fn is_execution_point(path: &GrantPath) -> bool {
                 let rest = &parts[i + 1..];
                 if matches!(
                     rest,
-                    [] | ["config" | "config.worktree"]
+                    [] | ["config" | "config.worktree" | "commondir"]
                         | ["hooks" | "modules" | "worktrees", ..]
                         | ["info", "attributes", ..]
                 ) {
@@ -353,6 +359,7 @@ mod tests {
             "/home/ana/src/app/.git",
             "/home/ana/src/app/.git/config",
             "/home/ana/src/app/.git/config.worktree",
+            "/home/ana/src/app/.git/commondir",
             "/home/ana/src/app/.git/hooks/pre-commit",
             "/home/ana/src/app/.git/hooks",
             "/home/ana/src/app/.git/info/attributes",

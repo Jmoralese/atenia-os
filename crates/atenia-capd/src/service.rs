@@ -116,9 +116,41 @@ fn state_error(state: GrantState) -> Option<Error> {
     }
 }
 
-/// `PolicyDenied` with the catalog code first in its message.
-fn policy_denied(code: Code, detail: &str) -> Error {
-    Error::PolicyDenied(format!("{}: {detail}", code.name()))
+/// A call capd refused: the error the caller receives and the catalog code
+/// its audit record names.
+#[derive(Debug)]
+struct Refusal {
+    error: Error,
+    reason: &'static str,
+}
+
+impl From<Error> for Refusal {
+    fn from(error: Error) -> Self {
+        // Every error capd itself returns has a catalog code; only an error
+        // of the D-Bus layer has none.
+        let reason = error.code().map_or("dbus_error", Code::name);
+        Self { error, reason }
+    }
+}
+
+/// `PolicyDenied` with the catalog code first in its message, and that code
+/// as the reason of the audit record.
+fn policy_denied(code: Code, detail: &str) -> Refusal {
+    Refusal {
+        error: Error::PolicyDenied(format!("{}: {detail}", code.name())),
+        reason: code.name(),
+    }
+}
+
+/// What the audit record of a refused call names besides its operation,
+/// caller and reason. Nothing here comes from the call's arguments.
+#[derive(Debug, Default, Clone, Copy)]
+struct About<'a> {
+    grant: Option<&'a GrantId>,
+    task: Option<&'a TaskId>,
+    tool: Option<&'a str>,
+    action: Option<&'a str>,
+    check: Option<&'a CheckId>,
 }
 
 impl<I: Identify, A: Authorize> Capd<I, A> {
@@ -182,9 +214,43 @@ impl<I: Identify, A: Authorize> Capd<I, A> {
             return Err(policy_denied(
                 Code::RateLimited,
                 "too many calls to capd in one second from this uid",
-            ));
+            )
+            .error);
         }
         Ok(id)
+    }
+
+    /// Writes the audit record of a call refused after its caller was
+    /// identified (threat model C32, ADV-AUD-01): an attempt on a grant from
+    /// another unit, a task slice or another uid is an operation on capd too.
+    /// The record names the grant's task when the grant exists, even when
+    /// the caller may not see it.
+    fn audit_refused(&self, operation: &str, uid: u32, about: About<'_>, refusal: &Refusal) {
+        let looked_up = match (about.task, about.grant) {
+            (None, Some(grant)) => self.task_of(grant),
+            _ => None,
+        };
+        audit::write(&Record {
+            operation,
+            caller_uid: Some(uid),
+            grant: about.grant.map(GrantId::as_str),
+            task: about.task.or(looked_up.as_ref()).map(TaskId::as_str),
+            tool: about.tool,
+            action: about.action,
+            result: "refused",
+            reason: Some(refusal.reason),
+            args_digest: None,
+            check: about.check.map(CheckId::as_str),
+        });
+    }
+
+    /// The task of a stored grant, for an audit record; `None` when the
+    /// grant does not exist or the store cannot be read.
+    fn task_of(&self, grant: &GrantId) -> Option<TaskId> {
+        let mut store = self.store();
+        let tx = store.transaction().ok()?;
+        let record = tx.grant(grant).ok()??;
+        Some(record.grant.task_id)
     }
 
     /// Sends `GrantStateChanged` to the grant's taskd.
@@ -324,26 +390,17 @@ fn is_reason_token(s: &str) -> bool {
         })
 }
 
-impl<I: Identify, A: Authorize> Capabilities1Service for Capd<I, A> {
-    async fn issue(
+/// The methods that act on authority, each refusing with a [`Refusal`] that
+/// the D-Bus method of the same name audits.
+impl<I: Identify, A: Authorize> Capd<I, A> {
+    async fn issue_call(
         &self,
-        caller: Caller,
-        task_id: TaskId,
+        id: &Identity,
+        task_id: &TaskId,
         request: GrantRequest,
         options: IssueOptions,
-    ) -> Result<GrantId, Error> {
-        let id = self.caller(&caller).await?;
-        require(&id, id.uid, Unit::Taskd)?;
-        let refuse = |reason: &str| {
-            audit::write(&Record {
-                operation: "issue",
-                caller_uid: Some(id.uid),
-                task: Some(task_id.as_str()),
-                result: "refused",
-                reason: Some(reason),
-                ..Record::default()
-            });
-        };
+    ) -> Result<GrantId, Refusal> {
+        require(id, id.uid, Unit::Taskd)?;
         let home = (self.home_of)(id.uid).ok_or_else(|| {
             Error::Unavailable(format!(
                 "uid {} has no home directory in the user database",
@@ -353,14 +410,8 @@ impl<I: Identify, A: Authorize> Capabilities1Service for Capd<I, A> {
         let manifests = self.manifests();
         let plan = match policy::validate_issue(&request, &home, &self.config, &manifests) {
             Ok(p) => p,
-            Err(IssueError::Invalid(m)) => {
-                refuse(Code::InvalidArgument.name());
-                return Err(Error::InvalidArgument(m));
-            }
-            Err(IssueError::Policy(m)) => {
-                refuse(Code::PolicyDenied.name());
-                return Err(Error::PolicyDenied(m));
-            }
+            Err(IssueError::Invalid(m)) => return Err(Error::InvalidArgument(m).into()),
+            Err(IssueError::Policy(m)) => return Err(Error::PolicyDenied(m).into()),
         };
         let privileged = !plan.privileged.is_empty();
         if privileged
@@ -369,12 +420,12 @@ impl<I: Identify, A: Authorize> Capabilities1Service for Capd<I, A> {
                 .authorize(&id.sender, options.interactive)
                 .await
         {
-            refuse(Code::AccessDenied.name());
             return Err(denied(format!(
                 "privileged scope not authorized by polkit ({}): {}",
                 atenia_proto::dbus::capabilities::POLKIT_GRANT_PRIVILEGED,
                 plan.privileged.join("; ")
-            )));
+            ))
+            .into());
         }
         let now = self.now()?;
         let expires_at = request
@@ -406,7 +457,6 @@ impl<I: Identify, A: Authorize> Capabilities1Service for Capd<I, A> {
             let tx = store.transaction().map_err(|e| unavailable(&e))?;
             let active = tx.active_grants(id.uid, now).map_err(|e| unavailable(&e))?;
             if active >= self.config.limits.max_active_grants {
-                refuse(Code::TooManyGrants.name());
                 return Err(policy_denied(
                     Code::TooManyGrants,
                     &format!("uid {} already has {active} active grants", id.uid),
@@ -428,8 +478,11 @@ impl<I: Identify, A: Authorize> Capabilities1Service for Capd<I, A> {
     }
 
     #[allow(clippy::too_many_lines, reason = "one transaction, read in order")]
-    async fn check(&self, caller: Caller, request: CheckRequest) -> Result<CheckResponse, Error> {
-        let id = self.caller(&caller).await?;
+    async fn check_call(
+        &self,
+        id: &Identity,
+        request: CheckRequest,
+    ) -> Result<CheckResponse, Refusal> {
         let cap = &request.capability;
         let unit = if cap.tool.as_str() == ToolId::MODEL {
             Unit::Routerd
@@ -445,11 +498,11 @@ impl<I: Identify, A: Authorize> Capabilities1Service for Capd<I, A> {
             let mut store = self.store();
             let tx = store.transaction().map_err(|e| unavailable(&e))?;
             let (mut record, expired_now) = Self::load(&tx, &request.grant_id, id.uid, now)?;
-            require(&id, record.grant.owner_uid, unit)?;
+            require(id, record.grant.owner_uid, unit)?;
 
             let arguments = ijson::parse(&request.arguments_json).map_err(Error::invalid)?;
             if !arguments.is_object() {
-                return Err(Error::invalid("tool arguments must be a JSON object"));
+                return Err(Error::invalid("tool arguments must be a JSON object").into());
             }
             let target = policy::target(&manifests, cap, &arguments).map_err(Error::invalid)?;
             let paths = match target {
@@ -575,26 +628,25 @@ impl<I: Identify, A: Authorize> Capabilities1Service for Capd<I, A> {
         Ok(response)
     }
 
-    async fn charge(
+    async fn charge_call(
         &self,
-        caller: Caller,
-        grant_id: GrantId,
+        id: &Identity,
+        grant_id: &GrantId,
         amounts: ChargeAmounts,
-    ) -> Result<(), Error> {
-        let id = self.caller(&caller).await?;
+    ) -> Result<(), Refusal> {
         let now = self.now()?;
         let (record, exhausted, expired_now) = {
             let mut store = self.store();
             let tx = store.transaction().map_err(|e| unavailable(&e))?;
-            let (mut record, expired_now) = Self::load(&tx, &grant_id, id.uid, now)?;
-            require(&id, record.grant.owner_uid, Unit::Routerd)?;
+            let (mut record, expired_now) = Self::load(&tx, grant_id, id.uid, now)?;
+            require(id, record.grant.owner_uid, Unit::Routerd)?;
             if expired_now {
                 tx.update_grant(&record).map_err(|e| unavailable(&e))?;
                 tx.commit().map_err(|e| unavailable(&e))?;
                 (record, false, true)
             } else {
                 if let Some(e) = state_error(record.grant.state) {
-                    return Err(e);
+                    return Err(e.into());
                 }
                 let u = &mut record.grant.usage;
                 u.input_tokens = u.input_tokens.saturating_add(amounts.input_tokens);
@@ -616,7 +668,7 @@ impl<I: Identify, A: Authorize> Capabilities1Service for Capd<I, A> {
         if expired_now {
             audit_state(None, "expire", &record.grant, Code::Expired.name());
             self.signal(&record, Code::Expired.name()).await;
-            return Err(Error::Expired("the grant has expired".into()));
+            return Err(Error::Expired("the grant has expired".into()).into());
         }
         let reason = format!(
             "input_tokens={},output_tokens={},money_micros={}",
@@ -638,27 +690,26 @@ impl<I: Identify, A: Authorize> Capabilities1Service for Capd<I, A> {
         Ok(())
     }
 
-    async fn record_approval(
+    fn record_approval_call(
         &self,
-        caller: Caller,
-        grant_id: GrantId,
-        check_id: CheckId,
-        decision_id: DecisionId,
-    ) -> Result<(), Error> {
-        let id = self.caller(&caller).await?;
+        id: &Identity,
+        grant_id: &GrantId,
+        check_id: &CheckId,
+        decision_id: &DecisionId,
+    ) -> Result<(), Refusal> {
         let now = self.now()?;
         let record = {
             let mut store = self.store();
             let tx = store.transaction().map_err(|e| unavailable(&e))?;
-            let (record, _) = Self::load(&tx, &grant_id, id.uid, now)?;
-            require(&id, record.grant.owner_uid, Unit::Taskd)?;
+            let (record, _) = Self::load(&tx, grant_id, id.uid, now)?;
+            require(id, record.grant.owner_uid, Unit::Taskd)?;
             if let Some(e) = state_error(record.grant.state) {
-                return Err(e);
+                return Err(e.into());
             }
             let mut check = tx
-                .check(&check_id)
+                .check(check_id)
                 .map_err(|e| unavailable(&e))?
-                .filter(|c| c.grant_id == grant_id && c.kind == CheckKind::Pending)
+                .filter(|c| c.grant_id == *grant_id && c.kind == CheckKind::Pending)
                 .ok_or_else(|| {
                     Error::invalid("check_id is not a pending needs_decision of this grant")
                 })?;
@@ -682,28 +733,27 @@ impl<I: Identify, A: Authorize> Capabilities1Service for Capd<I, A> {
         Ok(())
     }
 
-    async fn escalate(
+    fn escalate_call(
         &self,
-        caller: Caller,
-        grant_id: GrantId,
-        check_id: CheckId,
+        id: &Identity,
+        grant_id: &GrantId,
+        check_id: &CheckId,
         reason: CheckEscalationReason,
-    ) -> Result<(), Error> {
-        let id = self.caller(&caller).await?;
+    ) -> Result<(), Refusal> {
         let now = self.now()?;
         let record = {
             let mut store = self.store();
             let tx = store.transaction().map_err(|e| unavailable(&e))?;
-            let (record, _) = Self::load(&tx, &grant_id, id.uid, now)?;
-            require(&id, record.grant.owner_uid, Unit::Taskd)?;
+            let (record, _) = Self::load(&tx, grant_id, id.uid, now)?;
+            require(id, record.grant.owner_uid, Unit::Taskd)?;
             if let Some(e) = state_error(record.grant.state) {
-                return Err(e);
+                return Err(e.into());
             }
             let mut check = tx
-                .check(&check_id)
+                .check(check_id)
                 .map_err(|e| unavailable(&e))?
                 .filter(|c| {
-                    c.grant_id == grant_id
+                    c.grant_id == *grant_id
                         && c.kind == CheckKind::Allow
                         && !c.exact_match
                         && !c.escalated
@@ -748,22 +798,27 @@ impl<I: Identify, A: Authorize> Capabilities1Service for Capd<I, A> {
         Ok(())
     }
 
-    async fn revoke(&self, caller: Caller, grant_id: GrantId, reason: String) -> Result<(), Error> {
-        let id = self.caller(&caller).await?;
-        if !is_reason_token(&reason) {
+    async fn revoke_call(
+        &self,
+        id: &Identity,
+        grant_id: &GrantId,
+        reason: &str,
+    ) -> Result<(), Refusal> {
+        if !is_reason_token(reason) {
             return Err(Error::invalid(
                 "a revoke reason is at most 64 characters of a-z, 0-9, '_', '.' and '-'",
-            ));
+            )
+            .into());
         }
         let now = self.now()?;
         let (record, changed) = {
             let mut store = self.store();
             let tx = store.transaction().map_err(|e| unavailable(&e))?;
-            let (mut record, expired_now) = Self::load(&tx, &grant_id, id.uid, now)?;
+            let (mut record, expired_now) = Self::load(&tx, grant_id, id.uid, now)?;
             // Only the owner revokes, from any of its processes, including
             // in-task ones: reducing authority is always safe.
             if record.grant.owner_uid != id.uid {
-                return Err(denied("the grant belongs to another user"));
+                return Err(denied("the grant belongs to another user").into());
             }
             let changed = record.grant.state == GrantState::Active;
             if changed {
@@ -775,11 +830,7 @@ impl<I: Identify, A: Authorize> Capabilities1Service for Capd<I, A> {
             tx.commit().map_err(|e| unavailable(&e))?;
             (record, changed)
         };
-        let reason = if reason.is_empty() {
-            "revoked"
-        } else {
-            reason.as_str()
-        };
+        let reason = if reason.is_empty() { "revoked" } else { reason };
         audit::write(&Record {
             operation: "revoke",
             caller_uid: Some(id.uid),
@@ -797,6 +848,121 @@ impl<I: Identify, A: Authorize> Capabilities1Service for Capd<I, A> {
             self.signal(&record, reason).await;
         }
         Ok(())
+    }
+}
+
+/// Every method but `Get` and `List` (which only read) audits what it
+/// refuses after identifying the caller ([`Capd::audit_refused`]); a refusal
+/// by the per-uid call rate is audited by [`Capd::caller`] as `rate_limit`.
+impl<I: Identify, A: Authorize> Capabilities1Service for Capd<I, A> {
+    async fn issue(
+        &self,
+        caller: Caller,
+        task_id: TaskId,
+        request: GrantRequest,
+        options: IssueOptions,
+    ) -> Result<GrantId, Error> {
+        let id = self.caller(&caller).await?;
+        self.issue_call(&id, &task_id, request, options)
+            .await
+            .map_err(|r| {
+                let about = About {
+                    task: Some(&task_id),
+                    ..About::default()
+                };
+                self.audit_refused("issue", id.uid, about, &r);
+                r.error
+            })
+    }
+
+    async fn check(&self, caller: Caller, request: CheckRequest) -> Result<CheckResponse, Error> {
+        let id = self.caller(&caller).await?;
+        let grant = request.grant_id.clone();
+        let tool = request.capability.tool.clone();
+        let action = request.capability.action.clone();
+        self.check_call(&id, request).await.map_err(|r| {
+            let about = About {
+                grant: Some(&grant),
+                tool: Some(tool.as_str()),
+                action: Some(action.as_str()),
+                ..About::default()
+            };
+            self.audit_refused("check", id.uid, about, &r);
+            r.error
+        })
+    }
+
+    async fn charge(
+        &self,
+        caller: Caller,
+        grant_id: GrantId,
+        amounts: ChargeAmounts,
+    ) -> Result<(), Error> {
+        let id = self.caller(&caller).await?;
+        self.charge_call(&id, &grant_id, amounts)
+            .await
+            .map_err(|r| {
+                let about = About {
+                    grant: Some(&grant_id),
+                    ..About::default()
+                };
+                self.audit_refused("charge", id.uid, about, &r);
+                r.error
+            })
+    }
+
+    async fn record_approval(
+        &self,
+        caller: Caller,
+        grant_id: GrantId,
+        check_id: CheckId,
+        decision_id: DecisionId,
+    ) -> Result<(), Error> {
+        let id = self.caller(&caller).await?;
+        self.record_approval_call(&id, &grant_id, &check_id, &decision_id)
+            .map_err(|r| {
+                let about = About {
+                    grant: Some(&grant_id),
+                    check: Some(&check_id),
+                    ..About::default()
+                };
+                self.audit_refused("record_approval", id.uid, about, &r);
+                r.error
+            })
+    }
+
+    async fn escalate(
+        &self,
+        caller: Caller,
+        grant_id: GrantId,
+        check_id: CheckId,
+        reason: CheckEscalationReason,
+    ) -> Result<(), Error> {
+        let id = self.caller(&caller).await?;
+        self.escalate_call(&id, &grant_id, &check_id, reason)
+            .map_err(|r| {
+                let about = About {
+                    grant: Some(&grant_id),
+                    check: Some(&check_id),
+                    ..About::default()
+                };
+                self.audit_refused("escalate", id.uid, about, &r);
+                r.error
+            })
+    }
+
+    async fn revoke(&self, caller: Caller, grant_id: GrantId, reason: String) -> Result<(), Error> {
+        let id = self.caller(&caller).await?;
+        self.revoke_call(&id, &grant_id, &reason)
+            .await
+            .map_err(|r| {
+                let about = About {
+                    grant: Some(&grant_id),
+                    ..About::default()
+                };
+                self.audit_refused("revoke", id.uid, about, &r);
+                r.error
+            })
     }
 
     async fn get(&self, caller: Caller, grant_id: GrantId) -> Result<Grant, Error> {

@@ -1,8 +1,8 @@
 # atenia-capd on the live ISO (T019): the bus starts the hardened unit on the
 # first call; a grant is issued and checked from a unit named
 # atenia-taskd.service in a person's user manager; another unit, a task's
-# slice and root are refused; every check is in the journal with the audit
-# fields of ADR-0005 and no arguments; the grant store is readable by capd
+# slice and root are refused; every check, and every refused call, is in the
+# journal with the audit fields of ADR-0005 and no arguments; the grant store is readable by capd
 # alone. Run it with
 #   scripts/dev.sh vm tests/vm/scenarios/capd.toml
 # after scripts/dev.sh packages and scripts/dev.sh iso. See tests/vm/README.md.
@@ -178,10 +178,12 @@ journalctl _UID=1000 ATENIA_GRANT="$g" -o cat | wc -l'''
 expect_stdout = '^2\n1\n1$'
 
 [[step]]
+# The three refused checks (another unit, root, a task's slice) are records
+# too, with the error's code and without a digest (threat model C32).
 name = "every check is in the journal with the audit fields, from capd's unit and user"
 run = '''g=$(sed -n 's/^s "\(.*\)"$/\1/p' /run/capd-grant); u=$(id -u atenia-capd)
 journalctl _SYSTEMD_UNIT=atenia-capd.service _UID="$u" ATENIA_GRANT="$g" -o verbose --output-fields=ATENIA_OPERATION,ATENIA_RESULT,ATENIA_REASON,ATENIA_TOOL,ATENIA_ACTION,ATENIA_TASK,ATENIA_ARGS_DIGEST,ATENIA_CHECK | awk '/^ +ATENIA_/ { sub(/^ +/, ""); sub(/=[0-9a-f]{64}$/, "=<digest>"); sub(/CHECK=[0-9a-z]{26}$/, "CHECK=<id>"); print }' | LC_ALL=C sort | uniq -c | awk '{ print $2 "x" $1 }' | paste -sd' ' '''
-expect_stdout = '^ATENIA_ACTION=readx3 ATENIA_ARGS_DIGEST=<digest>x3 ATENIA_CHECK=<id>x3 ATENIA_OPERATION=checkx3 ATENIA_OPERATION=issuex1 ATENIA_OPERATION=revokex1 ATENIA_REASON=ordinaryx1 ATENIA_REASON=out_of_scopex1 ATENIA_REASON=revokedx1 ATENIA_REASON=task_endedx1 ATENIA_RESULT=allowx1 ATENIA_RESULT=denyx2 ATENIA_RESULT=okx2 ATENIA_TASK=01jdq3v6m8x9k2c4t7w0yzab5ex5 ATENIA_TOOL=fsx3$'
+expect_stdout = '^ATENIA_ACTION=readx6 ATENIA_ARGS_DIGEST=<digest>x3 ATENIA_CHECK=<id>x3 ATENIA_OPERATION=checkx6 ATENIA_OPERATION=issuex1 ATENIA_OPERATION=revokex1 ATENIA_REASON=access_deniedx3 ATENIA_REASON=ordinaryx1 ATENIA_REASON=out_of_scopex1 ATENIA_REASON=revokedx1 ATENIA_REASON=task_endedx1 ATENIA_RESULT=allowx1 ATENIA_RESULT=denyx2 ATENIA_RESULT=okx2 ATENIA_RESULT=refusedx3 ATENIA_TASK=01jdq3v6m8x9k2c4t7w0yzab5ex8 ATENIA_TOOL=fsx6$'
 
 [[step]]
 name = "no arguments are logged"
@@ -203,16 +205,20 @@ timeout_s = 30
 
 # ADV-LOC-02 (threat model C23): another uid, with a shell of its own, can
 # neither read, check nor revoke the person's grant, and lists none of it.
+# The refused Check and Revoke are in the journal under the other uid
+# (ADV-AUD-01, ADV-GRT-02); Get and List only read and are not audited.
 [[step]]
 name = "another uid cannot read, check, revoke or list the person's grants"
-run = '''g=$(sed -n 's/^s "\(.*\)"$/\1/p' /run/capd-grant)
+run = '''g=$(sed -n 's/^s "\(.*\)"$/\1/p' /run/capd-grant); u=$(id -u atenia-capd)
 id -u other >/dev/null 2>&1 || useradd -m -u 1001 other
 call() { runuser -u other -- busctl --system call org.atenia.Capabilities1 /org/atenia/Capabilities1 org.atenia.Capabilities1 "$@" 2>&1; }
 call Get s "$g" | grep -o 'the grant belongs to another user' || echo "get: not refused"
 call Check "ssss(ss)" "$g" fs read '{"path":"/home/tester/src/app/README"}' untrusted private | grep -o 'the grant belongs to another user' || echo "check: not refused"
 call Revoke ss "$g" "" | grep -o 'the grant belongs to another user' || echo "revoke: not refused"
-call List su "" 0'''
-expect_stdout = '^the grant belongs to another user\nthe grant belongs to another user\nthe grant belongs to another user\na\(ssstt\)s 0 ""$'
+call List su "" 0
+sleep 1
+journalctl _SYSTEMD_UNIT=atenia-capd.service _UID="$u" ATENIA_GRANT="$g" ATENIA_CALLER_UID=1001 -o verbose --output-fields=ATENIA_OPERATION,ATENIA_RESULT,ATENIA_REASON | awk '/^ +ATENIA_/ { sub(/^ +/, ""); print }' | LC_ALL=C sort | uniq -c | awk '{ print $2 "x" $1 }' | paste -sd' ' '''
+expect_stdout = '^the grant belongs to another user\nthe grant belongs to another user\nthe grant belongs to another user\na\(ssstt\)s 0 ""\nATENIA_OPERATION=checkx1 ATENIA_OPERATION=revokex1 ATENIA_REASON=access_deniedx2 ATENIA_RESULT=refusedx2$'
 timeout_s = 60
 
 # A second grant for the steps below: a write to a repository execution
