@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE node PUBLIC "-//freedesktop//DTD D-BUS Object Introspection 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/introspect.dtd">
+<!--
+  org.atenia.Decisions1: the decisions waiting for the person (atenia-taskd).
+  Bus: session. Name: org.atenia.Decisions1. Object: /org/atenia/Decisions1,
+  which also implements org.freedesktop.DBus.ObjectManager; decisions are
+  objects at /org/atenia/Decisions1/decision/<id> (org.atenia.Decision1).
+  Semantics: docs/architecture/dbus/Decisions1.md.
+  Rust: atenia_proto::dbus::decisions.
+-->
+<node>
+  <interface name="org.atenia.Decisions1">
+    <!-- Decisions, newest first: (path, id, task_id, kind, state, irreversible). -->
+    <method name="List">
+      <arg name="states" type="as" direction="in"/>
+      <arg name="cursor" type="s" direction="in"/>
+      <arg name="limit" type="u" direction="in"/>
+      <arg name="decisions" type="a(ossssb)" direction="out"/>
+      <arg name="next_cursor" type="s" direction="out"/>
+    </method>
+    <property name="PendingCount" type="u" access="read"/>
+    <property name="Version" type="u" access="read">
+      <annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="const"/>
+    </property>
+  </interface>
+</node>

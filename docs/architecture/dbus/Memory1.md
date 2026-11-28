@@ -49,11 +49,15 @@ ListEntities(in s kind, in s cursor, in u limit,
              out a(sss) entities, out s next_cursor)
 ```
 
-`(entity_id, kind, name)`.
+`(entity_id, kind, name)`. Entity kinds are `person`, `project`, `document`
+and `decision` (the entities of T026); any other kind is `InvalidArgument`.
 
 ```
 CreateEntity(in s kind, in s name, in a{sv} metadata, out s entity_id)
 ```
+
+Revision 1 defines no `metadata` keys, so any key is `InvalidArgument`; the
+argument exists for compatible additions.
 
 ```
 Forget(in as fact_ids)

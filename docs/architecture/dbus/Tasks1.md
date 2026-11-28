@@ -9,8 +9,9 @@
 
 ## Task states
 
-The authoritative state machine (every legal transition, with tests) is T010's.
-This draft fixes the names:
+The authoritative state machine is `atenia_proto::task::TaskState` (T010);
+`crates/atenia-proto/tests/state_machine.rs` checks every ordered pair of
+states against the transitions below.
 
 | State | Meaning | Final |
 |---|---|---|
@@ -26,7 +27,27 @@ This draft fixes the names:
 | `budget_exhausted` | Steps, tokens or money used up. | yes |
 | `interrupted` | taskd or the session stopped while it ran; can be resumed. | no |
 
-Undo does not change the state; it is reported by the `Undo` property.
+Legal transitions; every other one, including a state to itself, is refused
+with `IllegalTransition`:
+
+| From | To |
+|---|---|
+| `created` | `planning`, `failed`, `cancelled` |
+| `planning` | `awaiting_approval`, `failed`, `cancelled`, `timed_out`, `interrupted` |
+| `awaiting_approval` | `running`, `failed`, `cancelled` |
+| `running` | `awaiting_approval`, `waiting_decision`, `done`, `failed`, `cancelled`, `timed_out`, `budget_exhausted`, `interrupted` |
+| `waiting_decision` | `running`, `failed`, `cancelled`, `interrupted` |
+| `interrupted` | `planning`, `running`, `failed`, `cancelled` |
+| final states | none |
+
+`running` is reached only after approval (`awaiting_approval`), an answered
+decision (`waiting_decision`) or a resume (`interrupted`); `running` goes back
+to `awaiting_approval` when the agent asks for a wider grant. A task waiting
+for the person has no wall-time budget running, so `awaiting_approval` and
+`waiting_decision` cannot time out; a pending decision that expires fails the
+task (`decision_expired`). `interrupted` resumes to the phase it was in.
+
+Undo does not change the state; it is reported by the `UndoState` property.
 
 ## Interface `org.atenia.Tasks1` (root object)
 
@@ -98,7 +119,7 @@ only one match rule. Also reflected in the task object's `State` property.
 | `Usage` | `a{sv}` | Same keys, amounts used so far. Emits `PropertiesChanged` at most once per second. |
 | `Labels` | `(ss)` | Context label (integrity, confidentiality), ADR-0012. |
 | `PendingDecisions` | `ao` | Paths of pending decisions for this task. |
-| `Undo` | `s` | `unavailable`, `available`, `in_progress`, `done`, `partial`, `conflict`. |
+| `UndoState` | `s` | `unavailable`, `available`, `in_progress`, `done`, `partial`, `conflict`. Named `UndoState` so that it does not share its name with the `Undo` method: in zbus both are methods of one Rust impl, which cannot share a name. |
 | `Units` | `a{ss}` | `slice`, `agent`, `tools` unit names while running (for administrators). |
 
 ### Methods
@@ -120,7 +141,7 @@ Restarts an `interrupted` task from its stored state. Errors: `IllegalTransition
 Undo(in a{sv} options)
 ```
 
-Starts undo (ADR-0009). Returns at once; progress via the `Undo` property. A
+Starts undo (ADR-0009). Returns at once; progress via the `UndoState` property. A
 conflict creates a decision of kind `undo_conflict`. Options: `dry_run` `b`
 (fills the trace with what would be restored, changes nothing). Errors:
 `IllegalTransition` (task not final), `Unavailable` (nothing to undo).
