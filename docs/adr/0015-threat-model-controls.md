@@ -4,13 +4,14 @@ date: 2026-11-28
 decision-makers: architect agent (T003 threat model; security review required)
 ---
 
-# ADR-0014: Controls added by the threat model
+# ADR-0015: Controls added by the threat model
 
 ## Context and Problem Statement
 
 The threat model ([docs/security/THREAT_MODEL.md](../security/THREAT_MODEL.md),
 T003) walks every component of OVERVIEW §3 with STRIDE and every actor of the
-backlog. Most threats are met by ADR-0003 to ADR-0012. Ten are not: four were
+backlog. Most threats are met by ADR-0003 to ADR-0012 and by ADR-0014 (serial
+autologin only on test images). Ten are not: four were
 raised in the review of T002 and recorded as follow-up issues #6 to #9, and six
 were found while writing the threat model. Each needs a decision before the
 task that implements the component starts, so that T025 has something exact to

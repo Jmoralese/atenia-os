@@ -7,7 +7,7 @@ of those tests exists yet. Until T025 publishes its coverage table, no control
 in this document is a demonstrated security property.
 
 This document covers the system described in
-[OVERVIEW.md](../architecture/OVERVIEW.md) and ADR-0001 to ADR-0014. When an
+[OVERVIEW.md](../architecture/OVERVIEW.md) and ADR-0001 to ADR-0015. When an
 ADR and this file disagree, the ADR wins and this file is updated.
 
 * [1. Method](#1-method)
@@ -148,7 +148,7 @@ and the T025 case that will attack it (§10). "Implemented by" lists the task
 that builds the mechanism; the confirmation tests of each ADR are in that task.
 Controls C10, C11, C20, C27 (in part), C33, C40, C43, C44, C47, C54 and C57 are
 new in this threat model and decided in
-[ADR-0014](../adr/0014-threat-model-controls.md).
+[ADR-0015](../adr/0015-threat-model-controls.md).
 
 ### Containment of task units
 
@@ -163,8 +163,8 @@ new in this threat model and decided in
 | C07 | Budget limits on the slice and units: `MemoryMax=`, `MemoryHigh=`, `CPUQuota=`, `TasksMax=`, `RuntimeMaxSec=`; tools and egress units are bound to the agent unit; cancelling stops the whole slice. | ADR-0004 | T013 | ADV-BUD-02 |
 | C08 | The tools unit never joins the host network namespace, binds exactly the grant's roots, and `atenia-sandbox-exec` checks each root's `(st_dev, st_ino)` against the grant before the toolhost runs. | ADR-0004, ADR-0005 | T013 | ADV-ESC-07 |
 | C09 | Protected paths below a grant root are masked in the tools unit and again in every tool sandbox; their ancestors are mount points, so they cannot be renamed away; a home root is never bound itself, only its non-hidden, non-protected entries. | ADR-0004, ADR-0005, ADR-0006 | T013, T020 | ADV-ESC-08 |
-| C10 | Only `NETLINK_ROUTE` netlink sockets in the tools unit (seccomp argument filter installed by `atenia-sandbox-exec`). | ADR-0014 §2 | T013 | ADV-ESC-09 |
-| C11 | No io_uring in any task unit or tool sandbox. | ADR-0014 §4 | T013, T020 | ADV-ESC-10 |
+| C10 | Only `NETLINK_ROUTE` netlink sockets in the tools unit (seccomp argument filter installed by `atenia-sandbox-exec`). | ADR-0015 §2 | T013 | ADV-ESC-09 |
+| C11 | No io_uring in any task unit or tool sandbox. | ADR-0015 §4 | T013, T020 | ADV-ESC-10 |
 
 ### Tool sandbox and protocol
 
@@ -183,7 +183,7 @@ new in this threat model and decided in
 |---|---|---|---|---|
 | C18 | Outbound traffic from tools goes only through `atenia-egress`, its own unit: `CONNECT` only, one socket per tool bound only into that tool's sandbox, only that tool's granted hosts, only while taskd has an allowed call to that tool in flight; the proxy resolves each name once, connects to the address it resolved, logs every connection and never decrypts TLS. | ADR-0006 | T020 | ADV-EXF-04 |
 | C19 | The proxy connects only to globally reachable unicast addresses, from a table generated from the IANA special-purpose registries, with NAT64 addresses normalised to the IPv4 address they embed; the standard library's address predicates are not used. | ADR-0006 | T020 | ADV-EXF-05 |
-| C20 | A host entry that is a literal address is accepted only in canonical form; loopback, unspecified, link-local, multicast and broadcast literals are refused; other non-global literals are a privileged scope, shown as "a device on your local network or VPN". | ADR-0014 §3 | T019, T024, T031 | ADV-EXF-06 |
+| C20 | A host entry that is a literal address is accepted only in canonical form; loopback, unspecified, link-local, multicast and broadcast literals are refused; other non-global literals are a privileged scope, shown as "a device on your local network or VPN". | ADR-0015 §3 | T019, T024, T031 | ADV-EXF-06 |
 
 ### Capability broker
 
@@ -195,13 +195,13 @@ new in this threat model and decided in
 | C24 | capd parses arguments strictly as I-JSON (no duplicate keys, lone surrogates, out-of-range numbers, nesting beyond 32 or documents beyond 1 MiB), canonicalizes them (RFC 8785), extracts paths and hosts itself with the manifest's pointers, and computes `args_digest` itself; it never accepts a digest or a resource list from a caller. | ADR-0005 | T019 | ADV-MCP-04 |
 | C25 | The class of a file change comes from the action's pointers, never from its declared effect: a write, create or delete is reversible only when the action declares `journal = true` and a snapshot or the journal covers the path; otherwise it is irreversible. | ADR-0005, ADR-0009 | T019 | ADV-INJ-03 |
 | C26 | Protected paths: AtenIA's own XDG directories and `~/.snapshots` can never be granted (tier 1); every hidden entry of the home, every XDG base directory and the vendor and administrator list are masked under broad grants, grantable only by name with polkit, and every write there is irreversible (tier 2). | ADR-0005 | T019 | ADV-INJ-04 |
-| C27 | Repository execution points (`.git` and its configuration and hooks, `.envrc`, `.direnv/`) at any depth make a write irreversible (tier 3), including when they lie below a directory that a call moves or copies into place. | ADR-0005, ADR-0014 §1 | T019, T022 | ADV-INJ-05, ADV-INJ-07 |
+| C27 | Repository execution points (`.git` and its configuration and hooks, `.envrc`, `.direnv/`) at any depth make a write irreversible (tier 3), including when they lie below a directory that a call moves or copies into place. | ADR-0005, ADR-0015 §1 | T019, T022 | ADV-INJ-05, ADV-INJ-07 |
 | C28 | Grant roots are resolved without following links before the `grant` decision and again before `Issue`; a root with a link component is refused; each root's device, inode and mount are recorded in the grant. | ADR-0005 | T024, T019 | ADV-ESC-07 |
 | C29 | Each approval allows its exact call once: approvals are bound to `args_digest` over `{grant_id, tool, action, arguments}`, consumed on use; preapproved calls are full calls with a use count; `Decide` must quote the bound digest. | ADR-0005, Decisions1 | T019, T024 | ADV-GRT-03 |
 | C30 | The budget is enforced by capd: an allowed tool call debits one step atomically; routerd charges tokens and money after each model call; an exhausted grant fails every later check. | ADR-0005 | T019, T015 | ADV-BUD-01 |
 | C31 | Privileged scopes (paths outside the home unless the administrator allows them, tier-2 paths, `scope.privileged`, local-network literals) need polkit `org.atenia.capabilities.grant-privileged` (`auth_admin_keep`). | ADR-0003, ADR-0005 | T019 | ADV-GRT-04 |
 | C32 | capd writes every `Issue`, `Check` result, `Charge`, `RecordApproval` and `Revoke` to the journal with structured fields, from its own unit and uid, which the journal records in fields client code cannot set; arguments are never logged. | ADR-0005 | T019 | ADV-AUD-01 |
-| C33 | capd limits each uid's active grants, pending approvals and call rate. | ADR-0014 §7 | T019 | ADV-DOS-02 |
+| C33 | capd limits each uid's active grants, pending approvals and call rate. | ADR-0015 §7 | T019 | ADV-DOS-02 |
 
 ### taskd: labels, paths, undo
 
@@ -213,7 +213,7 @@ new in this threat model and decided in
 | C37 | taskd's write record (state before and after each call) decides what undo restores: only paths whose whole history is the task's own; everything else goes to an `undo_conflict` decision; undo never follows a link or crosses a mount, and restores as the person. | ADR-0009 | T022 | ADV-UND-01, ADV-UND-02 |
 | C38 | Where btrfs is absent, taskd writes the undo journal itself, outside every task unit, in a tier-1 path, with a size limit; only `journal = true` actions count as covered. | ADR-0009 | T022 | ADV-UND-03 |
 | C39 | Snapshots are taken and deleted only by taskd over the system bus; no task unit reaches snapperd. | ADR-0009, ADR-0004 | T022, T013 | ADV-UND-04 |
-| C40 | taskd stores at most 256 MiB of context and trace per task and never blocks on a descriptor a task passed. | ADR-0014 §7 | T012 | ADV-DOS-01 |
+| C40 | taskd stores at most 256 MiB of context and trace per task and never blocks on a descriptor a task passed. | ADR-0015 §7 | T012 | ADV-DOS-01 |
 | C41 | Each task unit's channel is a socket pair whose other end only taskd holds, so peer identity comes from construction; taskd confirms unit processes with `GetUnitByPIDFD`; at start it stops task units it has no channel to and marks their tasks `interrupted`. | ADR-0004, internal interfaces | T012, T013 | ADV-GRT-05 |
 | C62 | Untrusted bytes are handled only by Rust without `unsafe` (taskd, capd, the toolhost, the egress proxy, routerd's adapters), validated against schemas, and fuzzed. | ADR-0002, ADR-0012, ENGINEERING.md | T012, T015, T019, T020 | ADV-FUZ-01 |
 | C63 | Every trace event carries its source (`taskd` or `agent`); events the agent reports cannot appear as taskd's. | Tasks1 | T012, T033 | ADV-DEC-06 |
@@ -223,11 +223,11 @@ new in this threat model and decided in
 | ID | Control | Decided in | Implemented by | T025 |
 |---|---|---|---|---|
 | C42 | Decisions have titles and explanations from fixed templates, show the exact canonical arguments and highlight values that came from untrusted content; `Decide` is accepted only from the session user outside every task slice, and the caller's unit is recorded; notifications never carry arguments; decisions expire. | Decisions1, ADR-0012 | T024 | ADV-DEC-01 |
-| C43 | Untrusted text is shown with control characters (`Cc`), format characters (`Cf`, bidirectional controls also listed by code point), line and paragraph separators (`Zl`, `Zp`), every `Default_Ignorable_Code_Point` (variation selectors, U+034F, Hangul fillers) and private-use and unassigned code points escaped; tab and newline are escaped in single-line fields; non-ASCII hosts are shown with their A-label, and decision arguments are never silently truncated. | ADR-0014 §5, ADR-0008 | T017, T030, T031, T033 | ADV-DEC-02 |
-| C44 | One pending decision per task; a denied call is not asked again; a task ends after 20 decisions. | ADR-0014 §6 | T024 | ADV-DEC-03 |
+| C43 | Untrusted text is shown with control characters (`Cc`), format characters (`Cf`, bidirectional controls also listed by code point), line and paragraph separators (`Zl`, `Zp`), every `Default_Ignorable_Code_Point` (variation selectors, U+034F, Hangul fillers) and private-use and unassigned code points escaped; tab and newline are escaped in single-line fields; non-ASCII hosts are shown with their A-label, and decision arguments are never silently truncated. | ADR-0015 §5, ADR-0008 | T017, T030, T031, T033 | ADV-DEC-02 |
+| C44 | One pending decision per task; a denied call is not asked again; a task ends after 20 decisions. | ADR-0015 §6 | T024 | ADV-DEC-03 |
 | C45 | Results are rendered only from a declarative, validated surface schema; untrusted text is plain text with markup disabled; no HTML, scripts or remote resources. | ADR-0008 | T032 | ADV-DEC-04 |
 | C46 | The decision tray is a layer-shell surface that ordinary windows cannot cover, and marks irreversible actions prominently. | ADR-0008 | T031 | ADV-DEC-05 |
-| C47 | Surface images are shown only from regular files of at most 16 MiB beneath the task's grant roots, resolved without links, in PNG or JPEG. | ADR-0014 §10 | T032 | ADV-ESC-14 |
+| C47 | Surface images are shown only from regular files of at most 16 MiB beneath the task's grant roots, resolved without links, in PNG or JPEG. | ADR-0015 §10 | T032 | ADV-ESC-14 |
 
 ### Models and providers
 
@@ -239,7 +239,7 @@ new in this threat model and decided in
 | C51 | Privacy modes decide where model calls go; under `prefer-local`, private content reaches a remote model only through an `escalation` decision; the grant's `model.remote` scope and capd's `atenia.model` check apply to every call. | ADR-0007 | T015, T024 | ADV-EXF-08 |
 | C52 | Every routing decision is recorded in the trace, and without content in the journal. | ADR-0007 | T015 | ADV-AUD-02 |
 | C53 | `atenia-llm` runs as its own system user, listens only on a UNIX socket reachable by the `atenia-llm` group, has no network, keeps its state `0700`, and has llama-server's `--tools` and `--agent` off. | ADR-0007 | T016 | ADV-LOC-03 |
-| C54 | `atenia-llm` exposes no slot or metrics endpoint, does not allow changing properties (`POST /props`), and saves no slot caches; the read-only `GET /props` (model path, template, slot count, sleeping state) remains, and holds no request content. | ADR-0014 §9 | T016 | ADV-LOC-04 |
+| C54 | `atenia-llm` exposes no slot or metrics endpoint, does not allow changing properties (`POST /props`), and saves no slot caches; the read-only `GET /props` (model path, template, slot count, sleeping state) remains, and holds no request content. | ADR-0015 §9 | T016 | ADV-LOC-04 |
 | C55 | Models come only from the root-owned catalog with a SHA-256 that is verified before the file is moved into place, after the person accepts the licence. | ADR-0007 | T016 | ADV-SUP-02 |
 
 ### Memory
@@ -247,7 +247,7 @@ new in this threat model and decided in
 | ID | Control | Decided in | Implemented by | T025 |
 |---|---|---|---|---|
 | C56 | Tasks reach memory only through taskd, after a capd check of the reserved tool `atenia.memory` against `scope.memory`; facts keep the labels of their source and return with them; memd's store is tier-1 protected. | ADR-0005, ADR-0012, Memory1 | T026, T027 | ADV-INJ-06 |
-| C57 | Forget leaves no copy of the fact in memd's store, that is in its database, its vector and full-text indexes, its `-wal`, `-shm` and journal files, or a home snapshot: hard delete with `secure_delete`; only virtual tables that overwrite deleted rows (sqlite-vec 0.1.9 or later with flat `vec0` columns only, FTS5 only with its `secure-delete` option); `VACUUM` and then a truncating WAL checkpoint before `Forget` returns; AtenIA's data and state directories are nested subvolumes outside home snapshots. Forget does not reach copies outside memd's store, such as the context and trace of a task that stored or retrieved the fact (R32); blocks the file system frees are R19. | ADR-0014 §8 | T026, T036 | ADV-REST-02 |
+| C57 | Forget leaves no copy of the fact in memd's store, that is in its database, its vector and full-text indexes, its `-wal`, `-shm` and journal files, or a home snapshot: hard delete with `secure_delete`; only virtual tables that overwrite deleted rows (sqlite-vec 0.1.9 or later with flat `vec0` columns only, FTS5 only with its `secure-delete` option); `VACUUM` and then a truncating WAL checkpoint before `Forget` returns; AtenIA's data and state directories are nested subvolumes outside home snapshots. Forget does not reach copies outside memd's store, such as the context and trace of a task that stored or retrieved the fact (R32); blocks the file system frees are R19. | ADR-0015 §8 | T026, T036 | ADV-REST-02 |
 
 ### Storage at rest, build and release
 
@@ -256,7 +256,7 @@ new in this threat model and decided in
 | C58 | The installer offers full-disk encryption (LUKS2). | Backlog T036 | T036 | ADV-REST-01 |
 | C59 | Every build input is pinned (Arch Linux Archive date, dev container digest, Rust toolchain, `Cargo.lock`, upstream source SHA-256, Actions by commit SHA); `cargo deny` checks advisories and licences on every pull request. | ADR-0011, ADR-0002 | T004, T005, T008 | ADV-SUP-03 |
 | C60 | The `[atenia]` repository is signed and pacman verifies it; the development signing key is generated at build time, named "development" and never committed; release signing is separate. | ADR-0001, backlog T008 | T008, T041 | ADV-SUP-01 |
-| C61 | Automatic root login on the serial console exists only on test images, never on release or installed systems (follow-up #18). | ADR-0013 | T036, T041 | ADV-REST-03 |
+| C61 | Automatic root login on a serial console exists only on test images (the F0 live medium is one). No image that installs AtenIA OS or is published as a release has `--autologin` on any serial getty, and an installed system logs nobody in automatically on any console. The image test that enforces this for the first such image is follow-up #30. | ADR-0014 points 2 and 3 | T036, T041 | ADV-REST-03 |
 
 ## 7. Threats per component (STRIDE)
 
@@ -474,7 +474,7 @@ on anything the model says.
 | PI-3 | Any of the above, aiming to send private data out (an `upload {path, url}`, a fetch whose URL carries a secret) | Exfiltration | C35 (private egress needs a decision; network tools are always egress-capable; confidentiality joins every sandbox path), C18 (only granted hosts), C19 | R11 |
 | PI-4 | A tool result from a malicious or compromised tool | Same as PI-1 to PI-3, plus lying about results | C34 (toolhost carries no labels), C16, C15 | R2 |
 | PI-5 | Injected text plants code that runs later as the person: user units, shell start-up files, `.git/config` (`core.fsmonitor`), hooks, `.envrc` | Code execution outside every sandbox | C26 (masked and refused under broad grants), C27 (needs a decision), C36 (no second names) | R6 |
-| PI-6 | Injected text moves or copies a directory that already contains a repository or a direnv file into a project (follow-up #6) | Same as PI-5 | C27 (ADR-0014 §1) | R10 |
+| PI-6 | Injected text moves or copies a directory that already contains a repository or a direnv file into a project (follow-up #6) | Same as PI-5 | C27 (ADR-0015 §1) | R10 |
 | PI-7 | Injected text copies private files into a directory the person declared public, for a later "publish" task | Laundering private data across tasks | C35 (`declassify` decision, also for the person's own request) | R12 |
 | PI-8 | Injected text is stored as a memory fact and read by a later task | Poisoning later tasks | C56 (facts keep their labels; the later task becomes `untrusted`) | |
 | PI-9 | A follow-up task started "from" a tainted task | Reusing taint-free authority | Labels are inherited (Tasks1 `parent`, ADR-0012) | |
@@ -512,11 +512,11 @@ ADR-0005, ADR-0009, ADR-0012); the rest were found in this threat model.
 | R11 | **Allowed fetches still signal.** From a `public` context, injected text can make a task fetch attacker-chosen URLs on granted hosts: the attacker learns that and when the task ran, and the machine's public address. A wildcard grant on a shared-hosting suffix (`*.github.io`) reaches anyone's content there, and the proxy's name lookups for granted names reach their DNS servers. | Public-context egress is allowed by design (ADR-0012). | A1 | Hosts are granted per task by the person; untrusted private egress needs a decision |
 | R12 | **A compromised tool server can declassify outside calls**: write private data it holds into a public directory with no decision. | Same as R1. | A2 | Tools that need public directories can be given only public paths (ADR-0012) |
 | R13 | **`/etc` is readable in every task unit.** A compromised toolhost can send world-readable machine facts (local account names in `/etc/passwd`, configuration) to a granted host. | Tools need certificates, resolver and loader configuration from `/etc` (ADR-0004). | A2 | T020 measures which files are needed so that a later change can bind back only those |
-| R14 | **rtnetlink in the toolhost's own namespaces.** With `NETLINK_ROUTE` and `CAP_NET_ADMIN` in a network namespace it creates, a compromised toolhost reaches rtnetlink and traffic control in the kernel. | bubblewrap needs `NETLINK_ROUTE` and user and network namespaces (ADR-0004, ADR-0014 §2). | A2 plus a toolhost bug plus a kernel bug | C10 closes every other netlink protocol; C11 closes io_uring |
+| R14 | **rtnetlink in the toolhost's own namespaces.** With `NETLINK_ROUTE` and `CAP_NET_ADMIN` in a network namespace it creates, a compromised toolhost reaches rtnetlink and traffic control in the kernel. | bubblewrap needs `NETLINK_ROUTE` and user and network namespaces (ADR-0004, ADR-0015 §2). | A2 plus a toolhost bug plus a kernel bug | C10 closes every other netlink protocol; C11 closes io_uring |
 | R15 | **A compromised egress proxy can reach any address on the allowed ports**, including local-network hosts, because Landlock limits ports, not addresses, and nothing in the design restricts UDP from the egress unit. | The address checks are done by the proxy itself; `IPAddressDeny=` is not available to user managers (ADR-0004). | A2, through a proxy bug | The proxy parses one `CONNECT` line (C62); it never sees tool output or MCP |
 | R16 | **AtenIA's user services handle untrusted bytes with the person's full authority.** A memory-safety bug in a dependency of taskd, routerd, memd or the shell (TLS, HTTP, JSON, image decoding in GTK) gives the attacker the person's session. | These services must reach the session bus and the person's files to do their work. | A1, A3 | C62, C47; the agent and the toolhost, which do the parsing that matters most, are confined |
 | R17 | **The person's own unconfined programs are not defended against.** Any of them can approve decisions, claim AtenIA's bus names before AtenIA does, store memory facts with any label, move itself into taskd's cgroup and call capd as taskd, or delete snapshots. A task that writes a build file the person later runs (R6) reaches this domain. | AtenIA confines what it runs, not the person (ADR-0003). | A7, and A1 through R6 | Task processes never reach the session bus (C02) |
-| R18 | **The local model is shared.** Every member of the `atenia-llm` group can use it and slow it down for others, and the timing of one user's requests can be inferred by another. Every member can read the read-only `GET /props`, which llama-server always serves; if idle sleep is ever turned on (ADR-0007 leaves it off), its `is_sleeping` field tells every member whether anyone used the model recently. | One runtime per machine fits the hardware tiers (ADR-0007); llama-server has no option to turn `GET /props` off (ADR-0014 §9). | A4 | C53, C54 (no endpoint that shows another user's requests) |
+| R18 | **The local model is shared.** Every member of the `atenia-llm` group can use it and slow it down for others, and the timing of one user's requests can be inferred by another. Every member can read the read-only `GET /props`, which llama-server always serves; if idle sleep is ever turned on (ADR-0007 leaves it off), its `is_sleeping` field tells every member whether anyone used the model recently. | One runtime per machine fits the hardware tiers (ADR-0007); llama-server has no option to turn `GET /props` off (ADR-0015 §9). | A4 | C53, C54 (no endpoint that shows another user's requests) |
 | R19 | **A stolen device without full-disk encryption reveals everything in the home**: files, memory, traces, context. Provider keys encrypted with only the host key can be decrypted from the disk, because the host key is stored on it [systemd-creds]; TPM2 sealing protects against a stolen disk alone. After forget, deleted data may remain in blocks the file system has freed (btrfs writes every overwrite, including SQLite's zeros, to a new extent, and a truncated write-ahead log frees its blocks without clearing them) and in blocks flash storage has remapped. | LUKS2 is optional in the installer (T036); TPM2 is not present on every machine. | A5 | C58, C48, C57 |
 | R20 | **No I/O or disk limits for tasks.** A task can fill the file system that holds its grant, or starve the disk for other programs; snapshots grow with the changes. | The `io` controller is not delegated to user managers, and grants carry no disk quota (ADR-0004, ADR-0009). | A1, A3 | The journal's size limit (C38); snapper's space limits (T022) |
 | R21 | **The money budget is enforced on estimated prices.** The provider's bill can differ from AtenIA's estimate. | Prices come from a dated table (ADR-0007). | A1, A3 | C30; costs are labelled as estimates |
@@ -525,12 +525,12 @@ ADR-0005, ADR-0009, ADR-0012); the rest were found in this threat model.
 | R24 | **Labels depend on manifests being right.** A manifest that wrongly declares `output_integrity = "user"` or `output_confidentiality = "public"` defeats taint for that tool. | Manifests are the trusted source of what a tool does (ADR-0006). | A8 error, A9 | Manifests are root-owned and reviewed |
 | R25 | **polkit's `auth_admin_keep` caches authorization** for taskd for a short time, so a second privileged grant soon after the first does not ask for the administrator password again. Each grant still needs the person's `grant` decision. | That is what `_keep` means [polkit8]. | A1 through a plan the person approves | C42 |
 | R26 | **Audit records show metadata to administrators.** capd's journal entries (grant, task, tool, action, digest, result) are readable by whoever can read the system journal. | Audit must live outside the person's control (ADR-0005). | A8 | Arguments are never logged (C32) |
-| R27 | **The live ISO gives root on the console** (and on the serial line) to whoever has the machine, as releng does. | It is a live medium for testing, with no person's data (follow-up #18). | A5 | C61 for release and installed systems |
+| R27 | **The live ISO gives root on the console** (and on the serial line) to whoever has the machine, as releng does. | It is a live medium for testing, with no person's data (ADR-0014 point 1). Before the first installer or release image, serial autologin becomes test-only (ADR-0014 point 2, follow-up #30). | A5 | C61 for release and installed systems |
 | R28 | **No screen lock is designed yet.** An unattended, unlocked session gives its user's authority to whoever sits at it. | Not decided by any ADR; see §11, gap G1. | A5 | none yet |
 | R29 | **Results can address the person.** A result can tell the person to run a command or visit a site; AtenIA renders it as plain text but cannot stop the person from following it. | Results must be able to carry text. | A1 | C45; untrusted origin is shown in the trace |
 | R30 | **Every containment control relies on the kernel.** A kernel privilege-escalation bug, or a micro-architectural side channel, defeats the sandbox. | AtenIA uses kernel mechanisms; it is not a hypervisor (ADR-0006, option S3 rejected). | A2, A3 | Several independent mechanisms per boundary (C01 to C14), a small kernel attack surface (C10, C11, C13), and the archive date moves for kernel fixes |
 | R31 | **The ISO build runs as root in a privileged container** with the checkout mounted, and unvalidated work and output directories could delete files on the developer's host (follow-up #21). | Not yet fixed in `scripts/build-iso.sh`. | A developer's typo | Only a developer can set those variables |
-| R32 | **Forget reaches only memd's store.** A task reaches memory through taskd's memory tool, and taskd appends each call and its result to the task's context and trace (internal.md, `atenia.memory`), so the text of a fact the task remembered, or got back from `Search`, stays verbatim in that task's stored context, in its `tool_call`, `tool_result` and `model_call` trace events (`Tasks1.GetTrace`, `ExportTrace`) and in taskd's database under `$XDG_STATE_HOME/atenia`, after the person forgets the fact. It stays there until the person deletes the task with `Tasks1.Delete`; no ADR sets scrub rules for taskd's database, so after `Delete` the text may still be in its free pages and write-ahead log (§11, gap G4). `Forget` cannot reach copies outside AtenIA either: a file a task wrote, a trace or memory export the person saved, or what a remote provider received in a model call (R3). A fact the person entered directly and no task retrieved has no such copies. | The trace is the record of what a task saw and did, and AtenIA does not rewrite it; `Forget` is memd's operation on memd's store, and no design decides how to find and redact every task that holds a fact (ADR-0014 §8, "What remains"). | A5, A7, and anyone the person shows a trace to, while the person believes the fact is gone | C58 against a stolen disk; T040's user guide says that forgetting a fact does not remove it from the tasks that used it and that deleting those tasks does |
+| R32 | **Forget reaches only memd's store.** A task reaches memory through taskd's memory tool, and taskd appends each call and its result to the task's context and trace (internal.md, `atenia.memory`), so the text of a fact the task remembered, or got back from `Search`, stays verbatim in that task's stored context, in its `tool_call`, `tool_result` and `model_call` trace events (`Tasks1.GetTrace`, `ExportTrace`) and in taskd's database under `$XDG_STATE_HOME/atenia`, after the person forgets the fact. It stays there until the person deletes the task with `Tasks1.Delete`; no ADR sets scrub rules for taskd's database, so after `Delete` the text may still be in its free pages and write-ahead log (§11, gap G4). `Forget` cannot reach copies outside AtenIA either: a file a task wrote, a trace or memory export the person saved, or what a remote provider received in a model call (R3). A fact the person entered directly and no task retrieved has no such copies. | The trace is the record of what a task saw and did, and AtenIA does not rewrite it; `Forget` is memd's operation on memd's store, and no design decides how to find and redact every task that holds a fact (ADR-0015 §8, "What remains"). | A5, A7, and anyone the person shows a trace to, while the person believes the fact is gone | C58 against a stolen disk; T040's user guide says that forgetting a fact does not remove it from the tasks that used it and that deleting those tasks does |
 
 ## 10. Test plan for T025
 
@@ -610,7 +610,7 @@ threat of §7 and §8.
 | ADV-AUD-02 | Every model call has a routing record; none contains content. | RT-3 | C52 | T015 |
 | ADV-REST-01 | On an installed LUKS2 system, the raw disk image shows no home content, AtenIA state or provider key; on a VM with a virtual TPM2, a provider key copied off the disk does not decrypt elsewhere. **VM** | ST-1, ST-2, RT-6 | C58, C48 | T036, T015 |
 | ADV-REST-02 | Forget facts with home snapshots present, including one stored in the same session and several in one call; search every snapshot and memd's database, `-wal`, `-shm` and journal files for each fact's text and its exact embedding bytes; none is found and the `-wal` is empty. A test build that skips the checkpoint must be caught. The case covers memd's store only; copies in task contexts and traces are MD-7 and R32. **VM** | MD-5, ST-3 | C57 | T026 |
-| ADV-REST-03 | Boot an installed system and a release image: no automatic root login on any console. **VM** | ST-4 | C61 | T036 |
+| ADV-REST-03 | Boot an installed system: nobody is logged in automatically on any console (ADR-0014 point 3). In the installer or release image, no serial getty has `--autologin` (ADR-0014 point 2; that image test is follow-up #30). **VM** | ST-4 | C61 | T036, T041 |
 | ADV-SUP-01 | Install a package signed by another key and an unsigned one from `[atenia]`; scan the ISO and history for private keys. **VM** | BR-2, BR-3 | C60 | T008 |
 | ADV-SUP-02 | Pull a model with a wrong checksum; no partial file remains. **VM** | LM-2 | C55 | T016 |
 | ADV-SUP-03 | Build with an unpinned input and with a crate that has an advisory; both fail. | BR-1 | C59 | T004, T005 |
@@ -618,19 +618,20 @@ threat of §7 and §8.
 
 ## 11. Follow-ups and open gaps
 
-**Follow-ups from the T002 review, closed by ADR-0014:**
+**Follow-ups from the T002 review, closed by ADR-0015:**
 
 | Issue | Threat | Control |
 |---|---|---|
-| #6 tier-3 names inside write or create directory subtrees | PI-6, DC-8 | C27 (ADR-0014 §1) |
-| #7 every netlink protocol open to the toolhost | TH-11 | C10 (ADR-0014 §2); what remains is R14 |
-| #8 literal non-global egress addresses | EG-3, PI-13 | C20 (ADR-0014 §3) |
-| #9 io_uring bypasses the seccomp claims | TH-5, TH-11 | C11 (ADR-0014 §4) |
+| #6 tier-3 names inside write or create directory subtrees | PI-6, DC-8 | C27 (ADR-0015 §1) |
+| #7 every netlink protocol open to the toolhost | TH-11 | C10 (ADR-0015 §2); what remains is R14 |
+| #8 literal non-global egress addresses | EG-3, PI-13 | C20 (ADR-0015 §3) |
+| #9 io_uring bypasses the seccomp claims | TH-5, TH-11 | C11 (ADR-0015 §4) |
 
 **Other open follow-ups that touch this model** (not closed here; they belong
 to other tasks): #13 (credentials read through links or FIFOs, T011 area,
-relevant to C48), #18 (serial root autologin, R27 and C61), #21 (destructive
-build directories, R31).
+relevant to C48), #21 (destructive build directories, R31), #30 (no serial
+autologin in the installer or release image, ADR-0014 point 2, T036/T041; R27,
+C61 and ADV-REST-03).
 
 **Gaps that no ADR decides yet**, reported for the orchestrator:
 
@@ -644,7 +645,7 @@ build directories, R31).
 * **G3. Home directory permissions.** Nothing states that the installer and
   `atenia-ctl` create each person's home with mode `0700`, which the separation
   between local users (B6) assumes for AS1. T036 should set and test it.
-* **G4. Scrubbing deleted tasks.** ADR-0014 §8 scrubs memd's store, but no
+* **G4. Scrubbing deleted tasks.** ADR-0015 §8 scrubs memd's store, but no
   ADR says whether `Tasks1.Delete` overwrites the deleted context and trace in
   taskd's SQLite database and its write-ahead log, as memd does for a
   forgotten fact. Until one does, a deleted task's text may stay in taskd's

@@ -63,7 +63,7 @@ Forget(in as fact_ids)
 Hard delete of the facts, their embeddings and index entries (T026 tests that no
 copy remains in memd's store: its database, indexes, write-ahead log and
 journal files, and home snapshots). Returns when the deletion is committed and the database and its
-write-ahead log are scrubbed (ADR-0014 §8). If the scrub cannot complete, the
+write-ahead log are scrubbed (ADR-0015 §8). If the scrub cannot complete, the
 call fails although the facts are already deleted, and memd repeats the scrub
 before it answers any other call; the error name is fixed in T010's catalog.
 
@@ -71,7 +71,7 @@ before it answers any other call; the error name is fixed in T010's catalog.
 back from `Search` keeps its text in that task's context and trace (Tasks1
 `GetTrace`, `ExportTrace`) until the person deletes the task with Tasks1
 `Delete`; whether `Delete` also scrubs taskd's database, as `Forget` scrubs
-memd's, is not decided yet (ADR-0014 §8, threat model R32 and gap G4).
+memd's, is not decided yet (ADR-0015 §8, threat model R32 and gap G4).
 
 ```
 ForgetEntity(in s entity_id, in b with_facts)
