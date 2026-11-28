@@ -4,8 +4,8 @@
 # refuses the repository once its database is changed, and a package signed
 # by a key it does not trust. No secret part of the atenia key is on the
 # system, and the image's own [atenia] packages were installed with their
-# signatures checked. The format is the one in ADR-0013; the harness is
-# task T007.
+# signatures checked. The format is the one in ADR-0013; run it with
+# scripts/dev.sh vm (tests/vm/README.md).
 #
 # /tmp/atenia.conf is the live system's /etc/pacman.conf without the Arch
 # repositories, so the scenario needs no network.

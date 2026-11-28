@@ -56,6 +56,25 @@ done
 assert_contains "$(cat "${WORKSPACE_PKGBUILD}")" "cargo fetch --locked" "prepare()"
 assert_contains "$(cat "${WORKSPACE_PKGBUILD}")" "cargo build --frozen --release --workspace" "build()"
 assert_contains "$(cat "${WORKSPACE_PKGBUILD}")" "cargo test --frozen --release --workspace" "check()"
+t "the workspace PKGBUILD builds and tests the product crates, not the workspace members outside crates/"
+# Members are "crates/*" (the product) and directories such as
+# tests/vm/harness (developer tools no package ships).
+members="$(sed -n 's/^members = \[\(.*\)\]$/\1/p' "${REPO_ROOT}/Cargo.toml" | tr -d '" ' | tr ',' '\n')"
+assert_contains "${members}" "crates/*" "workspace members"
+tools=0
+while IFS= read -r member; do
+    [[ -n "${member}" && "${member}" != "crates/*" ]] || continue
+    [[ -f "${REPO_ROOT}/${member}/Cargo.toml" ]] || fail "workspace member ${member} has no Cargo.toml"
+    name="$(sed -n '/^\[package\]/,/^\[/s/^name = "\(.*\)"$/\1/p' "${REPO_ROOT}/${member}/Cargo.toml")"
+    assert_ne "" "${name}" "package name of ${member}"
+    for cmd in "cargo build --frozen --release --workspace" "cargo test --frozen --release --workspace"; do
+        line="$(grep -F "${cmd}" "${WORKSPACE_PKGBUILD}" | grep -v '^[[:space:]]*#' || true)"
+        assert_contains "${line}" "--exclude ${name}" "${cmd} in the workspace PKGBUILD"
+    done
+    tools=$((tools + 1))
+done <<<"${members}"
+# atenia-vmtest exists today, so the loop above must have checked something.
+assert_ne "0" "${tools}" "workspace members outside crates/"
 # namcap reports $startdir as an error: the PKGBUILD must use its source.
 assert_not_contains "$(grep -v '^#' "${WORKSPACE_PKGBUILD}")" 'startdir' "workspace PKGBUILD"
 

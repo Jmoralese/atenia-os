@@ -9,7 +9,7 @@
 # missing. See packaging/README.md.
 #
 # One split package per installable part of the workspace. Today the workspace
-# has one crate, atenia-common, a library that the daemons will link
+# has one product crate, atenia-common, a library that the daemons will link
 # statically, so its package carries what they will share at run time rather
 # than code: the NOTICE that Apache-2.0 asks to ship with the binaries and the
 # configuration reference. Each daemon gets its own package_<name>() as its
@@ -38,17 +38,22 @@ prepare() {
     cargo fetch --locked --target "$(rustc --print host-tuple)"
 }
 
+# The product crates only: atenia-vmtest (tests/vm/harness) is a workspace
+# member so that it goes through the gates (ADR-0013), but it is a developer
+# tool that no package ships, so the package build neither builds nor tests
+# it. tests/packaging/build.test.sh checks that every member outside crates/
+# is excluded here.
 build() {
     cd atenia-workspace
     # In makepkg's build directory, whatever CARGO_TARGET_DIR the caller has.
     export CARGO_TARGET_DIR="${srcdir}/target"
-    cargo build --frozen --release --workspace
+    cargo build --frozen --release --workspace --exclude atenia-vmtest
 }
 
 check() {
     cd atenia-workspace
     export CARGO_TARGET_DIR="${srcdir}/target"
-    cargo test --frozen --release --workspace
+    cargo test --frozen --release --workspace --exclude atenia-vmtest
 }
 
 package_atenia-common() {
