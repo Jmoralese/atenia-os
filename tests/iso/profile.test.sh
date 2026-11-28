@@ -281,6 +281,100 @@ for unit in ${enabled}; do
     esac
 done
 
+# --- boot entries and consoles, in more detail ------------------------------
+
+# boot_line <file> <keyword regex>: the value of the first line with that keyword.
+boot_line() {
+    sed -n "s/^[[:space:]]*\\($2\\)[[:space:]]\\{1,\\}//p" "$1" | head -n1
+}
+
+t "BIOS and UEFI entries load the same kernel and initramfs and find the medium the same way"
+sys="${ISO}/syslinux/syslinux.cfg"
+efi="${ISO}/efiboot/loader/entries/01-atenia-live.conf"
+assert_eq "/%INSTALL_DIR%/boot/%ARCH%/vmlinuz-linux" "$(boot_line "${sys}" LINUX)" "syslinux kernel"
+assert_eq "/%INSTALL_DIR%/boot/%ARCH%/vmlinuz-linux" "$(boot_line "${efi}" linux)" "UEFI kernel"
+assert_eq "/%INSTALL_DIR%/boot/%ARCH%/initramfs-linux.img" "$(boot_line "${sys}" INITRD)" "syslinux initramfs"
+assert_eq "/%INSTALL_DIR%/boot/%ARCH%/initramfs-linux.img" "$(boot_line "${efi}" initrd)" "UEFI initramfs"
+assert_eq "archisobasedir=%INSTALL_DIR% archisosearchuuid=%ARCHISO_UUID% %KERNEL_PARAMS%" \
+    "$(boot_line "${sys}" 'APPEND' | grep archiso)" "syslinux kernel parameters"
+assert_eq "archisobasedir=%INSTALL_DIR% archisosearchuuid=%ARCHISO_UUID% %KERNEL_PARAMS%" \
+    "$(boot_line "${efi}" options)" "UEFI kernel parameters"
+
+t "the default boot entries are the AtenIA OS ones, with a timeout"
+assert_line "${sys}" "DEFAULT atenia"
+assert_line "${sys}" "LABEL atenia"
+assert_line "${ISO}/efiboot/loader/loader.conf" "default 01-atenia-live.conf"
+[[ "$(boot_line "${sys}" TIMEOUT)" =~ ^[1-9][0-9]*$ ]] || fail "syslinux has no TIMEOUT"
+[[ "$(boot_line "${ISO}/efiboot/loader/loader.conf" timeout)" =~ ^[1-9][0-9]*$ ]] ||
+    fail "loader.conf has no timeout (the menu would wait for a key)"
+
+t "the BIOS menu is on the same serial port and at the same speed as the kernel console"
+assert_eq "0 115200" "$(boot_line "${sys}" SERIAL)" "SERIAL directive of syslinux.cfg"
+
+t "the autologin drop-ins clear ExecStart= before they set it"
+# A service has one ExecStart= (unless it is oneshot): without the empty line
+# systemd refuses the unit and no getty starts on that console.
+for dropin in serial-getty@ttyS0.service.d/autologin.conf getty@tty1.service.d/autologin.conf; do
+    file="${ISO}/airootfs/etc/systemd/system/${dropin}"
+    assert_eq "ExecStart=|ExecStart=-/usr/bin/agetty" \
+        "$(grep '^ExecStart=' "${file}" | cut -d' ' -f1 | tr '\n' '|' | sed 's/|$//')" \
+        "ExecStart= lines of ${dropin}"
+    assert_contains "$(cat "${file}")" "--autologin root" "${dropin}"
+done
+assert_contains "$(cat "${ISO}/airootfs/etc/systemd/system/serial-getty@ttyS0.service.d/autologin.conf")" \
+    " 115200," "baud rates of the serial getty (the first is the kernel console's)"
+
+t "the initramfs has the archiso hook, after udev"
+hooks_line="$(grep '^HOOKS=' "${ISO}/airootfs/etc/mkinitcpio.conf.d/archiso.conf")"
+read -r -a hooks <<<"$(sed 's/^HOOKS=(//; s/)$//' <<<"${hooks_line}")"
+pos() {
+    local want="$1" i
+    for i in "${!hooks[@]}"; do
+        [[ "${hooks[i]}" == "${want}" ]] && { printf '%s\n' "${i}"; return 0; }
+    done
+    printf '%s\n' -1
+}
+(($(pos archiso) >= 0)) || fail "no archiso hook in ${hooks_line}"
+(($(pos udev) >= 0 && $(pos udev) < $(pos archiso))) || fail "udev does not come before archiso"
+(($(pos archiso_loop_mnt) > $(pos archiso))) || fail "archiso_loop_mnt does not come after archiso"
+
+t "the udev rule touches only optical drives that systemd would loop"
+rule_text="$(grep -v '^#' "${rule}" | tr -d '\\\n')"
+assert_contains "${rule_text}" 'ENV{ID_CDROM}=="1"' "udev rule"
+assert_contains "${rule_text}" 'SUBSYSTEM=="block"' "udev rule"
+assert_contains "${rule_text}" 'ENV{ID_PART_GPT_AUTO_ROOT_DISK_NEEDS_LOOP}=="1"' "udev rule"
+
+t "the udev rule is valid for udevadm"
+if command -v udevadm >/dev/null 2>&1 && udevadm verify --help >/dev/null 2>&1; then
+    run udevadm verify --no-style "${rule}"
+    assert_eq 0 "${RUN_STATUS}" "udevadm verify (${RUN_OUT} ${RUN_ERR})"
+else
+    skip "udevadm verify is not available"
+fi
+
+t "every ConditionVirtualization= value is one systemd-detect-virt knows"
+if command -v systemd-detect-virt >/dev/null 2>&1 && systemd-detect-virt --list >/dev/null 2>&1; then
+    known=" $(systemd-detect-virt --list | tr '\n' ' ') "
+    while IFS= read -r value; do
+        assert_contains "${known}" " ${value#|} " "virtualization names"
+    done < <(sed -n 's/^ConditionVirtualization=//p' \
+        "${ISO}"/airootfs/etc/systemd/system/*.d/10-atenia-virt.conf | sort -u)
+else
+    skip "systemd-detect-virt --list is not available"
+fi
+
+t "packages.x86_64 has the packages BIOS and UEFI boot needs, once each"
+pkgs="$(sed 's/#.*$//; s/[[:space:]]//g; /^$/d' "${ISO}/packages.x86_64")"
+assert_eq "" "$(sort <<<"${pkgs}" | uniq -d)" "packages listed twice"
+for pkg in base linux mkinitcpio mkinitcpio-archiso syslinux; do
+    grep -qxF "${pkg}" <<<"${pkgs}" || fail "${pkg} is not in packages.x86_64"
+done
+
+t "the live system ships no password, shadow file or SSH key of its own"
+for file in etc/shadow etc/gshadow etc/passwd root/.ssh/authorized_keys; do
+    [[ ! -e "${ISO}/airootfs/${file}" ]] || fail "iso/airootfs/${file} is in the profile"
+done
+
 # --- files ------------------------------------------------------------------
 
 t "every file in iso/ has LF line endings"
