@@ -5,8 +5,12 @@
 #
 #   tests/dev/run.sh                 deterministic tests, no network
 #   tests/dev/run.sh --acceptance    also the acceptance checks that need
-#                                    network: the clean checkout (cargo deny)
-#                                    and the CI run and action pins on GitHub
+#                                    network or the host's own tools: the
+#                                    clean checkout (cargo deny), the CI run
+#                                    and action pins on GitHub, and booting
+#                                    the ISO with scripts/run-vm.sh (real
+#                                    QEMU and KVM; opens a window unless
+#                                    ATENIA_TEST_WINDOW=0)
 
 set -euo pipefail
 
@@ -15,7 +19,7 @@ suites=(dev-sh.test.sh pins.test.sh gates.test.sh ci.test.sh run-vm.test.sh)
 
 case "${1:-}" in
     "") ;;
-    --acceptance) suites+=(clean-checkout.test.sh ci-remote.test.sh) ;;
+    --acceptance) suites+=(clean-checkout.test.sh ci-remote.test.sh run-vm.acceptance.test.sh) ;;
     *)
         printf 'usage: tests/dev/run.sh [--acceptance]\n' >&2
         exit 2

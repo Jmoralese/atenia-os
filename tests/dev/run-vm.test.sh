@@ -31,13 +31,21 @@ if ! command -v python3 >/dev/null 2>&1; then
 fi
 
 WORK="$(mktemp -d)"
-trap 'pkill -f "^python3 -I ${WORK}/" 2>/dev/null || true; rm -rf "${WORK}"' EXIT
+# The fake sockets run as "${WORK}/py -I ...": stop every one still bound,
+# or the fake Wayland display outlives the tests and holds their output open.
+trap 'pkill -f "^${WORK}/py -I " 2>/dev/null || true; rm -rf "${WORK}"' EXIT
 
 # --- fixture and fakes -------------------------------------------------------
 
 CHECKOUT="${WORK}/checkout"
 mkdir -p "${CHECKOUT}/scripts" "${CHECKOUT}/out"
 cp "${REPO_ROOT}/scripts/run-vm.sh" "${CHECKOUT}/scripts/run-vm.sh"
+# WSLg's socket is a fixed path; the copy under test looks for it in WORK
+# instead, so the WSLg cases do not depend on the host having WSLg.
+WSLG_SOCKET="${WORK}/wslg/runtime-dir/wayland-0"
+mkdir -p "$(dirname "${WSLG_SOCKET}")"
+sed -i "s|\"/mnt/wslg/runtime-dir/wayland-0\"|\"${WSLG_SOCKET}\"|" "${CHECKOUT}/scripts/run-vm.sh"
+WSLG_PATCHED="$(grep -c -F "\"${WSLG_SOCKET}\"" "${CHECKOUT}/scripts/run-vm.sh" || true)"
 ISO="${CHECKOUT}/out/atenia-2026.11.28-x86_64.iso"
 printf 'iso\n' >"${ISO}"
 
@@ -68,6 +76,18 @@ if len(sys.argv) > 2:
 signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
 while True:
     time.sleep(1)
+EOF
+
+# fg.py <command...>: runs it as a terminal runs its foreground job: in a
+# process group of its own, with SIGINT and SIGQUIT at their defaults (a
+# background job of a non-interactive shell starts with both ignored, and
+# a shell cannot undo that).
+cat >"${WORK}/fg.py" <<'EOF'
+import os, signal, sys
+signal.signal(signal.SIGINT, signal.SIG_DFL)
+signal.signal(signal.SIGQUIT, signal.SIG_DFL)
+os.setpgid(0, 0)
+os.execvp(sys.argv[1], sys.argv[1:])
 EOF
 
 FAKES="${WORK}/fakes"
@@ -102,8 +122,27 @@ for arg in "$@"; do
     if [[ "${arg}" == stream,*addr.path=* ]]; then
         sock="${arg##*addr.path=}"
         if [[ -S "${sock}" ]]; then echo present; else echo absent; fi >"${FAKE_LOG}/passt-socket"
+        "${FAKE_STAT}" -c %a "${sock%/*}" >"${FAKE_LOG}/passt-dir-mode" 2>/dev/null
+    fi
+    # The modes of the QMP socket's directory and of the UEFI variable store
+    # while the VM runs. FAKE_GUEST_WRITE=1: the guest changes its variables.
+    if [[ "${arg}" == unix:*,server=on,wait=off ]]; then
+        qmp="${arg#unix:}"
+        qmp="${qmp%,server=on,wait=off}"
+        "${FAKE_STAT}" -c %a "${qmp%/*}" >"${FAKE_LOG}/qmp-dir-mode" 2>/dev/null
+    fi
+    if [[ "${arg}" == if=pflash,*unit=1,*file=* ]]; then
+        vars="${arg##*file=}"
+        "${FAKE_STAT}" -c %a "${vars}" >"${FAKE_LOG}/vars-mode" 2>/dev/null
+        if [[ "${FAKE_GUEST_WRITE:-0}" == 1 ]]; then
+            printf 'written by the guest\n' >"${vars}"
+        fi
     fi
 done
+# FAKE_QEMU_SLEEP: the VM keeps running that many seconds.
+if [[ -n "${FAKE_QEMU_SLEEP:-}" ]]; then
+    exec sleep "${FAKE_QEMU_SLEEP}"
+fi
 exit "${FAKE_QEMU_STATUS:-0}"
 EOF
 
@@ -170,6 +209,7 @@ for _ in $(seq 50); do
     sleep 0.1
 done
 
+STAT="$(command -v stat)"
 HOST_MIB="$(awk '/^MemTotal:/ { print int($2 / 1024) }' /proc/meminfo)"
 HOST_CPUS="$(nproc)"
 
@@ -183,11 +223,62 @@ vm() {
     mkdir -p "${RUNTMP}" "${STATE}" "${LOG}/install"
     run env -i HOME="${LOG}" PATH="${FAKES}:${LOG}/install:${TOOLS}" \
         FAKE_LOG="${LOG}" FAKE_UID="${FAKE_UID:-0}" FAKE_INSTALL_DIR="${LOG}/install" \
+        FAKE_STAT="${STAT}" \
         TMPDIR="${RUNTMP}" XDG_STATE_HOME="${STATE}" \
         ATENIA_OVMF_CODE="${FIRMWARE}/CODE.fd" ATENIA_OVMF_VARS="${FIRMWARE}/VARS.fd" \
         WAYLAND_DISPLAY="${WAYLAND_SOCKET}" \
         ${EXTRA_ENV[@]+"${EXTRA_ENV[@]}"} \
         bash "${CHECKOUT}/scripts/run-vm.sh" "$@"
+}
+
+# vm_bg [args...]: like vm, but in the background, in a process group of its
+# own (as a terminal's foreground job is), with the fake VM running for
+# FAKE_QEMU_SLEEP seconds (default 30). Sets BG_PID and BG_LOG, and TMPDIR
+# is BG_TMP when that is set. bg_wait collects the exit status.
+vm_bg() {
+    BG_LOG="$(mktemp -d "${WORK}/log.XXXXXX")"
+    local tmp="${BG_TMP:-${BG_LOG}/tmp}"
+    mkdir -p "${tmp}" "${BG_LOG}/state"
+    "${WORK}/py" -I "${WORK}/fg.py" env -i HOME="${BG_LOG}" PATH="${FAKES}:${TOOLS}" \
+        FAKE_LOG="${BG_LOG}" FAKE_UID=0 FAKE_STAT="${STAT}" \
+        FAKE_QEMU_SLEEP="${FAKE_QEMU_SLEEP:-30}" \
+        TMPDIR="${tmp}" XDG_STATE_HOME="${BG_LOG}/state" \
+        ATENIA_OVMF_CODE="${FIRMWARE}/CODE.fd" ATENIA_OVMF_VARS="${FIRMWARE}/VARS.fd" \
+        WAYLAND_DISPLAY="${WAYLAND_SOCKET}" \
+        bash "${CHECKOUT}/scripts/run-vm.sh" "$@" \
+        </dev/null >"${BG_LOG}/stdout" 2>"${BG_LOG}/stderr" &
+    BG_PID=$!
+}
+
+# wait_for_file <file>: up to 10 seconds.
+wait_for_file() {
+    local _
+    for _ in $(seq 100); do
+        [[ -e "$1" ]] && return 0
+        sleep 0.1
+    done
+    return 1
+}
+
+# bg_wait <pid>: up to 10 seconds for it to stop; sets BG_STATUS (or
+# "running" when it did not stop).
+bg_wait() {
+    local _
+    for _ in $(seq 100); do
+        if ! kill -0 "$1" 2>/dev/null; then
+            BG_STATUS=0
+            # 2>/dev/null: the shell's note that the job died of a signal.
+            wait "$1" 2>/dev/null || BG_STATUS=$?
+            return 0
+        fi
+        sleep 0.1
+    done
+    BG_STATUS=running
+}
+
+# QEMU's argument after <option> in the arguments recorded in <log dir>.
+bg_qemu_opt() {
+    awk -v opt="$2" 'prev == opt { print } { prev = $0 }' "$1/qemu.args"
 }
 
 # The value that follows <option> in the recorded QEMU arguments, every time
@@ -322,6 +413,115 @@ vm --accel tcg "${COMMA_DIR}/x.iso"
 assert_eq 0 "${RUN_STATUS}" "exit status"
 assert_contains "$(qemu_opt -drive | grep 'id=cd0')" "file=${WORK}/a,,b/x.iso" "CD drive"
 
+t "a TMPDIR with a comma: the QMP and passt socket paths are doubled for QEMU, not for passt"
+COMMA_TMP="${WORK}/t,mp"
+mkdir -p "${COMMA_TMP}"
+EXTRA_ENV=(TMPDIR="${COMMA_TMP}")
+vm --accel tcg
+EXTRA_ENV=()
+assert_eq 0 "${RUN_STATUS}" "exit status"
+assert_contains "$(qemu_opt -qmp)" "unix:${WORK}/t,,mp/atenia-run-vm." "QMP socket"
+assert_contains "$(qemu_opt -netdev)" "addr.path=${WORK}/t,,mp/atenia-run-vm-net." "netdev"
+assert_contains "$(awk 'prev == "--socket" { print } { prev = $0 }' "${LOG}/passt.args")" \
+    "${WORK}/t,mp/atenia-run-vm-net." "passt --socket"
+assert_eq "" "$(find "${COMMA_TMP}" -mindepth 1 -maxdepth 1)" "directories left in TMPDIR"
+
+t "paths with spaces reach QEMU as one argument"
+mkdir -p "${WORK}/my images"
+printf 'iso\n' >"${WORK}/my images/a b.iso"
+vm --accel tcg "${WORK}/my images/a b.iso"
+assert_eq 0 "${RUN_STATUS}" "exit status"
+assert_eq "if=none,id=cd0,media=cdrom,readonly=on,format=raw,file=${WORK}/my images/a b.iso" \
+    "$(qemu_opt -drive | grep 'id=cd0')" "CD drive"
+
+t "extensions are matched without regard to case: .ISO is a CD, .QCOW2 is qcow2"
+printf 'iso\n' >"${WORK}/UPPER.ISO"
+vm --accel tcg "${WORK}/UPPER.ISO"
+assert_eq 0 "${RUN_STATUS}" "exit status"
+assert_contains "$(qemu_opt -drive | grep 'id=cd0')" "media=cdrom,readonly=on" "CD drive"
+printf 'disk\n' >"${WORK}/UPPER.QCOW2"
+vm --accel tcg --snapshot "${WORK}/UPPER.QCOW2"
+assert_eq 0 "${RUN_STATUS}" "exit status"
+assert_contains "$(qemu_opt -drive | grep 'id=disk0')" "format=qcow2" "disk drive"
+
+t "after --, an image whose name starts with a dash is booted"
+printf 'iso\n' >"${WORK}/-dash.iso"
+cd "${WORK}"
+vm --accel tcg -- -dash.iso
+cd - >/dev/null
+assert_eq 0 "${RUN_STATUS}" "exit status"
+assert_contains "$(qemu_opt -drive | grep 'id=cd0')" "file=${WORK}/-dash.iso" "CD drive"
+
+t "a --disk that is a symbolic link to the booted image is refused too"
+ln -s "${DISK}" "${WORK}/link.qcow2"
+vm --accel tcg --disk "${WORK}/link.qcow2" "${DISK}"
+assert_eq 1 "${RUN_STATUS}" "exit status"
+assert_contains "${RUN_ERR}" "is the image being booted" "stderr"
+[[ ! -e "${LOG}/qemu.args" ]] || fail "QEMU ran"
+
+t "UEFI store: installing from the ISO onto --disk, then booting that disk, uses the same store"
+INSTALL_STATE="$(mktemp -d "${WORK}/state.XXXXXX")"
+printf 'disk\n' >"${WORK}/target.qcow2"
+EXTRA_ENV=(XDG_STATE_HOME="${INSTALL_STATE}" FAKE_GUEST_WRITE=1)
+vm --accel tcg --disk "${WORK}/target.qcow2"
+assert_eq 0 "${RUN_STATUS}" "exit status (install)"
+INSTALL_VARS="$(qemu_opt -drive | sed -n 's/^if=pflash,format=raw,unit=1,file=//p')"
+EXTRA_ENV=(XDG_STATE_HOME="${INSTALL_STATE}")
+vm --accel tcg "${WORK}/target.qcow2"
+assert_eq 0 "${RUN_STATUS}" "exit status (installed system)"
+assert_eq "${INSTALL_VARS}" "$(qemu_opt -drive | sed -n 's/^if=pflash,format=raw,unit=1,file=//p')" "store"
+assert_eq "written by the guest" "$(cat "${INSTALL_VARS}")" "boot entries the installer wrote"
+
+t "UEFI store: the same disk through a symbolic link keeps its store; another disk gets its own"
+ln -s "${WORK}/target.qcow2" "${WORK}/target-link.qcow2"
+vm --accel tcg "${WORK}/target-link.qcow2"
+assert_eq "${INSTALL_VARS}" "$(qemu_opt -drive | sed -n 's/^if=pflash,format=raw,unit=1,file=//p')" "store through the link"
+vm --accel tcg "${DISK}"
+OTHER_VARS="$(qemu_opt -drive | sed -n 's/^if=pflash,format=raw,unit=1,file=//p')"
+EXTRA_ENV=()
+assert_ne "${INSTALL_VARS}" "${OTHER_VARS}" "store of another disk"
+assert_eq "vars template" "$(cat "${OTHER_VARS}")" "store of another disk"
+
+t "UEFI: what the guest writes never reaches the OVMF template, and the ISO's next run starts fresh"
+EXTRA_ENV=(FAKE_GUEST_WRITE=1)
+vm --accel tcg
+EXTRA_ENV=()
+assert_eq 0 "${RUN_STATUS}" "exit status"
+assert_eq "vars template" "$(cat "${FIRMWARE}/VARS.fd")" "OVMF variable template"
+assert_no_run_dirs
+assert_eq "" "$(find "${STATE}" -type f)" "persistent stores"
+
+t "while the VM runs, its QMP directory is 700, the fresh UEFI store 600 and passt's directory 700"
+vm --accel tcg
+assert_eq 0 "${RUN_STATUS}" "exit status"
+assert_eq 700 "$(cat "${LOG}/qmp-dir-mode" 2>/dev/null)" "QMP directory mode"
+assert_eq 600 "$(cat "${LOG}/vars-mode" 2>/dev/null)" "UEFI store mode"
+assert_eq 700 "$(cat "${LOG}/passt-dir-mode" 2>/dev/null)" "passt directory mode"
+
+t "with --disk and --snapshot, every disk is a snapshot and the UEFI store is fresh"
+vm --accel tcg --snapshot --disk "${WORK}/target.qcow2"
+assert_eq 0 "${RUN_STATUS}" "exit status"
+assert_contains "$(qemu_opt -drive | grep 'id=disk1')" ",snapshot=on," "disk drive"
+assert_contains "$(qemu_opt -drive | grep 'unit=1')" "${RUNTMP}/atenia-run-vm." "variable store"
+assert_eq "" "$(find "${STATE}" -type f)" "persistent stores"
+
+t "an ATENIA_OVMF_CODE that is not a file is refused before QEMU runs"
+EXTRA_ENV=(ATENIA_OVMF_CODE="${WORK}/no-such-code.fd")
+vm --accel tcg
+EXTRA_ENV=()
+assert_eq 1 "${RUN_STATUS}" "exit status"
+assert_contains "${RUN_ERR}" "ATENIA_OVMF_CODE: ${WORK}/no-such-code.fd is not a file" "stderr"
+[[ ! -e "${LOG}/qemu.args" ]] || fail "QEMU ran"
+
+t "a disk image with neither HOME nor XDG_STATE_HOME stops with a message, and leaves nothing behind"
+EXTRA_ENV=(HOME= XDG_STATE_HOME=)
+vm --accel tcg "${DISK}"
+EXTRA_ENV=()
+assert_eq 1 "${RUN_STATUS}" "exit status"
+assert_contains "${RUN_ERR}" "HOME is not set" "stderr"
+[[ ! -e "${LOG}/qemu.args" ]] || fail "QEMU ran"
+assert_no_run_dirs
+
 # --- machine, firmware, defaults ---------------------------------------------
 
 t "defaults: q35 with no default devices, UEFI, half the host's memory up to 4096 MiB, half its CPUs up to 4"
@@ -347,6 +547,23 @@ t "--memory and --cpus are passed on"
 vm --accel tcg --memory 2048 --cpus 1
 assert_eq "2048" "$(qemu_opt -m)" "memory"
 assert_eq "1" "$(qemu_opt -smp)" "CPUs"
+
+t "boundaries: --memory 512 and all of the host's memory, --cpus all of the host's CPUs, are accepted"
+vm --accel tcg --memory 512
+assert_eq 0 "${RUN_STATUS}" "exit status (512)"
+assert_eq "512" "$(qemu_opt -m)" "memory"
+vm --accel tcg --memory "${HOST_MIB}" --cpus "${HOST_CPUS}"
+assert_eq 0 "${RUN_STATUS}" "exit status (host's memory and CPUs)"
+assert_eq "${HOST_MIB}" "$(qemu_opt -m)" "memory"
+assert_eq "${HOST_CPUS}" "$(qemu_opt -smp)" "CPUs"
+
+for bad in "--memory 511" "--memory 0512" "--memory -1" "--memory 99999999" "--cpus -1" "--cpus 1.5"; do
+    t "boundaries: ${bad} is refused"
+    # shellcheck disable=SC2086
+    vm --accel tcg ${bad}
+    assert_eq 2 "${RUN_STATUS}" "exit status"
+    [[ ! -e "${LOG}/qemu.args" ]] || fail "QEMU ran"
+done
 
 t "--firmware bios boots SeaBIOS: no flash drives"
 vm --accel tcg --firmware bios
@@ -410,10 +627,33 @@ assert_contains "${RUN_ERR}" "it would run the guest as root" "stderr"
 [[ ! -e "${LOG}/qemu.args" ]] || fail "QEMU ran"
 assert_no_run_dirs
 
+t "started as root on a system without a nobody user, it refuses to boot"
+NOGETENT="${WORK}/no-getent"
+mkdir -p "${NOGETENT}"
+printf '#!/usr/bin/env bash\nexit 2\n' >"${NOGETENT}/getent"
+chmod 755 "${NOGETENT}/getent"
+EXTRA_ENV=(PATH="${NOGETENT}:${FAKES}:${TOOLS}")
+vm --accel tcg
+EXTRA_ENV=()
+assert_eq 1 "${RUN_STATUS}" "exit status"
+assert_contains "${RUN_ERR}" "there is no 'nobody' user" "stderr"
+[[ ! -e "${LOG}/qemu.args" ]] || fail "QEMU ran"
+[[ ! -e "${LOG}/passt.args" ]] || fail "passt ran"
+assert_no_run_dirs
+
+t "started as root with -run-with user= available, the sandbox still lets QEMU drop root once"
+EXTRA_ENV=(FAKE_QEMU_HELP=run-with)
+vm --accel tcg
+EXTRA_ENV=()
+assert_eq "on,obsolete=deny,elevateprivileges=allow,spawn=deny,resourcecontrol=deny" \
+    "$(qemu_opt -sandbox)" "-sandbox"
+
 t "as another user, QEMU keeps that user and may not change user ids at all"
 FAKE_UID=1000 vm --accel tcg
 assert_eq 0 "${RUN_STATUS}" "exit status"
 assert_eq "" "$(qemu_opt -runas)" "-runas"
+assert_eq "" "$(qemu_opt -run-with)" "-run-with"
+[[ ! -e "${LOG}/chown" ]] || fail "chown ran as another user: $(cat "${LOG}/chown")"
 assert_eq "on,obsolete=deny,elevateprivileges=deny,spawn=deny,resourcecontrol=deny" \
     "$(qemu_opt -sandbox)" "-sandbox"
 assert_contains "${RUN_ERR}" "QEMU runs as tester" "stderr"
@@ -453,32 +693,59 @@ assert_eq 1 "${RUN_STATUS}" "exit status"
 assert_contains "${RUN_ERR}" "the GTK display of QEMU" "stderr"
 assert_contains "${RUN_ERR}" "qemu-system-gui" "stderr"
 
-t "gtk: with no working Wayland or X11 display, WSLg's Wayland socket is used, else it stops and says why"
+t "the copy under test looks for WSLg's socket in the fixture (exactly one place)"
+assert_eq 1 "${WSLG_PATCHED}" "patched WSLg paths"
+
+t "gtk, WSL with systemd: WAYLAND_DISPLAY and DISPLAY name hidden sockets, so WSLg's own Wayland socket is used"
+"${WORK}/py" -I "${WORK}/bind.py" "${WSLG_SOCKET}" "${WORK}/wslg.pid" &
+wait_for_file "${WSLG_SOCKET}" || fail "the fake WSLg socket did not appear"
+mkdir -p "${WORK}/run-user-0"
+EXTRA_ENV=(WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR="${WORK}/run-user-0" DISPLAY=:0)
+vm --accel tcg
+EXTRA_ENV=()
+assert_eq 0 "${RUN_STATUS}" "exit status"
+assert_line "${LOG}/qemu.env" "WAYLAND_DISPLAY=${WSLG_SOCKET}"
+assert_line "${LOG}/qemu.env" "GDK_BACKEND=wayland"
+assert_contains "${RUN_ERR}" "a window through WSLg (${WSLG_SOCKET})" "stderr"
+assert_not_contains "${RUN_ERR}" "X11" "stderr"
+
+t "gtk: a WAYLAND_DISPLAY that is a regular file, not a socket, is not used"
+printf 'not a socket\n' >"${WORK}/wayland-file"
+EXTRA_ENV=(WAYLAND_DISPLAY="${WORK}/wayland-file")
+vm --accel tcg
+EXTRA_ENV=()
+assert_eq 0 "${RUN_STATUS}" "exit status"
+assert_line "${LOG}/qemu.env" "WAYLAND_DISPLAY=${WSLG_SOCKET}"
+
+t "gtk: a working session Wayland display comes before WSLg"
+vm --accel tcg
+assert_line "${LOG}/qemu.env" "WAYLAND_DISPLAY=${WAYLAND_SOCKET}"
+assert_line "${LOG}/qemu.env" "GDK_BACKEND="
+kill "$(cat "${WORK}/wslg.pid")" 2>/dev/null || true
+for _ in $(seq 50); do
+    kill -0 "$(cat "${WORK}/wslg.pid")" 2>/dev/null || break
+    sleep 0.1
+done
+rm -f "${WSLG_SOCKET}"
+
+t "gtk: an X11 DISPLAY is used when there is no Wayland socket and no WSLg"
+EXTRA_ENV=(WAYLAND_DISPLAY= DISPLAY=:7)
+vm --accel tcg
+EXTRA_ENV=()
+assert_eq 0 "${RUN_STATUS}" "exit status"
+assert_contains "${RUN_ERR}" "X11 display :7" "stderr"
+
+t "gtk: with no Wayland socket, no WSLg and no DISPLAY, it stops, says why and leaves nothing behind"
 EXTRA_ENV=(WAYLAND_DISPLAY=wayland-0 XDG_RUNTIME_DIR="${WORK}/nowhere")
 vm --accel tcg
 EXTRA_ENV=()
-if [[ -S /mnt/wslg/runtime-dir/wayland-0 ]]; then
-    assert_eq 0 "${RUN_STATUS}" "exit status"
-    assert_line "${LOG}/qemu.env" "WAYLAND_DISPLAY=/mnt/wslg/runtime-dir/wayland-0"
-    assert_line "${LOG}/qemu.env" "GDK_BACKEND=wayland"
-    assert_contains "${RUN_ERR}" "a window through WSLg" "stderr"
-else
-    assert_eq 1 "${RUN_STATUS}" "exit status"
-    assert_contains "${RUN_ERR}" "no graphical session" "stderr"
-    assert_contains "${RUN_ERR}" "--display none" "stderr"
-    [[ ! -e "${LOG}/qemu.args" ]] || fail "QEMU ran"
-fi
-
-t "gtk: an X11 DISPLAY is used when there is no Wayland socket and no WSLg"
-if [[ -S /mnt/wslg/runtime-dir/wayland-0 ]]; then
-    skip "WSLg is present here, and it comes first"
-else
-    EXTRA_ENV=(WAYLAND_DISPLAY= DISPLAY=:7)
-    vm --accel tcg
-    EXTRA_ENV=()
-    assert_eq 0 "${RUN_STATUS}" "exit status"
-    assert_contains "${RUN_ERR}" "X11 display :7" "stderr"
-fi
+assert_eq 1 "${RUN_STATUS}" "exit status"
+assert_contains "${RUN_ERR}" "no graphical session" "stderr"
+assert_contains "${RUN_ERR}" "wsl --update" "stderr"
+assert_contains "${RUN_ERR}" "--display none" "stderr"
+[[ ! -e "${LOG}/qemu.args" ]] || fail "QEMU ran"
+[[ ! -e "${LOG}/passt.args" ]] || fail "passt ran"
+assert_no_run_dirs
 
 t "none: no window, the serial console and the monitor on the terminal"
 EXTRA_ENV=(WAYLAND_DISPLAY=)
@@ -563,7 +830,7 @@ vm_install() {
     mkdir -p "${RUNTMP}" "${LOG}/install"
     run env -i HOME="${LOG}" PATH="${FAKES}:${APT}:${LOG}/install:${TOOLS}" \
         FAKE_LOG="${LOG}" FAKE_UID="${FAKE_UID:-0}" FAKE_INSTALL_DIR="${LOG}/install" \
-        FAKE_APT_INSTALLS="${FAKE_APT_INSTALLS:-1}" TMPDIR="${RUNTMP}" \
+        FAKE_APT_INSTALLS="${FAKE_APT_INSTALLS:-1}" TMPDIR="${RUNTMP}" FAKE_STAT="${STAT}" \
         ATENIA_OVMF_CODE="${FIRMWARE}/CODE.fd" ATENIA_OVMF_VARS="${FIRMWARE}/VARS.fd" \
         WAYLAND_DISPLAY="${WAYLAND_SOCKET}" \
         bash "${CHECKOUT}/scripts/run-vm.sh" "$@"
@@ -618,5 +885,72 @@ t "--dry-run does not create the persistent UEFI variable store"
 vm --accel tcg --dry-run "${DISK}"
 assert_eq 0 "${RUN_STATUS}" "exit status"
 assert_eq "" "$(find "${STATE}" -type f)" "persistent stores"
+
+# The command lines --dry-run prints, as shell words, against the ones a real
+# run uses with the same options; only the random part of the temporary
+# directories differs.
+same_command() {
+    local printed="$1" recorded="$2" what="$3"
+    local -a words=()
+    eval "words=(${printed})"
+    local normalise='s/atenia-run-vm\.[A-Za-z0-9]\{8\}/atenia-run-vm.X/g; s/atenia-run-vm-net\.[A-Za-z0-9]\{8\}/atenia-run-vm-net.X/g'
+    assert_eq "$(sed "${normalise}" "${recorded}")" \
+        "$(printf '%s\n' "${words[@]:1}" | sed "${normalise}")" "${what}"
+}
+
+for opts in "--accel tcg" "--accel tcg --net isolated --display none --firmware bios" \
+    "--accel tcg --snapshot --disk ${WORK}/target.qcow2"; do
+    t "--dry-run prints exactly the passt and QEMU commands a run uses: ${opts}"
+    # shellcheck disable=SC2086
+    vm --dry-run ${opts}
+    DRY_OUT="${RUN_OUT}"
+    DRY_RUNTMP="${RUNTMP}"
+    # shellcheck disable=SC2086
+    vm ${opts}
+    assert_eq 0 "${RUN_STATUS}" "exit status"
+    same_command "$(grep '^qemu-system-x86_64 ' <<<"${DRY_OUT}" | sed "s|${DRY_RUNTMP}|${RUNTMP}|g")" \
+        "${LOG}/qemu.args" "QEMU command"
+    if [[ -e "${LOG}/passt.args" ]]; then
+        same_command "$(grep '^passt ' <<<"${DRY_OUT}" | sed "s|${DRY_RUNTMP}|${RUNTMP}|g")" \
+            "${LOG}/passt.args" "passt command"
+    else
+        assert_eq "" "$(grep '^passt ' <<<"${DRY_OUT}" || true)" "passt in the dry run"
+    fi
+done
+
+# --- stopping and running side by side ---------------------------------------
+
+{
+    for sig in INT HUP TERM; do
+        t "SIG${sig} to the terminal's job while the VM runs (Ctrl-C, a closed window, a stop): passt stops and nothing is left"
+        vm_bg --accel tcg
+        wait_for_file "${BG_LOG}/qemu.args" || fail "QEMU did not start"
+        kill -"${sig}" -- "-${BG_PID}" 2>/dev/null || fail "could not signal the job"
+        bg_wait "${BG_PID}"
+        assert_ne running "${BG_STATUS}" "run-vm.sh after SIG${sig}"
+        assert_ne 0 "${BG_STATUS}" "exit status"
+        passt_pid="$(cat "${BG_LOG}/passt.pid" 2>/dev/null || true)"
+        if [[ -n "${passt_pid}" ]] && kill -0 "${passt_pid}" 2>/dev/null; then
+            fail "passt still runs after SIG${sig}"
+        fi
+        assert_eq "" "$(find "${BG_LOG}/tmp" -mindepth 1 -maxdepth 1)" "directories left in TMPDIR"
+    done
+
+    t "two VMs at once each get their own QMP and passt directories, and both clean up"
+    BG_TMP="$(mktemp -d "${WORK}/shared-tmp.XXXXXX")"
+    FAKE_QEMU_SLEEP=2 vm_bg --accel tcg
+    first_pid="${BG_PID}" first_log="${BG_LOG}"
+    FAKE_QEMU_SLEEP=2 vm_bg --accel tcg
+    second_pid="${BG_PID}" second_log="${BG_LOG}"
+    unset BG_TMP
+    bg_wait "${first_pid}"
+    assert_eq 0 "${BG_STATUS}" "first exit status"
+    bg_wait "${second_pid}"
+    assert_eq 0 "${BG_STATUS}" "second exit status"
+    assert_ne "$(bg_qemu_opt "${first_log}" -qmp)" "$(bg_qemu_opt "${second_log}" -qmp)" "QMP sockets"
+    assert_ne "$(bg_qemu_opt "${first_log}" -netdev)" "$(bg_qemu_opt "${second_log}" -netdev)" "passt sockets"
+    assert_eq "present" "$(cat "${second_log}/passt-socket" 2>/dev/null)" "second passt socket"
+    assert_eq "" "$(find "${WORK}"/shared-tmp.* -mindepth 1 -maxdepth 1)" "directories left in TMPDIR"
+}
 
 finish
