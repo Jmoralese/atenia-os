@@ -23,10 +23,14 @@ Commands:
   shell          Interactive shell in the dev container.
   check          Every local gate: rustfmt, clippy (-D warnings), tests,
                  cargo-deny, shellcheck, the ISO profile tests
-                 (tests/iso/run.sh). Exits non-zero if any gate fails.
+                 (tests/iso/run.sh), the packaging tests
+                 (tests/packaging/run.sh). Exits non-zero if any gate fails.
   build [args]   cargo build --workspace --all-targets [args].
   test [args]    cargo test --workspace [args].
-  iso [args]     Build the ISO with scripts/build-iso.sh (root, privileged).
+  packages       Build the signed [atenia] repository into out/repo/ with
+                 scripts/build-packages.sh (as you, never as root).
+  iso [args]     Build the ISO with scripts/build-iso.sh (root, privileged);
+                 it needs the repository that packages builds.
   vm [args]      Run the VM test harness tests/vm/run.sh (with /dev/kvm).
   run <cmd...>   Run any command in the dev container.
   image          Build the dev container image if it does not exist.
@@ -34,8 +38,8 @@ Commands:
 
 Environment:
   ATENIA_DEV_REBUILD=1   Rebuild the image from scratch (no layer cache).
-  SOURCE_DATE_EPOCH      Timestamps of the ISO (iso); default: the commit
-                         time of HEAD.
+  SOURCE_DATE_EPOCH      Timestamps of the packages and the ISO (packages,
+                         iso); default: the commit time of HEAD.
 EOF
 }
 
@@ -120,8 +124,14 @@ ensure_image() {
         "${root}/tools/dev-container"
 }
 
+# Set by the subcommands whose output carries timestamps (packages, iso):
+# container_run then passes SOURCE_DATE_EPOCH into the container.
+PASS_SOURCE_DATE_EPOCH=0
+
 # Run a command in the container. The first argument selects the mode:
 #   user        as the calling user's uid and gid (files it writes are yours);
+#   builder     the same, except that a calling user who is root runs as
+#               nobody (65534:65534), because makepkg refuses to run as root;
 #   privileged  as root with --privileged (needed by mkarchiso).
 container_run() {
     local mode="$1"
@@ -139,9 +149,13 @@ container_run() {
     # The user id the command runs as inside the container.
     local -a mode_args=()
     case "${mode}" in
-        user)
+        user | builder)
             uid="$(id -u)"
             gid="$(id -g)"
+            if [[ "${mode}" == builder && "${uid}" == 0 ]]; then
+                uid=65534
+                gid=65534
+            fi
             mode_args+=(--user "${uid}:${gid}")
             if [[ -c /dev/kvm ]]; then
                 kvm_gid="$(stat -c %g /dev/kvm)"
@@ -151,14 +165,14 @@ container_run() {
         privileged)
             uid=0
             mode_args+=(--privileged --volume "atenia-work-${worktree_id}:/work")
-            if [[ -n "${SOURCE_DATE_EPOCH:-}" ]]; then
-                mode_args+=(--env "SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}")
-            fi
             ;;
         *)
             die "internal error: unknown container mode '${mode}'"
             ;;
     esac
+    if [[ "${PASS_SOURCE_DATE_EPOCH}" == 1 && -n "${SOURCE_DATE_EPOCH:-}" ]]; then
+        mode_args+=(--env "SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}")
+    fi
 
     # The cargo home and the build output are cached on volumes of their own
     # for each user id, so every file in a volume belongs to the one user that
@@ -227,6 +241,9 @@ run_gates() {
     # The tests of iso/ and scripts/build-iso.sh that need no root, no network
     # and no built ISO; checks of a built ISO are tests/iso/run.sh --image.
     gate iso-tests bash tests/iso/run.sh
+    # The tests of packaging/ and scripts/build-packages.sh that build no
+    # real package; checks of built packages are tests/packaging/run.sh --built.
+    gate packaging-tests bash tests/packaging/run.sh
 
     printf '\n'
     if ((${#failed[@]} > 0)); then
@@ -258,6 +275,9 @@ in_container() {
         test)
             exec cargo test --workspace "$@"
             ;;
+        packages)
+            exec bash scripts/build-packages.sh "$@"
+            ;;
         iso)
             [[ -f scripts/build-iso.sh ]] || die "scripts/build-iso.sh does not exist yet"
             exec bash scripts/build-iso.sh "$@"
@@ -288,7 +308,7 @@ main() {
             usage
             return 0
             ;;
-        shell | check | build | test | iso | vm | run | image) ;;
+        shell | check | build | test | packages | iso | vm | run | image) ;;
         *)
             printf 'dev.sh: unknown command %s\n\n' "'${cmd}'" >&2
             usage >&2
@@ -311,15 +331,20 @@ main() {
         shell)
             container_run user bash -l
             ;;
-        iso)
-            # ISO timestamps come from the commit time of HEAD (ADR-0011),
-            # read here because the container cannot always read the Git
-            # metadata (a worktree's .git may point to a host path).
+        packages | iso)
+            # Package and ISO timestamps come from the commit time of HEAD
+            # (ADR-0011), read here because the container cannot always read
+            # the Git metadata (a worktree's .git may point to a host path).
             if [[ -z "${SOURCE_DATE_EPOCH:-}" ]]; then
                 SOURCE_DATE_EPOCH="$(head_commit_time "$(repo_root)")" ||
                     SOURCE_DATE_EPOCH=""
             fi
-            container_run privileged bash /src/scripts/dev.sh iso "$@"
+            PASS_SOURCE_DATE_EPOCH=1
+            if [[ "${cmd}" == iso ]]; then
+                container_run privileged bash /src/scripts/dev.sh iso "$@"
+            else
+                container_run builder bash /src/scripts/dev.sh packages "$@"
+            fi
             ;;
         *)
             container_run user bash /src/scripts/dev.sh "${cmd}" "$@"

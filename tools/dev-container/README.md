@@ -8,17 +8,19 @@ Use it through `scripts/dev.sh`.
 
 | Command | What it does |
 |---|---|
-| `scripts/dev.sh check` | Every local gate: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo deny check`, `shellcheck` on every shell script, the ISO profile tests `tests/iso/run.sh`. Runs all gates, prints which failed, exits non-zero if any did. |
+| `scripts/dev.sh check` | Every local gate: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo deny check`, `shellcheck` on every shell script, the ISO profile tests `tests/iso/run.sh`, the packaging tests `tests/packaging/run.sh`. Runs all gates, prints which failed, exits non-zero if any did. |
 | `scripts/dev.sh build [args]` | `cargo build --workspace --all-targets [args]` |
 | `scripts/dev.sh test [args]` | `cargo test --workspace [args]` |
 | `scripts/dev.sh shell` | Interactive shell in the container. `scripts/dev.sh <command>` also works from inside it. |
 | `scripts/dev.sh run <cmd...>` | Any command in the container. |
-| `scripts/dev.sh iso [args]` | Runs `scripts/build-iso.sh` as root in a privileged container (mkarchiso needs it). |
+| `scripts/dev.sh packages` | Runs `scripts/build-packages.sh`: the signed `[atenia]` repository in `out/repo/` and its public key in `out/keyring/` (see [packaging/README.md](../../packaging/README.md)). |
+| `scripts/dev.sh iso [args]` | Runs `scripts/build-iso.sh` as root in a privileged container (mkarchiso needs it). It needs the repository that `packages` builds. |
 | `scripts/dev.sh vm [args]` | Runs the VM test harness `tests/vm/run.sh`. |
 | `scripts/dev.sh image` | Builds the image if it is missing. |
 
-`iso` builds the live ISO and passes `SOURCE_DATE_EPOCH` (the commit time of
-`HEAD`, or yours if set) into the container; see [iso/README.md](../../iso/README.md).
+`packages` and `iso` pass `SOURCE_DATE_EPOCH` (the commit time of `HEAD`, or
+yours if set) into the container; see [packaging/README.md](../../packaging/README.md)
+and [iso/README.md](../../iso/README.md).
 `vm` calls a script that a later task adds; until then it stops with an error
 saying the script does not exist.
 
@@ -42,7 +44,10 @@ wsl -d Ubuntu-24.04 -- bash -lc "cd /mnt/c/code/atenia-os && scripts/dev.sh chec
 - Commands run as your user id and group id, so files they write in the
   repository (for example `Cargo.lock`) belong to you. `iso` is the exception:
   it runs as root with `--privileged` and keeps its work directory on the
-  volume `atenia-work-<id>` at `/work`.
+  volume `atenia-work-<id>` at `/work`. `packages` runs as you too, except
+  when you are root (as in WSL by default): makepkg refuses to run as root,
+  so it then runs as `nobody` (uid and gid 65534), with that user's own cargo
+  home and build output volumes.
 - `<uid>` is the user id the container runs as: yours, or `0` for `iso`. Each
   user id has its own cargo home and build output, so every file in one of
   those volumes belongs to the only user that writes there. If root shared

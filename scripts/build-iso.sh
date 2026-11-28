@@ -7,9 +7,14 @@
 #   1. reads the Arch Linux Archive date pinned in tools/dev-container/Dockerfile
 #      (ADR-0011: one date, one place) and writes it into a staged copy of the
 #      profile, so the build and the live system use only that snapshot;
-#   2. downloads the packages into a cache kept per archive date, retrying,
+#   2. puts the signed [atenia] repository that scripts/build-packages.sh
+#      built (out/repo/) into the staged profile, and creates a throwaway
+#      pacman keyring for the build that trusts Arch's keys and the
+#      repository's public key (out/keyring/), so every package, Arch's and
+#      ours, is installed only with a valid signature;
+#   3. downloads the packages into a cache kept per archive date, retrying,
 #      because the Archive throttles and sometimes stalls;
-#   3. runs mkarchiso in a fresh work directory and writes
+#   4. runs mkarchiso in a fresh work directory and writes
 #      out/atenia-<version>-x86_64.iso and its .sha256 file.
 #
 # Usage:
@@ -23,14 +28,24 @@
 #                         scripts/dev.sh passes it in from the host)
 #   ATENIA_ISO_WORK_DIR   work directory (default: /work, a Docker volume); an
 #                         absolute path of letters, digits and . _ + - / only,
-#                         because pacman.conf splits CacheDir at spaces
-#   ATENIA_ISO_OUT_DIR    output directory (default: out/ in the checkout)
+#                         because pacman.conf splits CacheDir at spaces,
+#                         without . or .. components, neither inside the
+#                         checkout nor containing it (the build deletes
+#                         directories in it as root)
+#   ATENIA_ISO_OUT_DIR    output directory (default: out/ in the checkout);
+#                         the same rules, except that it may be in the
+#                         checkout, and it must be apart from the work
+#                         directory
 #
 # See iso/README.md.
 
 set -euo pipefail
 
 readonly ARCHIVE_URL="https://archive.archlinux.org/repos"
+readonly REPO_NAME="atenia"
+# Where the live system finds the [atenia] repository; the [atenia] section
+# of iso/airootfs/etc/pacman.conf names the same directory.
+readonly LIVE_REPO_DIR="usr/share/atenia-repo"
 
 die() {
     printf 'build-iso.sh: %s\n' "$*" >&2
@@ -46,7 +61,9 @@ usage() {
 Usage:
   scripts/build-iso.sh                 build out/atenia-<version>-x86_64.iso
                                        (as root in the dev container: use
-                                       scripts/dev.sh iso)
+                                       scripts/dev.sh iso), from the signed
+                                       repository in out/repo and out/keyring
+                                       (build it with scripts/dev.sh packages)
   scripts/build-iso.sh --stage <dir>   only stage the profile into <dir>
 EOF
 }
@@ -62,11 +79,48 @@ pacman_path() {
         die "${what} must be an absolute path of letters, digits and . _ + - / only (pacman.conf splits CacheDir at spaces), found '${path}'"
 }
 
-# The work directory: ATENIA_ISO_WORK_DIR, or /work.
+# within <a> <b>: <a> is <b> or lies inside it (both absolute and resolved).
+within() {
+    [[ "$1" == "$2" || "$1" == "${2%/}/"* ]]
+}
+
+# plain_dir <what> <path>: stop unless <path> passes pacman_path and has no
+# "." or ".." component; print it resolved (symbolic links followed as far as
+# it exists), for comparisons.
+plain_dir() {
+    local what="$1" path="$2"
+    pacman_path "${what}" "${path}"
+    case "${path}/" in
+        */./* | */../*) die "${what} must not have . or .. components, found '${path}'" ;;
+    esac
+    realpath -m -- "${path}"
+}
+
+# work_dir <root>: the work directory, ATENIA_ISO_WORK_DIR or /work. The
+# build deletes directories in it as root, so it may not be the checkout
+# <root>, lie inside it, or contain it (as / does).
 work_dir() {
-    local work="${ATENIA_ISO_WORK_DIR:-/work}"
-    pacman_path ATENIA_ISO_WORK_DIR "${work}"
+    local root="$1" work="${ATENIA_ISO_WORK_DIR:-/work}" resolved
+    resolved="$(plain_dir ATENIA_ISO_WORK_DIR "${work}")" || exit 1
+    if within "${resolved}" "${root}" || within "${root}" "${resolved}"; then
+        die "ATENIA_ISO_WORK_DIR must be outside the checkout ${root} and not contain it, found '${work}'"
+    fi
     printf '%s\n' "${work}"
+}
+
+# out_dir <root> <work>: the output directory, ATENIA_ISO_OUT_DIR or out/ in
+# the checkout. The build deletes the ISOs of earlier builds there, so it may
+# not be /, and it must be apart from the work directory: neither inside it
+# nor containing it.
+out_dir() {
+    local root="$1" work="$2" out="${ATENIA_ISO_OUT_DIR:-${1}/out}" resolved resolved_work
+    resolved="$(plain_dir ATENIA_ISO_OUT_DIR "${out}")" || exit 1
+    [[ "${resolved}" != / ]] || die "ATENIA_ISO_OUT_DIR must not be /"
+    resolved_work="$(realpath -m -- "${work}")"
+    if within "${resolved}" "${resolved_work}" || within "${resolved_work}" "${resolved}"; then
+        die "ATENIA_ISO_OUT_DIR must be apart from the work directory ${work}, found '${out}'"
+    fi
+    printf '%s\n' "${out}"
 }
 
 # The package cache for one archive date, under the work directory.
@@ -124,14 +178,116 @@ profile_packages() {
     sed 's/#.*$//; s/[[:space:]]//g; /^$/d' "$1/packages.x86_64"
 }
 
-# stage_profile <root> <dest> <archive date> <cache dir>: copy iso/ to <dest>
-# and fill in the placeholders.
+# The package cache for one archive date, the build's pacman keyring and the
+# [atenia] repository with its public key, from the work directory <work> and
+# the checkout <root>.
+build_keyring_dir() {
+    printf '%s/gnupg\n' "$1"
+}
+repo_dir() {
+    printf '%s/out/repo\n' "$1"
+}
+repo_keys_dir() {
+    printf '%s/out/keyring\n' "$1"
+}
+
+# check_repo <repo dir> <keyring dir>: stop unless <repo dir> holds a signed
+# [atenia] repository as scripts/build-packages.sh writes it and nothing else,
+# and <keyring dir> its public key in pacman-key's keyring format. Nothing in
+# either may be a symbolic link, and the key file must be an armored public
+# key: these are copied into the ISO, which must carry no private key.
+check_repo() {
+    local repo="$1" keys="$2" file name links packages=0 hint
+    hint="run 'scripts/dev.sh packages' first"
+    [[ -d "${repo}" ]] || die "there is no [${REPO_NAME}] repository in ${repo}; ${hint}"
+    [[ -d "${keys}" ]] || die "there is no public key of the [${REPO_NAME}] repository in ${keys}; ${hint}"
+    pacman_path "the [${REPO_NAME}] repository directory" "${repo}"
+    links="$(find "${repo}" "${keys}" -type l)"
+    [[ -z "${links}" ]] || die "the repository must not contain symbolic links: ${links//$'\n'/ }"
+    for file in "${REPO_NAME}.db" "${REPO_NAME}.db.sig"; do
+        [[ -f "${repo}/${file}" ]] || die "${repo}/${file} is missing; ${hint}"
+    done
+    while IFS= read -r -d '' file; do
+        name="${file##*/}"
+        case "${name}" in
+            "${REPO_NAME}".db | "${REPO_NAME}".db.sig | "${REPO_NAME}".db.tar.gz | "${REPO_NAME}".db.tar.gz.sig) ;;
+            "${REPO_NAME}".files | "${REPO_NAME}".files.sig | "${REPO_NAME}".files.tar.gz | "${REPO_NAME}".files.tar.gz.sig) ;;
+            *.pkg.tar.zst)
+                [[ -f "${file}.sig" ]] || die "${name} in ${repo} has no signature"
+                packages=$((packages + 1))
+                ;;
+            *.pkg.tar.zst.sig) ;;
+            *) die "${repo} holds ${name}, which is not part of a pacman repository" ;;
+        esac
+    done < <(find "${repo}" -mindepth 1 -print0)
+    ((packages > 0)) || die "${repo} holds no package; ${hint}"
+    for file in "${REPO_NAME}.gpg" "${REPO_NAME}-trusted" "${REPO_NAME}-revoked"; do
+        [[ -f "${keys}/${file}" ]] || die "${keys}/${file} is missing; ${hint}"
+    done
+    head -n1 "${keys}/${REPO_NAME}.gpg" | grep -qx -- '-----BEGIN PGP PUBLIC KEY BLOCK-----' ||
+        die "${keys}/${REPO_NAME}.gpg is not an armored public key"
+    ! grep -q 'PRIVATE KEY' "${keys}/${REPO_NAME}.gpg" ||
+        die "${keys}/${REPO_NAME}.gpg holds a private key"
+    if ! grep -qxE '[0-9A-F]{40}:4:' "${keys}/${REPO_NAME}-trusted" ||
+        grep -qvxE '[0-9A-F]{40}:4:' "${keys}/${REPO_NAME}-trusted"; then
+        die "${keys}/${REPO_NAME}-trusted must list fingerprints as <40 hex digits>:4:, one per line"
+    fi
+}
+
+# make_build_keyring <dir> <keyring dir>: a new pacman keyring in <dir> for
+# this build only, trusting the keys of the archlinux-keyring package of the
+# container and those of the [atenia] repository. mkarchiso installs with
+# pacstrap -G, so this keyring is not copied into the ISO; the live system
+# makes its own at boot (atenia-pacman-keyring.service).
+make_build_keyring() {
+    local dir="$1" keys="$2"
+    rm -rf "${dir}"
+    mkdir -p "${dir}"
+    chmod 700 "${dir}"
+    pacman-key --gpgdir "${dir}" --init
+    pacman-key --gpgdir "${dir}" --populate archlinux
+    pacman-key --gpgdir "${dir}" --populate-from "${keys}" --populate "${REPO_NAME}"
+}
+
+# remove_keyring <dir>: stop the agent of a keyring made by
+# make_build_keyring and delete it (it holds the keyring's local master key).
+remove_keyring() {
+    local dir="$1"
+    [[ -d "${dir}" ]] || return 0
+    gpgconf --homedir "${dir}" --kill all >/dev/null 2>&1 || true
+    rm -rf "${dir}"
+}
+
+# add_repo <staged profile> <repo dir>: copy the repository into the live
+# system, where /etc/pacman.conf points at it.
+add_repo() {
+    local profile="$1" repo="$2"
+    mkdir -p "${profile}/airootfs/${LIVE_REPO_DIR}"
+    cp "${repo}/"* "${profile}/airootfs/${LIVE_REPO_DIR}/"
+}
+
+# forget_cached_repo_packages <cache dir> <repo dir>: delete from the cache
+# the files of packages the repository has. Every build signs them with a new
+# key, so a copy cached by an earlier build has the same name as the new one
+# but not its checksum, and pacman would refuse it instead of fetching the
+# new one.
+forget_cached_repo_packages() {
+    local cache="$1" repo="$2" file
+    while IFS= read -r -d '' file; do
+        rm -f "${cache}/${file##*/}" "${cache}/${file##*/}.sig"
+    done < <(find "${repo}" -maxdepth 1 -name '*.pkg.tar.zst' -print0)
+}
+
+# stage_profile <root> <dest> <archive date> <cache dir> <repo dir> <keyring
+# dir>: copy iso/ to <dest> and fill in the placeholders.
 stage_profile() {
-    local root="$1" dest="$2" date="$3" cache="$4" links leftovers file
+    local root="$1" dest="$2" date="$3" cache="$4" repo="$5" keyring="$6" links leftovers file
     local -a templates=(pacman.conf airootfs/etc/pacman.d/mirrorlist)
 
     [[ -f "${root}/iso/profiledef.sh" ]] || die "${root}/iso/profiledef.sh does not exist"
     pacman_path "the package cache directory" "${cache}"
+    pacman_path "the [${REPO_NAME}] repository directory" "${repo}"
+    pacman_path "the build's pacman keyring directory" "${keyring}"
     # A Windows checkout turns symbolic links into small text files, so the
     # profile must not rely on them (iso/README.md says how units are enabled).
     links="$(find "${root}/iso" -type l)"
@@ -144,9 +300,10 @@ stage_profile() {
     cp -R "${root}/iso/." "${dest}/"
     for file in "${templates[@]}"; do
         [[ -f "${dest}/${file}" ]] || die "iso/${file} does not exist"
-        sed -i "s|@ARCHIVE_DATE@|${date}|g; s|@CACHE_DIR@|${cache}|g" "${dest}/${file}"
+        sed -i "s|@ARCHIVE_DATE@|${date}|g; s|@CACHE_DIR@|${cache}|g; s|@REPO_DIR@|${repo}|g; s|@GPG_DIR@|${keyring}|g" \
+            "${dest}/${file}"
     done
-    leftovers="$(grep -rl -e '@ARCHIVE_DATE@' -e '@CACHE_DIR@' "${dest}" || true)"
+    leftovers="$(grep -rl -e '@ARCHIVE_DATE@' -e '@CACHE_DIR@' -e '@REPO_DIR@' -e '@GPG_DIR@' "${dest}" || true)"
     [[ -z "${leftovers}" ]] ||
         die "placeholders left in the staged profile: ${leftovers//$'\n'/ }"
 }
@@ -174,8 +331,16 @@ download_packages() {
     die "could not download the packages from ${ARCHIVE_URL}"
 }
 
+# The build's keyring, deleted when the script exits (also on failure).
+CLEANUP_KEYRING=""
+cleanup() {
+    if [[ -n "${CLEANUP_KEYRING}" ]]; then
+        remove_keyring "${CLEANUP_KEYRING}"
+    fi
+}
+
 build() {
-    local root="$1" work out date epoch cache profile iso owner
+    local root="$1" work out date epoch cache profile iso owner repo keys keyring
     [[ "${ATENIA_DEV_CONTAINER:-}" == "1" ]] ||
         die "run this through 'scripts/dev.sh iso', inside the dev container"
     # id(1) rather than $EUID, so the tests can run the build path as any user
@@ -183,9 +348,12 @@ build() {
     [[ "$(id -u)" == 0 ]] || die "mkarchiso needs root; run 'scripts/dev.sh iso'"
     command -v mkarchiso >/dev/null 2>&1 || die "mkarchiso is not installed"
 
-    # Checked before anything under it is deleted.
-    work="$(work_dir)"
-    out="${ATENIA_ISO_OUT_DIR:-${root}/out}"
+    # Checked before anything under them is deleted.
+    work="$(work_dir "${root}")"
+    out="$(out_dir "${root}" "${work}")"
+    repo="$(repo_dir "${root}")"
+    keys="$(repo_keys_dir "${root}")"
+    check_repo "${repo}" "${keys}"
     date="$(archive_date "${root}")"
     epoch="$(source_date_epoch "${root}")"
     export SOURCE_DATE_EPOCH="${epoch}"
@@ -198,10 +366,17 @@ build() {
     # mkarchiso skips steps it finds already done in its work directory, so
     # every build starts from an empty one.
     profile="${work}/profile"
+    keyring="$(build_keyring_dir "${work}")"
     rm -rf "${profile}" "${work}/build"
+    trap cleanup EXIT
+    CLEANUP_KEYRING="${keyring}"
+    remove_keyring "${keyring}"
 
     printf 'build-iso.sh: archive date %s, SOURCE_DATE_EPOCH %s\n' "${date}" "${epoch}"
-    stage_profile "${root}" "${profile}" "${date}" "${cache}"
+    stage_profile "${root}" "${profile}" "${date}" "${cache}" "${repo}" "${keyring}"
+    add_repo "${profile}" "${repo}"
+    make_build_keyring "${keyring}" "${keys}"
+    forget_cached_repo_packages "${cache}" "${repo}"
     download_packages "${profile}" "${cache}"
 
     mkdir -p "${out}"
@@ -227,8 +402,9 @@ main() {
         --stage)
             (($# == 2)) || die "--stage needs exactly one directory"
             date="$(archive_date "${root}")"
-            work="$(work_dir)"
-            stage_profile "${root}" "$2" "${date}" "$(cache_dir "${work}" "${date}")"
+            work="$(work_dir "${root}")"
+            stage_profile "${root}" "$2" "${date}" "$(cache_dir "${work}" "${date}")" \
+                "$(repo_dir "${root}")" "$(build_keyring_dir "${work}")"
             ;;
         -h | --help)
             usage

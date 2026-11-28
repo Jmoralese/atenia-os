@@ -11,8 +11,14 @@ repository; none is a copy of a `releng` file (see [Licence](#licence)).
 ## Build
 
 ```sh
+scripts/dev.sh packages   # the signed [atenia] repository, out/repo/ and out/keyring/
 scripts/dev.sh iso
 ```
+
+The ISO needs the repository: `scripts/build-iso.sh` stops, before it
+deletes or downloads anything, when `out/repo/` or `out/keyring/` is missing
+or does not look like what `scripts/build-packages.sh` writes. See
+[packaging/README.md](../packaging/README.md).
 
 From Windows, run it in WSL as the other `dev.sh` commands
 (see [tools/dev-container/README.md](../tools/dev-container/README.md)).
@@ -33,13 +39,28 @@ The result is `out/atenia-<version>-x86_64.iso` and its `.sha256` file;
    dates are deleted. `/work` is the Docker volume `atenia-work-<id>`, so
    later builds of the same date download nothing. `ATENIA_ISO_WORK_DIR`
    moves it; it must be an absolute path of letters, digits and `. _ + - /`
-   only, because pacman splits `CacheDir` at spaces, and the build stops
-   with that message before it deletes or downloads anything.
-3. It runs `mkarchiso` in an empty work directory. Our `/etc/issue` and
-   mirror list are in place before pacman installs the packages that own
-   them, so pacman writes the stock files next to them as `.pacnew`;
-   mkarchiso deletes every `.pacnew`, `.pacsave` and `.pacorig` file after
-   installing, and `tests/iso/image.test.sh` checks that none is left.
+   only, because pacman splits `CacheDir` at spaces, without `.` or `..`
+   components, and neither inside the checkout nor containing it (as `/`
+   does), because the build deletes directories in it as root.
+   `ATENIA_ISO_OUT_DIR` moves the output; the same rules hold, except that
+   it may be in the checkout, and it must be apart from the work directory.
+   The build checks both before it deletes or downloads anything.
+   Packages of `[atenia]` that an earlier build cached are deleted first:
+   each build signs them with a new key, under the same file names.
+3. It copies `out/repo/` into the live system as `/usr/share/atenia-repo`
+   and makes a pacman keyring for this build only, in `/work/gnupg`
+   (`pacman-key --init`, `--populate archlinux`, and `--populate-from
+   out/keyring --populate atenia`), which the staged `pacman.conf` names as
+   `GPGDir`. Every package, Arch's and ours, is installed only with a valid
+   signature from it. The keyring is deleted when the build ends, also when
+   it fails; mkarchiso installs with `pacstrap -G`, so it never reaches the
+   ISO.
+4. It runs `mkarchiso` in an empty work directory. Our `/etc/issue`,
+   `/etc/pacman.conf` and mirror list are in place before pacman installs the
+   packages that own them, so pacman writes the stock files next to them as
+   `.pacnew`; mkarchiso deletes every `.pacnew`, `.pacsave` and `.pacorig`
+   file after installing, and `tests/iso/image.test.sh` checks that none is
+   left.
 
 `SOURCE_DATE_EPOCH` sets the timestamps, the version and the volume label.
 `scripts/dev.sh iso` sets it to the commit time of `HEAD` (ADR-0011). In a
@@ -82,14 +103,15 @@ Use `-accel tcg` where `/dev/kvm` is missing. The VM test harness
 | Part | What it does |
 |---|---|
 | `profiledef.sh` | Name `atenia`, label `ATENIA_<yyyymm>`, version `<yyyy.mm.dd>`, boot modes `bios.syslinux` and `uefi.systemd-boot`, squashfs with xz. |
-| `packages.x86_64` | `base`, `linux`, CPU microcode, the archiso initramfs, `syslinux`, and the VM guest tools. No firmware blobs (`linux-firmware`), no network tools beyond systemd, no accessibility tools yet. |
+| `packages.x86_64` | `base`, `linux`, CPU microcode, the archiso initramfs, `syslinux`, the VM guest tools, and from `[atenia]` `atenia-common` and `atenia-keyring`. No firmware blobs (`linux-firmware`), no network tools beyond systemd, no accessibility tools yet. |
+| `airootfs/etc/pacman.conf` | pacman of the live system: `[core]` and `[extra]` from the pinned snapshot, and `[atenia]` from `/usr/share/atenia-repo` on the medium with `SigLevel = Required` (signed database, signed packages). |
 | `syslinux/`, `efiboot/` | One boot entry each, named AtenIA OS, five-second timeout, text menus that also show on the serial port. No artwork: the releng splash is the Arch Linux logo, which we may not use (ADR-0001). |
 | `airootfs/etc/os-release` | `NAME="AtenIA OS"`, `ID=atenia`, `ID_LIKE=arch`; mkarchiso appends `IMAGE_ID` and `IMAGE_VERSION`. It is a file in `/etc` because `/usr/lib/os-release` belongs to Arch's `filesystem` package; `/etc/os-release` takes precedence (os-release(5)). |
 | `airootfs/etc/issue`, `motd`, `hostname` | AtenIA OS branding text; the motd says where to report problems (our tracker, never Arch's). |
 | Serial console | The kernel command line has `console=ttyS0,115200 console=tty0`: kernel messages go to both, the screen stays `/dev/console`, and systemd starts a getty on `ttyS0`. |
 | Root shell | `getty@tty1` and `serial-getty@ttyS0` log root in automatically, as releng does on tty1. Live medium only; the root password stays locked. |
 | Network | `systemd-networkd` with DHCP on wired interfaces, `systemd-resolved` (no multicast DNS), `systemd-timesyncd`. |
-| pacman | `atenia-pacman-keyring.service` creates the keyring at every boot, on a tmpfs of its own with `noswap` (`etc-pacman.d-gnupg.mount`), so no two copies of the ISO share a private key; the mirror list is the pinned snapshot. |
+| pacman | `atenia-pacman-keyring.service` creates the keyring at every boot, on a tmpfs of its own with `noswap` (`etc-pacman.d-gnupg.mount`), so no two copies of the ISO share a private key, and trusts Arch's keys and the development key of the medium's `[atenia]` repository (`pacman-key --populate archlinux`, `--populate atenia`); the mirror list is the pinned snapshot. |
 | `journald.conf.d/`, `logind.conf.d/` | The journal stays in memory; suspend and hibernate keys and the lid do nothing. |
 | `network/20-atenia-wired.network` | DHCP and IPv6 router advertisements on physical Ethernet interfaces, no multicast DNS. `systemd-networkd-wait-online` is enabled and, through a drop-in, waits for one interface, not all of them. |
 | `mkinitcpio.conf.d/archiso.conf` | The initramfs hooks: mkinitcpio's usual ones, microcode, `archiso` and `archiso_loop_mnt` (boot from an ISO file on another disk). Compression is mkinitcpio's default, zstd. |
@@ -130,9 +152,9 @@ clean shutdown and guest information, not display integration.
 | Command | What it checks |
 |---|---|
 | `bash tests/iso/run.sh` | Runs `profile.test.sh` and `build.test.sh`, which need no root, no network and no built ISO. `scripts/dev.sh check` runs it as the `iso-tests` gate, so CI runs it on every pull request. |
-| `bash tests/iso/profile.test.sh` | The profile and `build-iso.sh` without building: one archive date, staged correctly, rejected when malformed; the work directory; `SOURCE_DATE_EPOCH`; branding; serial console on every boot entry; VM conditions; the self-removing build hook; the licence rules below; no symlinks; LF endings. |
-| `bash tests/iso/build.test.sh` | The build path of `build-iso.sh` with fake `id`, `pacman`, `mkarchiso`, `sleep` and `chown`: order of the steps, their arguments, download retries, what is left in `out/` and in the work directory, and every failure it handles, including a non-root user and a work directory pacman cannot hold. |
-| `scripts/dev.sh run bash tests/iso/run.sh --image` | The above, plus `image.test.sh` on a built `out/atenia-*.iso`: checksum, label, BIOS and UEFI El Torito images, boot menus, `/etc/os-release`, the pinned mirror list, enabled services, no leftover hooks or `.pacnew` files. |
+| `bash tests/iso/profile.test.sh` | The profile and `build-iso.sh` without building: one archive date, staged correctly, rejected when malformed; the work directory; the `[atenia]` repository in the build's and the live system's `pacman.conf`; `SOURCE_DATE_EPOCH`; branding; serial console on every boot entry; VM conditions; the self-removing build hook; the licence rules below; no symlinks; LF endings. |
+| `bash tests/iso/build.test.sh` | The build path of `build-iso.sh` with fake `id`, `pacman`, `pacman-key`, `gpgconf`, `mkarchiso`, `sleep` and `chown`: order of the steps, their arguments, download retries, the build's keyring (made before the download, deleted afterwards, also on failure), the repository copied into the live system, what is left in `out/` and in the work directory, and every failure it handles, including a non-root user, a missing or malformed repository, and work and output directories that are unsafe (`/`, the checkout, `..`) or that pacman cannot hold. |
+| `scripts/dev.sh run bash tests/iso/run.sh --image` | The above, plus `image.test.sh` on a built `out/atenia-*.iso`: checksum, label, BIOS and UEFI El Torito images, boot menus, `/etc/os-release`, the pinned mirror list, the `[atenia]` repository and keyring (pacman verifies the repository with the medium's key and refuses a changed database), no private key material, enabled services, no leftover hooks or `.pacnew` files. |
 | `scripts/dev.sh vm tests/vm/scenarios/boot-smoke.toml` | Booting it (T007; the harness does not exist yet). |
 
 ## Licence
@@ -164,8 +186,14 @@ one way to write them.
   boot in VMs; the installer task adds what real hardware needs.
 * `/usr/lib/os-release` is still Arch's (it belongs to the `filesystem`
   package); a tool that reads only that file, and not `/etc/os-release` as
-  os-release(5) asks, sees Arch Linux. A proper `atenia-release` package
-  belongs with the packaging work (T008).
+  os-release(5) asks, sees Arch Linux. An `atenia-release` package cannot
+  own that file while `filesystem` does; the packaging work (T008) left it
+  as it is, and it stays open.
+* The `[atenia]` repository on the medium is signed with a development key
+  made for that one build (see
+  [docs/process/package-signing.md](../docs/process/package-signing.md)).
+  It proves that the medium's packages were not changed after the build, not
+  who built it.
 * The early-boot rescue shell of the initramfs and systemd's status lines go
   to the screen, not to the serial port; the serial port gets kernel messages
   and the login shell.

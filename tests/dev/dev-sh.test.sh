@@ -104,7 +104,7 @@ for arg in help -h --help ""; do
     if [[ -n "${arg}" ]]; then dev "${FIX}" "${arg}"; else dev "${FIX}"; fi
     assert_eq 0 "${RUN_STATUS}" "exit status"
     assert_contains "${RUN_OUT}" "Usage: scripts/dev.sh" "stdout"
-    for sub in shell check build test iso vm run image; do
+    for sub in shell check build test packages iso vm run image; do
         assert_contains "${RUN_OUT}" "  ${sub}" "usage"
     done
     assert_eq 0 "$(calls)" "docker calls"
@@ -364,7 +364,7 @@ EXTRA_ENV=()
 assert_eq 0 "${RUN_STATUS}" "exit status (stderr: ${RUN_ERR})"
 assert_not_contains "$(joined "$(call_of run)")" "SOURCE_DATE_EPOCH" "run call"
 
-t "SOURCE_DATE_EPOCH reaches only the privileged iso container"
+t "SOURCE_DATE_EPOCH reaches only the iso and packages containers"
 EXTRA_ENV=(FAKE_IMAGE_EXISTS=1 SOURCE_DATE_EPOCH=1234567890)
 dev "${GIT_FIX}" check
 EXTRA_ENV=()
@@ -403,6 +403,39 @@ runcall="$(call_of run)"
 assert_line "${runcall}" "atenia-cargo-home-0:/cargo" "iso run call of uid 1234"
 assert_line "${runcall}" "atenia-target-${ID}-0:/target" "iso run call of uid 1234"
 assert_no_line "${runcall}" "atenia-cargo-home-1234:/cargo" "iso run call of uid 1234"
+
+t "packages: as the calling user, unprivileged, with the commit time of HEAD (ADR-0011)"
+EXTRA_ENV=(FAKE_IMAGE_EXISTS=1 FAKE_UID=1234 FAKE_GID=2345 PATH="${FAKE_ID_BIN}:${FAKE_BIN}:${PATH}")
+dev "${GIT_FIX}" packages
+EXTRA_ENV=()
+assert_eq 0 "${RUN_STATUS}" "exit status (stderr: ${RUN_ERR})"
+runcall="$(call_of run)"
+args="$(joined "${runcall}")"
+assert_contains "${args}" "--user 1234:2345 " "run call"
+assert_no_line "${runcall}" "--privileged" "run call"
+assert_line "${runcall}" "atenia-cargo-home-1234:/cargo" "run call"
+assert_eq 3 "$(grep -c -x -- '--volume' "${runcall}")" "volumes in the run call (/src, /cargo, /target)"
+assert_contains "${args}" "--env SOURCE_DATE_EPOCH=1700000000 " "run call"
+GIT_ROOT="$(cd "${GIT_FIX}" && pwd -P)"
+assert_eq "bash|/src/scripts/dev.sh|packages|" \
+    "$(command_after_image "${runcall}" "$(expected_image_ref "${GIT_ROOT}")" | tr '\n' '|')" \
+    "command in the container"
+
+t "packages: a host user who is root builds as nobody, because makepkg refuses root"
+EXTRA_ENV=(FAKE_IMAGE_EXISTS=1 FAKE_UID=0 FAKE_GID=0 PATH="${FAKE_ID_BIN}:${FAKE_BIN}:${PATH}")
+dev "${FIX}" packages
+EXTRA_ENV=()
+runcall="$(call_of run)"
+assert_contains "$(joined "${runcall}")" "--user 65534:65534 " "run call as root"
+assert_line "${runcall}" "atenia-cargo-home-65534:/cargo" "run call as root"
+assert_line "${runcall}" "atenia-target-${ID}-65534:/target" "run call as root"
+assert_no_line "${runcall}" "--privileged" "run call as root"
+
+t "only packages maps root to nobody; check still runs as root for a root host user"
+EXTRA_ENV=(FAKE_IMAGE_EXISTS=1 FAKE_UID=0 FAKE_GID=0 PATH="${FAKE_ID_BIN}:${FAKE_BIN}:${PATH}")
+dev "${FIX}" check
+EXTRA_ENV=()
+assert_contains "$(joined "$(call_of run)")" "--user 0:0 " "check run call as root"
 
 t "each checkout has its own target volume and shares the user's cargo home"
 OTHER="${WORK}/dir with spaces/checkout"

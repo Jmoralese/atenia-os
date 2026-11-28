@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+# Tests of the real packages in out/repo/, after `scripts/dev.sh packages`:
+# namcap finds no error, pacman accepts the repository only with valid
+# signatures from the key in out/keyring/, the keyring package ships that
+# same key, and no private key material is anywhere in the output.
+#
+# Usage, in the dev container (it needs pacman, gpg, bsdtar and namcap):
+#   scripts/dev.sh run bash tests/packaging/packages.test.sh [<out dir>]
+#
+# The packages on the live ISO are checked by tests/iso/image.test.sh, and
+# pacman on the booted live system by tests/vm/scenarios/atenia-repo.toml.
+
+set -euo pipefail
+
+# shellcheck source=tests/dev/lib.sh
+source "$(dirname "${BASH_SOURCE[0]}")/../dev/lib.sh"
+
+for tool in pacman gpg gpgconf bsdtar namcap repo-add; do
+    command -v "${tool}" >/dev/null 2>&1 || {
+        printf 'packages.test.sh: %s is missing; run this in the dev container\n' "${tool}" >&2
+        exit 2
+    }
+done
+
+OUT="${1:-${REPO_ROOT}/out}"
+REPO="${OUT}/repo"
+KEYS="${OUT}/keyring"
+for dir in "${REPO}" "${KEYS}"; do
+    [[ -d "${dir}" ]] || {
+        printf 'packages.test.sh: %s does not exist; run scripts/dev.sh packages first\n' "${dir}" >&2
+        exit 2
+    }
+done
+
+WORK="$(mktemp -d)"
+cleanup() {
+    local home
+    for home in "${WORK}"/gnupg-*; do
+        gpgconf --homedir "${home}" --kill all >/dev/null 2>&1 || true
+    done
+    rm -rf "${WORK}"
+}
+trap cleanup EXIT
+export GNUPGHOME="${WORK}/gnupg-test"
+mkdir -m 700 "${GNUPGHOME}"
+
+mapfile -t PACKAGES < <(find "${REPO}" -maxdepth 1 -name '*.pkg.tar.zst' -printf '%f\n' | sort)
+TRUSTED="$(cut -d: -f1 "${KEYS}/atenia-trusted")"
+
+# pacman_conf <file> <gnupg home> <repo dir> [<SigLevel>]: a pacman.conf with
+# only the [atenia] repository.
+pacman_conf() {
+    printf '[options]\nArchitecture = auto\nGPGDir = %s\nSigLevel = Required\n\n[atenia]\nSigLevel = %s\nServer = file://%s\n' \
+        "$2" "${4:-Required}" "$3" >"$1"
+}
+
+# pm <conf> <name> <args...>: pacman with that configuration and its own
+# database and cache directories named <name>, never asking anything.
+pm() {
+    local conf="$1" name="$2"
+    shift 2
+    mkdir -p "${WORK}/db-${name}" "${WORK}/cache-${name}"
+    run pacman --config "${conf}" --dbpath "${WORK}/db-${name}" --cachedir "${WORK}/cache-${name}" \
+        --logfile "${WORK}/pacman.log" --noconfirm --noprogressbar "$@"
+}
+
+TRUST="${WORK}/gnupg-trusted"
+pacman_keyring "${TRUST}" "${KEYS}" atenia
+pacman_conf "${WORK}/good.conf" "${TRUST}" "${REPO}"
+
+t "out/repo has packages, each with its signature, and the signed database"
+((${#PACKAGES[@]} > 0)) || fail "no package in ${REPO}"
+for pkg in "${PACKAGES[@]}"; do
+    [[ -f "${REPO}/${pkg}.sig" ]] || fail "${pkg} has no signature"
+done
+for file in atenia.db atenia.db.sig atenia.files atenia.files.sig; do
+    [[ -f "${REPO}/${file}" && ! -L "${REPO}/${file}" ]] || fail "${file} is missing or a link"
+done
+assert_eq "atenia-common atenia-keyring" \
+    "$(bsdtar -tf "${REPO}/atenia.db" | sed -n 's|-[^-]*-[^-]*/desc$||p' | sort | paste -sd' ')" \
+    "packages in the database"
+
+t "namcap reports no error on the PKGBUILDs and the packages"
+for file in "${REPO_ROOT}"/packaging/arch/*/PKGBUILD "${PACKAGES[@]/#/${REPO}/}"; do
+    report="$(namcap "${file}" 2>&1)"
+    printf '  namcap %s: %s\n' "${file#"${REPO_ROOT}/"}" "${report:-no findings}"
+    assert_eq "" "$(grep ' E: ' <<<"${report}" || true)" "namcap errors for ${file##*/}"
+done
+
+t "the database and every package are signed by the key out/keyring trusts"
+[[ "${TRUSTED}" =~ ^[0-9A-F]{40}$ ]] || fail "atenia-trusted names '${TRUSTED}'"
+for file in atenia.db atenia.files "${PACKAGES[@]}"; do
+    status="$(gpg --homedir "${TRUST}" --batch --status-fd 1 --verify "${REPO}/${file}.sig" "${REPO}/${file}" 2>/dev/null || true)"
+    assert_contains "${status}" "[GNUPG:] VALIDSIG ${TRUSTED} " "signature of ${file}"
+done
+
+t "pacman syncs the database and fetches every package, checking their signatures"
+pm "${WORK}/good.conf" good -Sy
+assert_eq 0 "${RUN_STATUS}" "pacman -Sy (${RUN_OUT} ${RUN_ERR})"
+# Only [atenia] is configured, so dependencies on Arch packages (pacman)
+# cannot resolve; -dd skips that check, not the signature checks.
+pm "${WORK}/good.conf" good -Swdd atenia-common atenia-keyring
+assert_eq 0 "${RUN_STATUS}" "pacman -Sw (${RUN_OUT} ${RUN_ERR})"
+assert_contains "${RUN_OUT}" "checking package integrity" "pacman -Sw"
+
+t "pacman refuses the database when its signature does not match"
+cp -R "${REPO}" "${WORK}/tampered-db"
+printf 'x' >>"${WORK}/tampered-db/atenia.db"
+pacman_conf "${WORK}/tampered-db.conf" "${TRUST}" "${WORK}/tampered-db"
+pm "${WORK}/tampered-db.conf" tampered-db -Sy
+assert_ne 0 "${RUN_STATUS}" "pacman -Sy of a changed database"
+assert_contains "${RUN_ERR}" "invalid or corrupted database (PGP signature)" "stderr"
+
+t "pacman refuses the repository when the key is not trusted"
+UNTRUSTED="${WORK}/gnupg-untrusted"
+mkdir -m 700 "${UNTRUSTED}"
+gpg --homedir "${UNTRUSTED}" --batch --quiet --import "${KEYS}/atenia.gpg"
+pacman_conf "${WORK}/untrusted.conf" "${UNTRUSTED}" "${REPO}"
+pm "${WORK}/untrusted.conf" untrusted -Sy
+assert_ne 0 "${RUN_STATUS}" "pacman -Sy with a known but untrusted key"
+assert_contains "${RUN_ERR}" "PGP signature" "stderr"
+
+t "pacman refuses a package signed by another key, even in a database that is not checked"
+OTHER="${WORK}/gnupg-other"
+mkdir -m 700 "${OTHER}"
+gpg --homedir "${OTHER}" --batch --quiet --pinentry-mode loopback --passphrase '' \
+    --quick-generate-key "Someone else <other@example.invalid>" ed25519 sign never
+mkdir -p "${WORK}/resigned"
+cp "${REPO}/atenia-common-"*.pkg.tar.zst "${WORK}/resigned/"
+pkg="$(find "${WORK}/resigned" -name '*.pkg.tar.zst' -printf '%f\n')"
+gpg --homedir "${OTHER}" --batch --quiet --detach-sign --no-armor -o "${WORK}/resigned/${pkg}.sig" \
+    "${WORK}/resigned/${pkg}"
+(cd "${WORK}/resigned" && repo-add --quiet atenia.db.tar.gz "${pkg}" >/dev/null 2>&1)
+cp -L "${WORK}/resigned/atenia.db" "${WORK}/resigned/atenia.db.real"
+mv -f "${WORK}/resigned/atenia.db.real" "${WORK}/resigned/atenia.db"
+# The other key is known to the keyring but not trusted, as an attacker's
+# key would be; pacman must not import or trust it.
+gpg --homedir "${OTHER}" --batch --armor --export >"${WORK}/other.asc"
+gpg --homedir "${TRUST}" --batch --quiet --import "${WORK}/other.asc"
+pacman_conf "${WORK}/resigned.conf" "${TRUST}" "${WORK}/resigned" "PackageRequired DatabaseNever"
+pm "${WORK}/resigned.conf" resigned -Sy
+assert_eq 0 "${RUN_STATUS}" "pacman -Sy of the unsigned database (${RUN_ERR})"
+pm "${WORK}/resigned.conf" resigned -Swdd atenia-common
+assert_ne 0 "${RUN_STATUS}" "pacman -Sw of a package signed by an untrusted key"
+assert_contains "${RUN_ERR}" "PGP signature" "stderr"
+
+t "atenia-keyring ships exactly the public key out/keyring has"
+keyring_pkg="$(printf '%s\n' "${PACKAGES[@]}" | grep '^atenia-keyring-')"
+for file in atenia.gpg atenia-trusted atenia-revoked; do
+    assert_eq "$(sha256sum <"${KEYS}/${file}")" \
+        "$(bsdtar -xOf "${REPO}/${keyring_pkg}" "usr/share/pacman/keyrings/${file}" | sha256sum)" \
+        "usr/share/pacman/keyrings/${file} in ${keyring_pkg}"
+done
+assert_eq ".INSTALL usr/share/pacman/keyrings/atenia-revoked usr/share/pacman/keyrings/atenia-trusted usr/share/pacman/keyrings/atenia.gpg" \
+    "$(bsdtar -tf "${REPO}/${keyring_pkg}" | grep -vE '^\.(PKGINFO|BUILDINFO|MTREE)$' | grep -v '/$' | sort | paste -sd' ')" \
+    "files of ${keyring_pkg}"
+
+t "atenia-common ships the licence notice and the configuration reference"
+common_pkg="$(printf '%s\n' "${PACKAGES[@]}" | grep '^atenia-common-')"
+assert_eq "usr/share/doc/atenia/configuration.md usr/share/licenses/atenia-common/NOTICE" \
+    "$(bsdtar -tf "${REPO}/${common_pkg}" | grep -vE '^\.(PKGINFO|BUILDINFO|MTREE)$' | grep -v '/$' | sort | paste -sd' ')" \
+    "files of ${common_pkg}"
+assert_eq "$(sha256sum <"${REPO_ROOT}/NOTICE")" \
+    "$(bsdtar -xOf "${REPO}/${common_pkg}" usr/share/licenses/atenia-common/NOTICE | sha256sum)" "NOTICE"
+
+t "the key is a development key, and no private key material is in the output"
+packets="$(gpg --batch --list-packets "${KEYS}/atenia.gpg" 2>&1)"
+assert_contains "${packets}" ":public key packet:" "packets of atenia.gpg"
+assert_not_contains "${packets}" "secret" "packets of atenia.gpg"
+assert_contains "${packets}" "DEVELOPMENT ONLY" "user ID of the key"
+assert_eq "" "$(grep -rl 'PRIVATE KEY' "${OUT}/repo" "${OUT}/keyring" || true)" "files with a private key block"
+for pkg in "${PACKAGES[@]}"; do
+    assert_eq "" "$(bsdtar -tf "${REPO}/${pkg}" | grep -E 'private-keys-v1\.d|secring|\.key$|gnupg/' || true)" \
+        "key files in ${pkg}"
+done
+
+finish

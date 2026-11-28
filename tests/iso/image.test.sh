@@ -2,11 +2,12 @@
 # Tests of a built AtenIA OS ISO, without booting it: boot records for BIOS
 # and UEFI, boot menus (also the one inside the EFI boot image, which is what
 # UEFI firmware reads), and the live root file system (os-release, the pinned
-# mirror list, enabled services and their units, getty autologin, a locked
-# root password, no leftover build hooks).
+# mirror list, the signed [atenia] repository and its key, no private key
+# material, enabled services and their units, getty autologin, a locked root
+# password, no leftover build hooks).
 #
-# Usage, in the dev container (it needs xorriso and unsquashfs; the EFI image
-# checks also need mtools and are skipped without it):
+# Usage, in the dev container (it needs xorriso, unsquashfs, pacman and gpg;
+# the EFI image checks also need mtools and are skipped without it):
 #   scripts/dev.sh run bash tests/iso/image.test.sh [out/atenia-*.iso]
 #
 # Booting the ISO is tested by the VM harness (tests/vm, ADR-0013).
@@ -19,7 +20,7 @@ set -euo pipefail
 # shellcheck source=tests/dev/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/../dev/lib.sh"
 
-for tool in xorriso osirrox unsquashfs sha256sum; do
+for tool in xorriso osirrox unsquashfs sha256sum pacman gpg gpgconf; do
     command -v "${tool}" >/dev/null 2>&1 || {
         printf 'image.test.sh: %s is missing; run this in the dev container\n' "${tool}" >&2
         exit 2
@@ -44,7 +45,9 @@ fi
 }
 
 WORK="$(mktemp -d)"
-trap 'rm -rf "${WORK}"' EXIT
+trap 'gpgconf --homedir "${WORK}/gnupg" --kill all >/dev/null 2>&1 || true; rm -rf "${WORK}"' EXIT
+export GNUPGHOME="${WORK}/gnupg-test"
+mkdir -m 700 "${GNUPGHOME}"
 
 DATE="$(sed -n 's/^ARG ARCHIVE_DATE=//p' "${REPO_ROOT}/tools/dev-container/Dockerfile")"
 INSTALL_DIR="atenia"
@@ -110,6 +113,100 @@ t "the live system installs packages only from the pinned snapshot"
 mirrors="$(root_file etc/pacman.d/mirrorlist | grep -vE '^(#|$)')"
 assert_eq "Server = https://archive.archlinux.org/repos/${DATE}/\$repo/os/\$arch" "${mirrors}" \
     "mirror list"
+
+# --- the [atenia] repository and its key ---------------------------------------
+
+LIVE_REPO="usr/share/atenia-repo"
+
+t "the live system's pacman.conf has [atenia] on the medium, with signatures required"
+live_conf="$(root_file etc/pacman.conf)"
+assert_eq "[options]|[core]|[extra]|[atenia]|" "$(grep '^\[' <<<"${live_conf}" | tr '\n' '|')" \
+    "sections of /etc/pacman.conf"
+assert_eq "SigLevel    = Required|Server = file:///${LIVE_REPO}|" \
+    "$(sed -n '/^\[atenia\]$/,$p' <<<"${live_conf}" | grep -E '^(SigLevel|Server)' | tr '\n' '|')" \
+    "[atenia] in /etc/pacman.conf"
+
+t "the medium carries the [atenia] repository: a signed database and signed packages"
+repo_files="$(sed -n "s|^-.* /${LIVE_REPO}/\\([^/]*\\)\$|\\1|p" <<<"${LISTING}" | sort)"
+for file in atenia.db atenia.db.sig atenia.files atenia.files.sig; do
+    grep -qxF "${file}" <<<"${repo_files}" || fail "/${LIVE_REPO}/${file} is missing"
+done
+mapfile -t live_packages < <(grep '\.pkg\.tar\.zst$' <<<"${repo_files}")
+((${#live_packages[@]} > 0)) || fail "/${LIVE_REPO} holds no package"
+for pkg in "${live_packages[@]}"; do
+    grep -qxF "${pkg}.sig" <<<"${repo_files}" || fail "${pkg} has no signature on the medium"
+done
+
+t "the atenia keyring is installed where pacman-key --populate atenia reads it"
+for file in atenia.gpg atenia-trusted atenia-revoked; do
+    grep -qE "^-.* /usr/share/pacman/keyrings/${file}\$" <<<"${LISTING}" ||
+        fail "/usr/share/pacman/keyrings/${file} is missing"
+done
+assert_contains "$(root_file etc/systemd/system/atenia-pacman-keyring.service)" \
+    "ExecStart=/usr/bin/pacman-key --populate atenia" "keyring service"
+
+# The repository and the key as the live system has them.
+unsquashfs -q -d "${WORK}/root" "${WORK}/airootfs.sfs" "${LIVE_REPO}" \
+    usr/share/pacman/keyrings/atenia.gpg usr/share/pacman/keyrings/atenia-trusted \
+    usr/share/pacman/keyrings/atenia-revoked >/dev/null 2>&1 ||
+    fail "could not extract the repository and the keyring from the live system"
+KEYRINGS="${WORK}/root/usr/share/pacman/keyrings"
+
+# live_pacman_conf <file> <repo dir>: the live system's [atenia] section,
+# pointing at <repo dir>, with the keyring made below.
+live_pacman_conf() {
+    printf '[options]\nArchitecture = auto\nGPGDir = %s\nSigLevel = Required DatabaseOptional\n\n' \
+        "${WORK}/gnupg" >"$1"
+    sed -n '/^\[atenia\]$/,$p' <<<"${live_conf}" | sed "s|^Server = .*\$|Server = file://$2|" >>"$1"
+}
+
+t "pacman verifies the medium's repository with the key the medium trusts"
+if pacman_keyring "${WORK}/gnupg" "${KEYRINGS}" atenia; then
+    live_pacman_conf "${WORK}/live.conf" "${WORK}/root/${LIVE_REPO}"
+    mkdir -p "${WORK}/db" "${WORK}/cache"
+    run pacman --config "${WORK}/live.conf" --dbpath "${WORK}/db" --cachedir "${WORK}/cache" \
+        --logfile "${WORK}/pacman.log" --noconfirm -Sy
+    assert_eq 0 "${RUN_STATUS}" "pacman -Sy of [atenia] (${RUN_OUT} ${RUN_ERR})"
+    mapfile -t names < <(printf '%s\n' "${live_packages[@]}" | sed 's/-[^-]*-[^-]*-[^-]*\.pkg\.tar\.zst$//')
+    run pacman --config "${WORK}/live.conf" --dbpath "${WORK}/db" --cachedir "${WORK}/cache" \
+        --logfile "${WORK}/pacman.log" --noconfirm -Swdd "${names[@]}"
+    assert_eq 0 "${RUN_STATUS}" "pacman -Sw ${names[*]} (${RUN_OUT} ${RUN_ERR})"
+    assert_contains "${RUN_OUT}" "checking package integrity" "pacman -Sw"
+else
+    fail "could not make a keyring from the medium's atenia keyring"
+fi
+
+t "pacman refuses the medium's repository once its database is changed"
+cp -R "${WORK}/root/${LIVE_REPO}" "${WORK}/tampered"
+printf 'x' >>"${WORK}/tampered/atenia.db"
+live_pacman_conf "${WORK}/tampered.conf" "${WORK}/tampered"
+mkdir -p "${WORK}/db-tampered" "${WORK}/cache-tampered"
+run pacman --config "${WORK}/tampered.conf" --dbpath "${WORK}/db-tampered" \
+    --cachedir "${WORK}/cache-tampered" --logfile "${WORK}/pacman.log" --noconfirm -Sy
+assert_ne 0 "${RUN_STATUS}" "pacman -Sy of a changed database"
+assert_contains "${RUN_ERR}" "invalid or corrupted database (PGP signature)" "stderr"
+
+t "the medium's key is a public development key"
+packets="$(gpg --batch --list-packets "${KEYRINGS}/atenia.gpg" 2>&1)"
+assert_contains "${packets}" ":public key packet:" "packets of atenia.gpg"
+assert_not_contains "${packets}" "secret" "packets of atenia.gpg"
+assert_contains "${packets}" "DEVELOPMENT ONLY" "user ID of the key"
+
+t "no private key material is on the live system"
+# The pacman keyring is made at boot on a tmpfs; the image has none.
+assert_eq "" "$(grep -E ' /etc/pacman\.d/gnupg/.+' <<<"${LISTING}" || true)" "files in /etc/pacman.d/gnupg"
+assert_eq "" "$(grep -E '/(private-keys-v1\.d|secring\.gpg|pubring\.kbx|trustdb\.gpg)(/|$)' <<<"${LISTING}" || true)" \
+    "GnuPG homes on the live system"
+mkdir -p "${WORK}/full"
+if unsquashfs -q -d "${WORK}/full/root" "${WORK}/airootfs.sfs" >/dev/null 2>&1; then
+    # The armor line is assembled here so that this file does not contain it.
+    armor="-----BEGIN PGP PRIVATE"" KEY BLOCK-----"
+    assert_eq "" "$(grep -rlIxF -e "${armor}" "${WORK}/full/root" 2>/dev/null || true)" \
+        "text files with an armored PGP private key"
+    rm -rf "${WORK}/full"
+else
+    fail "could not extract the live root file system"
+fi
 
 t "the udev rule that keeps systemd-loop@ off the boot CD-ROM is on the live system"
 assert_contains "$(root_file etc/udev/rules.d/98-atenia-live-no-cdrom-loop.rules)" \

@@ -10,8 +10,9 @@ A task is done when **all** of these are true:
    and result) is in the pull request description.
 2. `scripts/dev.sh check` passes: `cargo fmt --check`, `cargo clippy
    --workspace --all-targets -- -D warnings`, `cargo test --workspace`,
-   `cargo deny check`, plus `shellcheck` on shell scripts and the ISO
-   profile tests (`tests/iso/run.sh`).
+   `cargo deny check`, plus `shellcheck` on shell scripts, the ISO
+   profile tests (`tests/iso/run.sh`) and the packaging tests
+   (`tests/packaging/run.sh`).
 3. New behaviour has tests. Bug fixes have a test that failed before the fix.
 4. Public items are documented. Behaviour visible to users is in `docs/`.
 5. A decision that is expensive to reverse has an ADR.

@@ -1,0 +1,63 @@
+# The [atenia] repository on the live system (T008): the keyring service
+# trusts the medium's development key at boot, pacman syncs the signed
+# database and installs a package from it with its signature checked, and
+# refuses the repository once its database is changed. The format is the
+# one in ADR-0013; the harness is task T007.
+#
+# /tmp/atenia.conf is the live system's /etc/pacman.conf without the Arch
+# repositories, so the scenario needs no network.
+schema = 1
+name = "atenia-repo"
+description = "pacman on the live system verifies the signatures of the [atenia] repository."
+
+[vm]
+image = "out/atenia-*.iso"
+firmware = "uefi"
+memory_mib = 2048
+cpus = 2
+timeout_factor_tcg = 5
+
+[[step]]
+name = "reach the root shell"
+wait_for = "root@atenia"
+timeout_s = 180
+
+[[step]]
+name = "the keyring service finished"
+run = "systemctl is-active atenia-pacman-keyring.service"
+expect_stdout = "^active$"
+timeout_s = 120
+
+[[step]]
+name = "the atenia key is in pacman's keyring with full validity"
+run = "gpg --homedir /etc/pacman.d/gnupg --batch --list-keys --with-colons \"$(cut -d: -f1 /usr/share/pacman/keyrings/atenia-trusted)\" 2>/dev/null | awk -F: '$1 == \"pub\" { print $2 }'"
+expect_stdout = "^f$"
+
+[[step]]
+name = "the atenia key says it is a development key"
+run = "gpg --homedir /etc/pacman.d/gnupg --batch --list-keys --with-colons \"$(cut -d: -f1 /usr/share/pacman/keyrings/atenia-trusted)\" 2>/dev/null | awk -F: '$1 == \"uid\" { print $10 }'"
+expect_stdout = "^AtenIA OS development signing key \\(DEVELOPMENT ONLY"
+
+[[step]]
+name = "a pacman.conf with only [atenia]"
+run = "sed '/^\\[core\\]$/,/^\\[atenia\\]$/{/^\\[atenia\\]$/!d}' /etc/pacman.conf >/tmp/atenia.conf && grep '^\\[' /tmp/atenia.conf | paste -sd' '"
+expect_stdout = "^\\[options\\] \\[atenia\\]$"
+
+[[step]]
+name = "pacman syncs the signed [atenia] database"
+run = "pacman --config /tmp/atenia.conf -Sy --noconfirm >/dev/null && pacman --config /tmp/atenia.conf -Sl atenia | awk '{ print $2 }' | sort | paste -sd' '"
+expect_stdout = "^atenia-common atenia-keyring$"
+timeout_s = 120
+
+[[step]]
+name = "pacman installs from [atenia] after checking the package signature"
+run = "pacman --config /tmp/atenia.conf -S --noconfirm atenia-common 2>&1 | grep -c -e 'checking keyring' -e 'checking package integrity'"
+expect_stdout = "^2$"
+timeout_s = 120
+
+[[step]]
+name = "pacman refuses a changed [atenia] database"
+run = "cp -R /usr/share/atenia-repo /tmp/tampered && printf x >>/tmp/tampered/atenia.db && sed 's|file:///usr/share/atenia-repo|file:///tmp/tampered|' /tmp/atenia.conf >/tmp/tampered.conf && mkdir -p /tmp/tampered-db && pacman --config /tmp/tampered.conf --dbpath /tmp/tampered-db -Sy --noconfirm"
+expect_exit = 1
+expect_stderr = "invalid or corrupted database \\(PGP signature\\)"
+timeout_s = 120

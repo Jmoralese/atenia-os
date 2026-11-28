@@ -152,7 +152,7 @@ elif ((newest > limit)); then
 fi
 
 t "every package the task lists is installed"
-in_image 'pacman -Q archiso cargo-deny dbus edk2-ovmf git gtk4 gtk4-layer-shell python qemu-base rustup shellcheck sqlite systemd-libs 2>&1'
+in_image 'pacman -Q archiso cargo-deny dbus edk2-ovmf git gtk4 gtk4-layer-shell namcap python qemu-base rustup shellcheck sqlite systemd-libs 2>&1'
 assert_eq 0 "${RUN_STATUS}" "exit status (output: ${RUN_OUT})"
 
 t "the tools the gates, the ISO and the VM tests need run"
