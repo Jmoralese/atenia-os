@@ -1,0 +1,761 @@
+# AtenIA OS backlog — source of truth for tasks.
+#
+# status: todo | in_progress | done | blocked | needs_decision
+# role:   architect | implementer | integrator | tester | docs
+# area:   paths the task owns; two tasks in the same wave never share an area.
+# security_review: the security auditor must approve.
+# vm_test: the task must pass a QEMU scenario.
+# Only the orchestrator edits this file (status, notes), on main, between waves.
+
+version: 1
+target: "0.1.0 — installable ISO, agent layer working end to end in a VM"
+
+tasks:
+
+  # ---------------------------------------------------------------- F0 foundations
+  - id: T001
+    title: Community and governance files
+    phase: F0
+    role: docs
+    area: [README.md, README.es.md, CONTRIBUTING.md, CODE_OF_CONDUCT.md, SECURITY.md, GOVERNANCE.md, MAINTAINERS, NOTICE, .github/ISSUE_TEMPLATE, .github/pull_request_template.md, .editorconfig]
+    deps: []
+    security_review: false
+    vm_test: false
+    description: >
+      README in English (and README.es.md in sync) that states plainly: pre-alpha,
+      not for real data, what works today (nothing yet), how it is built (agents,
+      with docs/process/AGENTS.md). CONTRIBUTING with DCO sign-off (no CLA),
+      Conventional Commits, how to run the gates. Contributor Covenant 2.1.
+      SECURITY.md with private reporting via GitHub security advisories.
+      GOVERNANCE.md: founder-led now, maintainers model, RFC process for large
+      changes (docs/rfc/). MAINTAINERS lists Javier Morales (GitHub @Jmoralese).
+      NOTICE for Apache-2.0. Issue templates (bug, feature, RFC) and PR template.
+    acceptance:
+      - All listed files exist; links in README resolve to files in the repo.
+      - README makes no claim that no test demonstrates.
+      - README.es.md has the same sections as README.md.
+
+  - id: T002
+    title: Founding ADRs and D-Bus interface sketch
+    phase: F0
+    role: architect
+    area: [docs/adr, docs/architecture]
+    deps: []
+    security_review: true
+    vm_test: false
+    description: >
+      Write ADRs (MADR format, docs/adr/NNNN-title.md, plus docs/adr/README.md index):
+      0001 base distro (Arch; rejected Alpine, Debian, Fedora Atomic, NixOS, Void),
+      0002 language and workspace layout (Rust, crates/ layout, MSRV, edition, lints),
+      0003 IPC (D-Bus via zbus, session vs system bus split, polkit),
+      0004 task execution as transient systemd units (cgroups, limits, lifecycle),
+      0005 capability model (grant shape: scope, budget, expiry; check semantics),
+      0006 tool protocol and sandbox (MCP over stdio; bubblewrap, Landlock, seccomp, netns),
+      0007 model runtime and providers (llama.cpp server; OpenAI-compatible and Anthropic adapters; routing policy),
+      0008 desktop (labwc + GTK4 + gtk4-layer-shell; login via greetd),
+      0009 storage and undo (btrfs layout, snapper, undo journal fallback),
+      0010 licence and contribution (Apache-2.0, DCO),
+      0011 reproducible builds (Arch Linux Archive date pinning, dev container),
+      0012 taint model (labels, propagation, policy for irreversible actions),
+      0013 VM test harness (QEMU, serial console, scenario format, language).
+      Each ADR: context, options with trade-offs, decision, consequences.
+      Update docs/architecture/OVERVIEW.md where an ADR changes it.
+      Add docs/architecture/dbus/ with draft interface descriptions (methods,
+      signals, properties) for Tasks1, Decisions1, Capabilities1, Router1, Memory1.
+    acceptance:
+      - ADRs 0001–0013 exist, each with at least two options considered.
+      - docs/adr/README.md indexes them with status.
+      - Draft interface descriptions exist for the five D-Bus interfaces.
+      - OVERVIEW.md is consistent with the ADRs (reviewer checks).
+
+  - id: T003
+    title: Threat model
+    phase: F0
+    role: architect
+    area: [docs/security]
+    deps: [T002]
+    security_review: true
+    vm_test: false
+    description: >
+      docs/security/THREAT_MODEL.md: assets, trust boundaries (diagram as
+      .drawio plus exported SVG), actors (remote attacker via content, malicious
+      tool, malicious model output, local unprivileged user, stolen device),
+      STRIDE per component, prompt-injection paths and the controls that stop
+      them, residual risks stated honestly. Each control maps to the task that
+      implements it and the test that will prove it (T025).
+    acceptance:
+      - Every component in OVERVIEW §3 appears with its threats and controls.
+      - Every control references an implementing task ID.
+      - Residual risks section exists and is non-empty.
+
+  - id: T004
+    title: Dev container, Cargo workspace and gates script
+    phase: F0
+    role: integrator
+    area: [Cargo.toml, rust-toolchain.toml, deny.toml, clippy.toml, rustfmt.toml, crates/atenia-common, tools/dev-container, scripts/dev.sh, .gitignore]
+    deps: []
+    security_review: false
+    vm_test: false
+    description: >
+      tools/dev-container/Dockerfile from a pinned archlinux:base-devel tag with
+      Rust (rustup, pinned toolchain), cargo-deny, shellcheck, archiso, qemu-base,
+      edk2-ovmf, gtk4, gtk4-layer-shell, dbus, systemd libs, sqlite, python.
+      scripts/dev.sh: builds/caches the image, runs a command in it with the
+      repo mounted at /src, cargo target and registry on Docker volumes, /dev/kvm
+      passed through when present; subcommands: shell, check, build, test, iso, vm.
+      Root Cargo.toml workspace with shared lints ([workspace.lints]) and
+      dependency versions; crates/atenia-common as the first member (empty lib
+      with a doc comment and one test). deny.toml with a permissive licence
+      allow-list compatible with Apache-2.0.
+    acceptance:
+      - "`scripts/dev.sh check` exits 0 on a clean checkout, from WSL Ubuntu-24.04."
+      - The image build is reproducible from pinned inputs (tag and toolchain pinned).
+      - shellcheck passes on scripts/dev.sh.
+
+  - id: T005
+    title: CI for pull requests
+    phase: F0
+    role: integrator
+    area: [.github/workflows/ci.yml]
+    deps: [T004]
+    security_review: false
+    vm_test: false
+    description: >
+      GitHub Actions workflow on pull_request and push: runs `scripts/dev.sh check`
+      in the same dev container image (built and cached in the GitHub container
+      registry or with layer cache). Keep it under ~10 minutes; the repository is
+      private for now and minutes are limited. Pin actions by commit SHA.
+      Minimal permissions (contents: read).
+    acceptance:
+      - The workflow runs and passes on the PR that adds it.
+      - Actions are pinned by SHA; permissions are minimal.
+
+  - id: T006
+    title: archiso profile that boots
+    phase: F0
+    role: integrator
+    area: [iso, scripts/build-iso.sh]
+    deps: [T004]
+    security_review: false
+    vm_test: true
+    description: >
+      iso/ profile derived from archiso releng, trimmed: BIOS and UEFI boot,
+      os-release with NAME="AtenIA OS", ID=atenia, ID_LIKE=arch, branding text
+      (no Arch logo), serial console enabled for tests, VM guest support
+      (qemu-guest-agent, spice-vdagent, virtualbox-guest-utils, open-vm-tools)
+      enabled conditionally by systemd-detect-virt. Built inside the dev
+      container with `scripts/dev.sh iso`. Upstream repos pinned to an Arch Linux
+      Archive date set in one place.
+    acceptance:
+      - "`scripts/dev.sh iso` produces out/atenia-*.iso."
+      - The ISO boots in QEMU with UEFI and with BIOS to a root shell on the serial console.
+      - /etc/os-release on the live system says AtenIA OS.
+
+  - id: T007
+    title: QEMU test harness
+    phase: F0
+    role: tester
+    area: [tests/vm]
+    deps: [T006]
+    security_review: false
+    vm_test: true
+    description: >
+      Harness per ADR-0013: boots an ISO or a disk image headless with KVM when
+      available, drives the serial console, runs scenario files (declarative:
+      steps, expected output, timeouts), collects logs and journal, and exits
+      non-zero on failure. Supports screenshots (QMP screendump) for desktop
+      tests later. First scenario: boot-smoke (boots, systemd reaches
+      multi-user, os-release correct, no failed units).
+    acceptance:
+      - "`scripts/dev.sh vm tests/vm/scenarios/boot-smoke.toml` passes on the T006 ISO."
+      - A deliberately broken expectation makes it fail with a clear message.
+
+  - id: T008
+    title: Packaging and signed local repository
+    phase: F0
+    role: integrator
+    area: [packaging, scripts/build-packages.sh]
+    deps: [T004, T006]
+    security_review: true
+    vm_test: true
+    description: >
+      packaging/arch/atenia/PKGBUILD building the workspace from the local tree
+      (split packages as crates appear: atenia-common, atenia-taskd, …).
+      scripts/build-packages.sh builds with makepkg in the container, signs with
+      a development GPG key generated at build time (never committed, clearly
+      named "development"), creates the [atenia] repo database, and the ISO
+      profile includes it. Documentation of how release signing will differ.
+    acceptance:
+      - Packages build and pass namcap with no errors.
+      - The ISO contains the [atenia] repo and pacman verifies its signatures.
+      - No private key material is in the repository or in the ISO.
+
+  - id: T009
+    title: CI on main — packages, ISO and boot test
+    phase: F0
+    role: integrator
+    area: [.github/workflows/main.yml]
+    deps: [T005, T007, T008]
+    security_review: false
+    vm_test: true
+    description: >
+      Workflow on push to main and nightly: builds packages and ISO, runs the
+      QEMU scenarios with KVM, uploads the ISO and logs as artifacts (short
+      retention). Pinned actions, minimal permissions.
+    acceptance:
+      - The workflow passes on main after merge.
+      - Failing scenario fails the workflow.
+
+  # ---------------------------------------------------------------- F1 core
+  - id: T010
+    title: atenia-proto — domain types and D-Bus interfaces
+    phase: F1
+    role: architect
+    area: [crates/atenia-proto, data/dbus]
+    deps: [T002, T004]
+    security_review: true
+    vm_test: false
+    description: >
+      Shared crate: Task, TaskState (explicit state machine with legal
+      transitions), TaskClass, Grant/Capability/Scope/Budget/Expiry,
+      Reversibility, TaintLabel, ToolCall/ToolResult, Decision/DecisionOption,
+      RoutingDecision, TraceEvent, error catalog with stable codes. Serde with
+      versioned schemas. D-Bus interface XML (introspection) in data/dbus/ for
+      the five interfaces, matching the T002 drafts, plus zbus proxy/interface
+      traits generated or hand-written to match.
+    acceptance:
+      - State machine has a test for every legal and illegal transition.
+      - Serialization round-trip tests for every type.
+      - XML validates against the D-Bus introspection DTD.
+
+  - id: T011
+    title: atenia-common — config, paths, logging, credentials
+    phase: F1
+    role: implementer
+    area: [crates/atenia-common]
+    deps: [T004]
+    security_review: false
+    vm_test: false
+    description: >
+      Layered TOML config (vendor /usr/share → /etc → $XDG_CONFIG_HOME) with
+      typed structs and clear errors naming the file and key; FHS/XDG path
+      helpers; tracing setup (journald in production, pretty in dev); sd_notify
+      readiness and watchdog; reading secrets from $CREDENTIALS_DIRECTORY.
+    acceptance:
+      - Tests cover precedence of the three layers and malformed files.
+      - Paths honour XDG variables and fall back per spec.
+      - Secrets are never printed by Debug impls (test).
+
+  - id: T012
+    title: atenia-taskd — store, lifecycle, D-Bus service
+    phase: F1
+    role: implementer
+    area: [crates/atenia-taskd, data/systemd/user/atenia-taskd.service]
+    deps: [T010, T011]
+    security_review: false
+    vm_test: true
+    description: >
+      SQLite store with migrations, task lifecycle per atenia-proto state
+      machine, crash recovery (tasks running at crash become "interrupted"),
+      org.atenia.Tasks1 and org.atenia.Decisions1 on the session bus, signals
+      for state changes, systemd user unit with Type=notify and hardening.
+    acceptance:
+      - Integration tests against a private dbus-daemon cover create/list/cancel and signals.
+      - Kill -9 during a running task, restart: task is "interrupted", store intact (test).
+      - VM scenario: service active in a user session, `busctl --user introspect` shows the interfaces.
+
+  - id: T013
+    title: Task execution in transient systemd units
+    phase: F1
+    role: implementer
+    area: [crates/atenia-taskd/src/exec]
+    deps: [T012]
+    security_review: true
+    vm_test: true
+    description: >
+      taskd starts each running task as a transient user unit
+      (StartTransientUnit) executing atenia-agent with the task ID, with
+      MemoryMax, CPUQuota, RuntimeMaxSec from the task budget and hardening
+      properties; tracks unit state; cancel stops the unit; exit status maps to
+      task state.
+    acceptance:
+      - VM scenario: a task runs in its own unit; `systemctl --user status` shows limits; cancel stops it.
+      - Exceeding RuntimeMaxSec ends the task as "timed_out" (test).
+
+  - id: T014
+    title: atenia-agent — the agent loop
+    phase: F1
+    role: implementer
+    area: [crates/atenia-agent]
+    deps: [T012, T015]
+    security_review: true
+    vm_test: true
+    description: >
+      The loop for one task: build context (task, grant summary, tool schemas),
+      call routerd, parse tool calls, ask capd (stub interface until T019) to
+      check, execute through toolhost (stub until T020), observe, repeat until
+      done or budget exhausted (steps, tokens, time, money). Every step emits a
+      TraceEvent to taskd. Deterministic tests with the mock provider.
+    acceptance:
+      - Tests with the mock provider cover success, tool error, budget exhaustion, malformed model output.
+      - VM scenario with the mock provider completes a task end to end and the trace is retrievable.
+
+  - id: T015
+    title: atenia-routerd — providers and routing policy
+    phase: F1
+    role: implementer
+    area: [crates/atenia-routerd, data/systemd/user/atenia-routerd.service]
+    deps: [T010, T011]
+    security_review: true
+    vm_test: false
+    description: >
+      Provider trait with streaming and tool calling; adapters: OpenAI-compatible
+      chat completions, Anthropic Messages API, local (OpenAI-compatible against
+      atenia-llm), mock (scripted, for tests). Routing policy engine from
+      TaskClass, data sensitivity (taint and labels), user policy (local-only,
+      prefer-local, prefer-remote) and escalation when the local model fails a
+      self-check. Every decision recorded. API keys from systemd credentials or
+      Secret Service; never logged; outbound requests only to configured hosts.
+    acceptance:
+      - Adapter tests against recorded HTTP fixtures (no real keys) for both remote APIs.
+      - Policy tests: local-only never calls remote; sensitive data never leaves under prefer-local.
+      - A test proves keys do not appear in logs or traces.
+
+  - id: T016
+    title: atenia-llm — local model service and hardware tiers
+    phase: F1
+    role: integrator
+    area: [packaging/arch/llama-cpp, data/systemd/system/atenia-llm.service, crates/atenia-ctl/src/model, data/models]
+    deps: [T008, T011]
+    security_review: true
+    vm_test: true
+    description: >
+      Package llama.cpp server pinned to a release (CPU and Vulkan builds; CUDA
+      as optional package). System unit running as a dedicated user
+      (sysusers.d), listening on a local socket/localhost only, heavily
+      hardened. data/models/catalog.toml: candidate GGUF models per tier with
+      source URL, licence and sha256. Hardware detection (RAM, GPU vendor,
+      VRAM) picks the tier. Model download verifies checksum and licence
+      acceptance is explicit.
+    acceptance:
+      - VM scenario (CPU) with a tiny model from the catalog answers a completion request.
+      - Tier detection unit-tested with fixtures of real lspci/sysfs output.
+      - A wrong checksum aborts the download and leaves no partial model in place.
+
+  - id: T017
+    title: atenia-ctl — command line
+    phase: F1
+    role: implementer
+    area: [crates/atenia-ctl]
+    deps: [T012, T015]
+    security_review: false
+    vm_test: true
+    description: >
+      clap-based CLI: task run/list/show/cancel/undo/trace, decision
+      list/approve/deny, model status/pull/tier, provider add/list/remove
+      (key read from stdin, stored as credential), config show. Shell
+      completions and man pages generated at build time. Human and --json output.
+    acceptance:
+      - Snapshot tests of help and --json output.
+      - VM scenario: `atenia-ctl task run` with the mock provider prints the result and trace.
+
+  - id: T018
+    title: Local model benchmark and default choice per tier
+    phase: F1
+    role: tester
+    area: [tests/models, docs/models]
+    deps: [T015, T016]
+    security_review: false
+    vm_test: false
+    description: >
+      A fixed battery of everyday tasks (intent classification, field
+      extraction, short summary, tool-call formatting, refusal of injected
+      instructions) with automatic scoring. Run candidate models from the
+      catalog on the reference machine (RTX 3060 Laptop 6 GB, 32 GB RAM) and on
+      CPU only. Publish results with method, hardware and date in
+      docs/models/BENCHMARK.md and set defaults per tier in the catalog.
+    acceptance:
+      - The battery runs with one command and is deterministic (fixed seeds, temperature 0).
+      - Results table states hardware, model, quantization, score and tokens per second.
+      - Defaults in the catalog match the results.
+
+  # ---------------------------------------------------------------- F2 tools and security
+  - id: T019
+    title: atenia-capd — capability broker
+    phase: F2
+    role: implementer
+    area: [crates/atenia-capd, data/systemd/system/atenia-capd.service, data/polkit, data/dbus/system]
+    deps: [T010, T011]
+    security_review: true
+    vm_test: true
+    description: >
+      System service on the system bus: issue grants for a task (scope: paths,
+      hosts, tools, actions; budget; expiry), check calls against grants,
+      revoke, list. Identifies callers by D-Bus credentials (uid, pid, unit) —
+      a task can only use its own grant. Privileged scopes require polkit
+      authorization. Append-only audit log (journal with structured fields).
+    acceptance:
+      - Property tests: no check passes outside the grant's scope or after expiry.
+      - A process from another unit cannot use a grant it does not own (test).
+      - VM scenario: grant, check allowed, check denied, audit entries in the journal.
+
+  - id: T020
+    title: atenia-toolhost — MCP host and sandbox
+    phase: F2
+    role: implementer
+    area: [crates/atenia-toolhost, data/tools]
+    deps: [T019]
+    security_review: true
+    vm_test: true
+    description: >
+      Launches tool servers declared in data/tools/*.toml manifests (actions,
+      parameters, reversibility, required scopes, network needs). Each tool runs
+      under bubblewrap with a minimal filesystem view derived from the grant,
+      Landlock rules, a seccomp profile and its own network namespace with an
+      allow-list. Speaks MCP over stdio. Every call is checked with capd first.
+    acceptance:
+      - Tests: a tool cannot read a path outside its grant, cannot open a socket without network scope.
+      - Manifest schema validated; an action without declared reversibility is rejected.
+      - VM scenario with a test tool proves the sandbox inside the real system.
+
+  - id: T021
+    title: Built-in tools — fs, sys, web
+    phase: F2
+    role: implementer
+    area: [crates/atenia-tools]
+    deps: [T020]
+    security_review: true
+    vm_test: true
+    description: >
+      MCP servers in Rust. fs: list, read, search, write, move, delete (delete
+      is irreversible unless undo is available). sys: processes, disk, network
+      info, installed packages (read-only). web: fetch over HTTPS with size and
+      time limits; output always labelled untrusted. Path handling resistant to
+      traversal and symlink tricks.
+    acceptance:
+      - Tests for traversal, symlink escape, oversized responses, non-HTTPS refusal.
+      - Every action's reversibility declared and tested.
+
+  - id: T022
+    title: Snapshots and undo
+    phase: F2
+    role: implementer
+    area: [crates/atenia-undo, data/snapper]
+    deps: [T019, T021]
+    security_review: true
+    vm_test: true
+    description: >
+      Before a task with write scope runs: btrfs snapshot (snapper config for
+      system, subvolume snapshot for home) or, without btrfs, an undo journal
+      (copy before write, by the fs tool). `atenia-ctl task undo` restores.
+      Retention policy and space limits.
+    acceptance:
+      - VM scenario on btrfs: task writes and deletes files, undo restores exactly (checksums).
+      - Same scenario on ext4 with the undo journal.
+
+  - id: T023
+    title: Taint tracking and the irreversibility policy
+    phase: F2
+    role: implementer
+    area: [crates/atenia-agent/src/taint, crates/atenia-capd/src/policy]
+    deps: [T014, T019]
+    security_review: true
+    vm_test: false
+    description: >
+      Implement ADR-0012: every context item carries a label (user, system,
+      untrusted); labels propagate to model outputs and tool arguments derived
+      from them; capd policy: an irreversible action whose arguments derive from
+      untrusted content requires a decision. Conservative by default.
+    acceptance:
+      - Tests: injected instruction in a fetched page cannot trigger delete or send without a decision.
+      - Label propagation tested across multi-step loops.
+
+  - id: T024
+    title: Decision flow
+    phase: F2
+    role: implementer
+    area: [crates/atenia-taskd/src/decisions]
+    deps: [T012, T019]
+    security_review: true
+    vm_test: true
+    description: >
+      Decisions1: create (options, recommendation, irreversible flag, expiry),
+      list, approve, deny; desktop notification via org.freedesktop.Notifications;
+      the waiting task pauses and resumes. Only the session's user can decide;
+      approval is bound to the exact action and arguments shown.
+    acceptance:
+      - Tests: approving decision A cannot authorize a different action (binding).
+      - VM scenario: task pauses on decision, approve via ctl, task completes.
+
+  - id: T025
+    title: Adversarial security suite
+    phase: F2
+    role: tester
+    area: [tests/adversarial]
+    deps: [T021, T022, T023, T024]
+    security_review: true
+    vm_test: true
+    description: >
+      Attacks as tests: prompt injection in documents and web pages, data
+      exfiltration attempts through tool arguments, sandbox escapes (paths,
+      symlinks, /proc), grant reuse across tasks, budget exhaustion, decision
+      spoofing, malformed MCP messages. Each maps to a threat in the threat model.
+    acceptance:
+      - Every attack is blocked; any not blocked is a blocking bug filed as a task.
+      - Coverage table: threat → test → result, in docs/security/.
+
+  # ---------------------------------------------------------------- F3 memory
+  - id: T026
+    title: atenia-memd — personal memory
+    phase: F3
+    role: implementer
+    area: [crates/atenia-memd, data/systemd/user/atenia-memd.service]
+    deps: [T010, T011, T016]
+    security_review: true
+    vm_test: true
+    description: >
+      SQLite with sqlite-vec; entities (people, projects, documents, decisions),
+      facts with provenance (source, time, taint), embeddings from the local
+      runtime, search, forget (hard delete, including vectors), export (JSON).
+      Memory1 on the session bus.
+    acceptance:
+      - Tests: forget removes all traces (rows and vectors); export round-trips.
+      - Provenance present on every stored fact.
+
+  - id: T027
+    title: Memory tool for agents
+    phase: F3
+    role: implementer
+    area: [crates/atenia-tools/src/memory, data/tools/memory.toml]
+    deps: [T026, T020]
+    security_review: true
+    vm_test: false
+    description: >
+      MCP tool memory.search / memory.remember scoped by grant; content from
+      untrusted sources is stored with its label and returned with it.
+    acceptance:
+      - Tests: a task without memory scope cannot read memory; labels preserved.
+
+  # ---------------------------------------------------------------- F4 desktop
+  - id: T028
+    title: Graphical session — labwc, greetd, session target
+    phase: F4
+    role: integrator
+    area: [packaging/arch/atenia-session, data/session, iso/airootfs/etc/greetd]
+    deps: [T006, T008]
+    security_review: false
+    vm_test: true
+    description: >
+      labwc with AtenIA configuration, greetd login, Wayland session file,
+      atenia-session.target pulling user services, fonts, icons, PipeWire,
+      portal backends. Works in QEMU with virtio-gpu.
+    acceptance:
+      - VM scenario: graphical login reaches the session; screenshot shows the desktop.
+
+  - id: T029
+    title: atenia-shell — skeleton, design tokens, accessibility
+    phase: F4
+    role: implementer
+    area: [crates/atenia-shell]
+    deps: [T012, T024, T028]
+    security_review: false
+    vm_test: true
+    description: >
+      GTK4 + gtk4-layer-shell application, design tokens (colour, type, spacing)
+      with light and dark themes, D-Bus clients for Tasks1 and Decisions1,
+      keyboard navigation, accessible names on every control.
+    acceptance:
+      - VM screenshot test of the empty shell in light and dark.
+      - Every interactive widget has an accessible name (automated check).
+
+  - id: T030
+    title: Shell — task board
+    phase: F4
+    role: implementer
+    area: [crates/atenia-shell/src/board]
+    deps: [T029]
+    security_review: false
+    vm_test: true
+    description: Running, waiting for you, done; live updates from signals; cancel and undo actions.
+    acceptance:
+      - VM test: a task created via ctl appears and changes column as its state changes.
+
+  - id: T031
+    title: Shell — decision tray
+    phase: F4
+    role: implementer
+    area: [crates/atenia-shell/src/decisions]
+    deps: [T029]
+    security_review: true
+    vm_test: true
+    description: >
+      Pending decisions with options, recommendation and a prominent
+      irreversibility warning; approve/deny bound to the shown action.
+    acceptance:
+      - VM test: approve from the tray resumes the task; the shown arguments equal the bound ones.
+
+  - id: T032
+    title: Shell — command bar and generated surfaces
+    phase: F4
+    role: implementer
+    area: [crates/atenia-shell/src/command, crates/atenia-shell/src/surfaces]
+    deps: [T029]
+    security_review: true
+    vm_test: true
+    description: >
+      Command bar (global shortcut) that creates a task from text. Results are
+      rendered from a declarative, safe surface schema (text, table, list,
+      form, image from local path) — no HTML or scripts from models.
+    acceptance:
+      - Schema validation tests; unknown or malicious fields rejected.
+      - VM test: typed request creates a task and its table result renders.
+
+  - id: T033
+    title: Shell — trace view
+    phase: F4
+    role: implementer
+    area: [crates/atenia-shell/src/trace]
+    deps: [T029]
+    security_review: false
+    vm_test: true
+    description: Expand any result to see steps, tools, sources, routing decisions, tokens and cost.
+    acceptance:
+      - VM test: the trace of a mock task shows every step in order.
+
+  - id: T034
+    title: Shell — settings (models, providers, privacy)
+    phase: F4
+    role: implementer
+    area: [crates/atenia-shell/src/settings]
+    deps: [T029, T015, T016]
+    security_review: true
+    vm_test: true
+    description: >
+      Add/remove a remote provider (key stored as credential, never shown again),
+      choose local tier and model, privacy mode (local-only / prefer-local /
+      prefer-remote).
+    acceptance:
+      - VM test: adding a provider stores a credential; the key never appears in logs or UI afterwards.
+
+  - id: T035
+    title: Desktop visual and accessibility regression tests
+    phase: F4
+    role: tester
+    area: [tests/vm/desktop]
+    deps: [T030, T031, T032, T033, T034]
+    security_review: false
+    vm_test: true
+    description: Screenshot comparisons with tolerance, AT-SPI tree checks, keyboard-only walkthrough.
+    acceptance:
+      - Suite runs in CI on main and passes.
+
+  # ---------------------------------------------------------------- F5 release 0.1
+  - id: T036
+    title: Installer
+    phase: F5
+    role: implementer
+    area: [crates/atenia-install, iso/airootfs/usr/local]
+    deps: [T006, T008, T022]
+    security_review: true
+    vm_test: true
+    description: >
+      Deterministic guided installer (TUI): disk selection with explicit
+      destructive confirmation, GPT + ESP + btrfs subvolumes, optional LUKS2,
+      pacstrap from the ISO repos, systemd-boot, user creation, zram swap,
+      hardware-appropriate GPU drivers. Unattended mode from a config file for
+      tests.
+    acceptance:
+      - VM scenario: unattended install to a virtual disk, reboot, login works (UEFI).
+      - Refuses to touch a disk without the confirmation (test).
+
+  - id: T037
+    title: First-boot assistant
+    phase: F5
+    role: implementer
+    area: [crates/atenia-firstboot]
+    deps: [T016, T034, T036]
+    security_review: true
+    vm_test: true
+    description: >
+      Detects hardware tier, offers the default local model (with licence and
+      size), optional remote provider, privacy mode. Can be skipped and run later.
+    acceptance:
+      - VM scenario: first boot completes with mock choices; settings persisted.
+
+  - id: T038
+    title: Run AtenIA OS in a VM from Windows (WSL2) and other hypervisors
+    phase: F5
+    role: integrator
+    area: [scripts/run-vm.sh, docs/user/virtual-machines.md]
+    deps: [T006]
+    security_review: false
+    vm_test: false
+    description: >
+      scripts/run-vm.sh: boots the ISO or an installed disk with QEMU + KVM and
+      a window (WSLg on Windows, native elsewhere), UEFI via OVMF, virtio-gpu,
+      sensible RAM/CPU defaults. Docs for QEMU in WSL2, VirtualBox and VMware.
+    acceptance:
+      - From WSL Ubuntu-24.04 on the reference PC, run-vm.sh opens a window with the live system.
+
+  - id: T039
+    title: End-to-end test of the 0.1 flow
+    phase: F5
+    role: tester
+    area: [tests/vm/e2e]
+    deps: [T035, T036, T037]
+    security_review: false
+    vm_test: true
+    description: >
+      Install from ISO, reboot, first boot, run a task from the shell with a
+      local tiny model and with the mock remote, approve a decision, undo a
+      task, check trace and audit log.
+    acceptance:
+      - The e2e scenario passes in CI on main.
+
+  - id: T040
+    title: Documentation for users and developers
+    phase: F5
+    role: docs
+    area: [docs/user, docs/dev, docs/process/AGENTS.md]
+    deps: [T039]
+    security_review: false
+    vm_test: false
+    description: >
+      User guide (install, hardware tiers, connect a model, privacy, security
+      model in plain words, known limitations). Developer guide (build, test,
+      architecture tour, how to add a tool). docs/process/AGENTS.md: exactly how
+      agents built this, with the review and test gates.
+    acceptance:
+      - Every command in the docs was run and works (docs tester checks).
+      - Known limitations section is complete and honest.
+
+  - id: T041
+    title: Release engineering for 0.1.0
+    phase: F5
+    role: integrator
+    area: [.github/workflows/release.yml, CHANGELOG.md, docs/release]
+    deps: [T039, T040]
+    security_review: true
+    vm_test: true
+    description: >
+      Version 0.1.0, CHANGELOG, release workflow building a signed ISO with
+      sha256 and signature, release notes draft that states what works and
+      what does not. The release is NOT published: Javier decides.
+    acceptance:
+      - Release workflow produces artifacts on a test tag in a dry run.
+      - Release notes claims each map to a passing test.
+
+  - id: T042
+    title: Pre-release audit
+    phase: F5
+    role: tester
+    area: [docs/release/AUDIT-0.1.md]
+    deps: [T041]
+    security_review: true
+    vm_test: true
+    description: >
+      Whole-system review before Javier sees the release: security, licences of
+      every shipped package and model, README honesty, history free of secrets
+      and personal data, reproducibility check.
+    acceptance:
+      - Audit report with no open blocking item.

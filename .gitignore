@@ -1,0 +1,23 @@
+# Task worktrees (see docs/process/ENGINEERING.md)
+/.worktrees/
+
+# Build output
+/target/
+/out/
+/work/
+*.iso
+*.pkg.tar.zst
+*.pkg.tar.zst.sig
+
+# Models and keys never enter the repository
+*.gguf
+*.key
+*.gpg
+/keys/
+
+# Editors and OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
