@@ -16,7 +16,7 @@ use atenia_proto::{Code, Document};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::trace::append_lifecycle;
-use super::{Store, StoreError, Transition, parse_stored, read_count, read_time, sql_time};
+use super::{Flaw, Store, StoreError, Transition, parse_stored, read_count, read_time, sql_time};
 
 /// What `Tasks1.Create` stores.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -407,7 +407,7 @@ impl Store {
             rusqlite::params_from_iter(states.iter().map(|s| s.as_str())),
             |r| r.get(0),
         )?;
-        u32::try_from(n).map_err(|e| StoreError::corrupt("count", &e))
+        u32::try_from(n).map_err(|_| StoreError::corrupt("count", Flaw::Value))
     }
 
     /// Moves a task to `to`, recording `reason`, and appends the `state`

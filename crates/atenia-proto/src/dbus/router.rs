@@ -13,7 +13,7 @@ use std::time::Duration;
 use zbus::message::Header;
 use zbus::{interface, proxy};
 
-use super::{Caller, Dict, dict_value, owned_value, parse_arg, unknown_key};
+use super::{Caller, Dict, dict_value, owned_value, parse_arg, server_failure, unknown_key};
 use crate::catalog::Error;
 use crate::document::Document;
 use crate::id::{CallId, TaskId};
@@ -245,7 +245,7 @@ impl<S: Router1Service> Router1Server<S> {
             .service
             .get_routing_decision(Caller::from_header(&header), call_id)
             .await?;
-        Ok(decision.to_json()?)
+        decision.to_json().map_err(|e| server_failure(&e))
     }
 
     #[zbus(out_args("providers"))]

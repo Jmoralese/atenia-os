@@ -16,7 +16,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use super::tasks::load;
 use super::trace::append_lifecycle;
-use super::{Store, StoreError, parse_stored};
+use super::{Flaw, Store, StoreError, parse_stored};
 
 /// One page of `Decisions1.List`.
 pub type DecisionPage = Page<DecisionSummary>;
@@ -26,7 +26,7 @@ fn parse(document: &str) -> Result<Decision, StoreError> {
     let d: Decision =
         serde_json::from_str(document).map_err(|e| StoreError::corrupt("decision", &e))?;
     d.validate()
-        .map_err(|e| StoreError::corrupt("decision", &e))?;
+        .map_err(|_| StoreError::corrupt("decision", Flaw::Value))?;
     Ok(d)
 }
 
@@ -190,7 +190,7 @@ impl Store {
             [],
             |r| r.get(0),
         )?;
-        u32::try_from(n).map_err(|e| StoreError::corrupt("count", &e))
+        u32::try_from(n).map_err(|_| StoreError::corrupt("count", Flaw::Value))
     }
 
     /// Decisions in `states` (all when empty), newest first, after `cursor`

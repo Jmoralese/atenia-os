@@ -85,7 +85,9 @@ Option 1.
   inside a snapshotted subvolume.
 * Logs never carry content (follow-up #41): taskd logs task and decision IDs,
   states and sizes only, at every level, so the journal holds no copy of what
-  `Delete` removes.
+  `Delete` removes. That includes a stored value that no longer parses: the
+  error names what was read and the kind and position of the fault, never
+  the parser's message, which quotes the value.
 
 ### Limits and sources (C40, C63, follow-up #43)
 
@@ -146,12 +148,16 @@ T012's tests:
   `PRAGMA integrity_check` is `ok`.
 * `crates/atenia-taskd/src/store/tests.rs`: the trace limit, the oversized
   payload, the agent's kinds, migrations, a database of another program, a
-  symbolic link in place of the store.
+  symbolic link in place of the store; a stored value that does not parse
+  is reported without any of its text.
 * `crates/atenia-taskd/tests/dbus_service.rs`: a reader that never reads does
   not delay other calls and is closed after the stall timeout; logs at
-  `trace` level hold no request text.
+  `trace` level hold no request text, also when a stored payload no longer
+  parses and taskd logs the store failure.
 * `crates/atenia-proto/tests/dbus_interfaces.rs`: an oversized trace payload
-  is `org.freedesktop.DBus.Error.Failed`.
+  is `org.freedesktop.DBus.Error.Failed`, and so are an oversized grant in
+  `Capabilities1.Get` and an oversized routing decision in
+  `Router1.GetRoutingDecision`, the other servers of follow-up #43.
 
 T025 attacks the store (`ADV-DOS-01`, `ADV-REST-*`).
 

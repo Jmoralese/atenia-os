@@ -90,13 +90,16 @@ pub enum StoreError {
         found: String,
     },
     /// A stored value does not parse: the database was changed outside
-    /// taskd, or a bug wrote it.
-    #[error("the database holds an invalid {what}: {message}")]
+    /// taskd, a bug wrote it, or a later taskd reads stricter than the one
+    /// that wrote it. The error holds none of the value's text (only
+    /// [`Flaw`]), because it is logged and taskd's logs carry no content
+    /// (ADR-0016, issue #41).
+    #[error("the database holds an invalid {what} ({flaw})")]
     Corrupt {
         /// What was being read.
         what: &'static str,
-        /// Why it is invalid.
-        message: String,
+        /// Why it is invalid, without its text.
+        flaw: Flaw,
     },
     /// No task with this ID.
     #[error("no task {0}")]
@@ -135,10 +138,92 @@ pub enum StoreError {
 }
 
 impl StoreError {
-    pub(crate) fn corrupt(what: &'static str, message: &impl ToString) -> Self {
+    pub(crate) fn corrupt(what: &'static str, flaw: impl Into<Flaw>) -> Self {
         Self::Corrupt {
             what,
-            message: message.to_string(),
+            flaw: flaw.into(),
+        }
+    }
+}
+
+/// What is wrong with a stored value, told without any of its text.
+///
+/// The messages of `serde_json` and of `atenia_proto` quote what they
+/// refuse (a string of the wrong type, an unknown member's name, a schema
+/// name), and a stored value is a request, a title, a trace payload or a
+/// decision's arguments. A flaw keeps only the kind of error and where it
+/// is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flaw {
+    /// Text that is not JSON (`syntax`, `eof`), or JSON that does not match
+    /// the type (`data`), at a line and column (both from 1; 0 when the
+    /// error has no position).
+    Json {
+        /// `serde_json`'s category of the error.
+        category: serde_json::error::Category,
+        /// The line.
+        line: usize,
+        /// The column.
+        column: usize,
+    },
+    /// A document over the document size limit, of this many bytes.
+    TooLarge(usize),
+    /// A document that is not a JSON object.
+    NotAnObject,
+    /// A document without the schema it should name, or with another one.
+    Schema {
+        /// The schema expected.
+        expected: &'static str,
+    },
+    /// A number, timestamp, identifier or enumeration out of its range or
+    /// format, or a document that does not validate.
+    Value,
+}
+
+impl std::fmt::Display for Flaw {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use serde_json::error::Category;
+        match self {
+            Self::Json {
+                category,
+                line,
+                column,
+            } => {
+                let category = match category {
+                    Category::Io => "i/o",
+                    Category::Syntax => "syntax",
+                    Category::Data => "data",
+                    Category::Eof => "eof",
+                };
+                write!(f, "JSON {category} error at line {line} column {column}")
+            }
+            Self::TooLarge(bytes) => write!(f, "a document of {bytes} bytes, over the limit"),
+            Self::NotAnObject => f.write_str("a document that is not a JSON object"),
+            Self::Schema { expected } => write!(f, "a document without schema {expected:?}"),
+            Self::Value => f.write_str("a value out of range or format"),
+        }
+    }
+}
+
+impl From<&serde_json::Error> for Flaw {
+    fn from(e: &serde_json::Error) -> Self {
+        Self::Json {
+            category: e.classify(),
+            line: e.line(),
+            column: e.column(),
+        }
+    }
+}
+
+impl From<&atenia_proto::document::DocumentError> for Flaw {
+    fn from(e: &atenia_proto::document::DocumentError) -> Self {
+        use atenia_proto::document::DocumentError;
+        match e {
+            DocumentError::TooLarge(bytes) => Self::TooLarge(*bytes),
+            DocumentError::Json(e) => e.into(),
+            DocumentError::NotAnObject => Self::NotAnObject,
+            DocumentError::MissingSchema { expected }
+            | DocumentError::WrongSchema { expected, .. } => Self::Schema { expected },
         }
     }
 }
@@ -367,8 +452,8 @@ impl Store {
             let tx = self.conn.transaction()?;
             tx.execute_batch(sql)?;
             tx.pragma_update(None, "application_id", APPLICATION_ID)?;
-            let version =
-                i64::try_from(index + 1).map_err(|e| StoreError::corrupt("schema version", &e))?;
+            let version = i64::try_from(index + 1)
+                .map_err(|_| StoreError::corrupt("schema version", Flaw::Value))?;
             tx.pragma_update(None, "user_version", version)?;
             tx.commit()?;
             tracing::info!(schema_version = index + 1, "migrated the task store");
@@ -466,7 +551,7 @@ fn tighten_if_present(path: &Path) -> Result<(), StoreError> {
 
 /// A timestamp as SQLite stores it.
 pub(crate) fn sql_time(t: atenia_proto::time::Timestamp) -> Result<i64, StoreError> {
-    i64::try_from(t.as_micros()).map_err(|e| StoreError::corrupt("timestamp", &e))
+    i64::try_from(t.as_micros()).map_err(|_| StoreError::corrupt("timestamp", Flaw::Value))
 }
 
 /// A stored timestamp.
@@ -474,17 +559,17 @@ pub(crate) fn read_time(micros: i64) -> Result<atenia_proto::time::Timestamp, St
     u64::try_from(micros)
         .ok()
         .and_then(|m| atenia_proto::time::Timestamp::from_micros(m).ok())
-        .ok_or_else(|| StoreError::corrupt("timestamp", &micros))
+        .ok_or_else(|| StoreError::corrupt("timestamp", Flaw::Value))
 }
 
 /// A stored count.
 pub(crate) fn read_count(n: i64, what: &'static str) -> Result<u64, StoreError> {
-    u64::try_from(n).map_err(|e| StoreError::corrupt(what, &e))
+    u64::try_from(n).map_err(|_| StoreError::corrupt(what, Flaw::Value))
 }
 
 /// A count as SQLite stores it.
 pub(crate) fn sql_count(n: u64, what: &'static str) -> Result<i64, StoreError> {
-    i64::try_from(n).map_err(|e| StoreError::corrupt(what, &e))
+    i64::try_from(n).map_err(|_| StoreError::corrupt(what, Flaw::Value))
 }
 
 /// A caller's "after this sequence number" as SQLite compares it. Stored
@@ -494,11 +579,12 @@ pub(crate) fn sql_after_seq(after_seq: u64) -> i64 {
     i64::try_from(after_seq).unwrap_or(i64::MAX)
 }
 
-/// Parses a stored enumeration or identifier.
+/// Parses a stored enumeration or identifier. The parser's message is left
+/// out, because it may quote the stored text ([`Flaw`]).
 pub(crate) fn parse_stored<T>(what: &'static str, s: &str) -> Result<T, StoreError>
 where
     T: std::str::FromStr,
-    T::Err: std::fmt::Display,
 {
-    s.parse().map_err(|e| StoreError::corrupt(what, &e))
+    s.parse()
+        .map_err(|_| StoreError::corrupt(what, Flaw::Value))
 }

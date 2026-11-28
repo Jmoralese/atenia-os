@@ -565,6 +565,60 @@ async fn logs_carry_no_content_even_at_trace_level() {
     assert!(!log.contains(MARKER), "content in the log:\n{log}");
 }
 
+/// A stored payload that a stricter taskd no longer accepts is the
+/// service's failure, and the journal line about it names no content
+/// (ADR-0016, issue #41).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_corrupt_stored_payload_is_logged_without_its_text() {
+    const MARKER: &str = "PRIVATE-MARKER-c0a9";
+    let bus = Bus::start();
+    let home = Home::new();
+    let ids = IdGenerator::new();
+    let note = TracePayload::Note(NoteEvent {
+        text: "fine".into(),
+    });
+    let id = {
+        let mut store = library_store(&home);
+        let now = Timestamp::now().unwrap();
+        let id = store
+            .insert_task(&new_task(&ids, "corrupt"), now)
+            .unwrap()
+            .id;
+        store
+            .transition(&id, TaskState::Planning, None, now)
+            .unwrap();
+        store.append(&id, TraceSource::Agent, &note, now).unwrap();
+        id
+    };
+    // A member the schema does not define, as a later atenia-proto might
+    // refuse in a row an earlier taskd wrote; serde's message names it.
+    let payload = note.to_json().unwrap();
+    rusqlite::Connection::open(home.store())
+        .unwrap()
+        .execute(
+            "UPDATE trace SET payload = ?1 WHERE kind = 'note'",
+            [format!(r#"{{"{MARKER}":1,{}"#, &payload[1..])],
+        )
+        .unwrap();
+    let taskd = Taskd::start(&home, &bus, "trace").await;
+    let conn = bus.connect().await;
+    let task = task_proxy(&conn, &id).await;
+    let failure = task.get_trace(0, 0).await.unwrap_err();
+    assert!(
+        matches!(&failure, atenia_proto::Error::ZBus(zbus::Error::FDO(e))
+            if matches!(**e, zbus::fdo::Error::Failed(_))),
+        "{failure:?}"
+    );
+    assert!(!failure.to_string().contains(MARKER), "{failure}");
+    let log = taskd.log();
+    assert!(taskd.stop().success());
+    assert!(
+        log.contains("task store failure") && log.contains("trace payload"),
+        "the failure was not logged:\n{log}"
+    );
+    assert!(!log.contains(MARKER), "content in the log:\n{log}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_trace_limit_fails_the_task_with_signals() {
     let bus = Bus::start();

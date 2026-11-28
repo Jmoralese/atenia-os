@@ -109,6 +109,12 @@ only as the first word of a `PolicyDenied` message
 (ADR-0004), so the numbers stay in 8 to 63 and 79 to 125, outside the ranges
 that systemd.exec(5) gives to the C library, LSB, BSD sysexits and systemd.
 
+A reply or property the service produced but cannot send, such as a document
+over the 1 MiB limit in `Task1.GetTrace`, the `Task1.Plan` property,
+`Capabilities1.Get` or `Router1.GetRoutingDecision`, is the service's failure:
+it is answered with the standard `org.freedesktop.DBus.Error.Failed`, never
+with `InvalidArgument`, which would blame the caller (issue #43).
+
 ### Introspection XML
 
 `data/dbus/<interface>.xml` holds the introspection of each public

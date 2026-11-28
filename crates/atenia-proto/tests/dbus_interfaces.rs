@@ -110,6 +110,17 @@ fn code<T: std::fmt::Debug>(result: Result<T, Error>) -> Code {
     result.unwrap_err().code().unwrap()
 }
 
+/// Asserts that a call failed with `org.freedesktop.DBus.Error.Failed`: a
+/// value the service cannot send is the service's failure, not the caller's
+/// invalid argument (issue #43).
+fn assert_server_failure<T: std::fmt::Debug>(result: Result<T, Error>) {
+    match result.unwrap_err() {
+        // zbus maps the standard error name back to its fdo variant.
+        Error::ZBus(zbus::Error::FDO(e)) if matches!(*e, zbus::fdo::Error::Failed(_)) => {}
+        other => panic!("expected org.freedesktop.DBus.Error.Failed, got {other:?}"),
+    }
+}
+
 /// A dictionary with one unknown key.
 fn unknown_option() -> Dict {
     HashMap::from([("surprise".to_owned(), string_value("x"))])
@@ -300,7 +311,9 @@ impl Tasks1Service for TasksMock {
     }
 }
 
-struct TaskMock(Arc<Log>);
+/// A task object; with `true`, its `Plan` property is a plan over the
+/// document limit, which no service should hold (issue #43).
+struct TaskMock(Arc<Log>, bool);
 
 impl Task1Service for TaskMock {
     async fn task(&self) -> Result<Task, Error> {
@@ -308,6 +321,12 @@ impl Task1Service for TaskMock {
     }
 
     async fn plan(&self) -> Result<Option<Plan>, Error> {
+        if self.1 {
+            return Ok(Some(Plan {
+                summary: "x".repeat(atenia_proto::document::MAX_DOCUMENT_BYTES + 1),
+                ..plan()
+            }));
+        }
         Ok(Some(plan()))
     }
 
@@ -389,12 +408,20 @@ fn trace_event() -> TraceEvent {
 async fn tasks1_and_task1() {
     let log = Arc::new(Log::default());
     let task_object = task_path(&task_id()).unwrap();
+    let oversized_plan_object = task_path(&parent_id()).unwrap();
     let (server, client) = connect(|b| {
         b.serve_at(
             atenia_proto::dbus::tasks::ROOT_PATH,
             Tasks1Server::new(TasksMock(log.clone())),
         )
-        .serve_at(task_object.clone(), Task1Server::new(TaskMock(log.clone())))
+        .serve_at(
+            task_object.clone(),
+            Task1Server::new(TaskMock(log.clone(), false)),
+        )
+        .serve_at(
+            oversized_plan_object.clone(),
+            Task1Server::new(TaskMock(log.clone(), true)),
+        )
     })
     .await;
     assert_matches_xml(
@@ -501,6 +528,17 @@ async fn tasks1_and_task1() {
         Plan::from_json(&task.plan().await.unwrap()).unwrap(),
         plan()
     );
+    let oversized = Task1Proxy::builder(&client)
+        .path(oversized_plan_object.clone())
+        .cache_properties(CacheProperties::No)
+        .build()
+        .await
+        .unwrap();
+    // A property the service cannot send is its failure, too (issue #43).
+    match oversized.plan().await.unwrap_err() {
+        zbus::Error::FDO(e) if matches!(*e, zbus::fdo::Error::Failed(_)) => {}
+        other => panic!("expected org.freedesktop.DBus.Error.Failed, got {other:?}"),
+    }
     assert_eq!(task.grant_id().await.unwrap(), grant_id().as_str());
     let budget = task.budget().await.unwrap();
     assert_eq!(
@@ -547,13 +585,7 @@ async fn tasks1_and_task1() {
     let (events, next_seq): (Vec<WireTraceEvent>, u64) = task.get_trace(0, 50).await.unwrap();
     assert_eq!(next_seq, 0, "0 is the end of the trace");
     assert_eq!(TraceEvent::from_wire(&events[0]).unwrap(), trace_event());
-    // A value the service cannot send is the service's failure, not the
-    // caller's invalid argument (issue #43).
-    match task.get_trace(OVERSIZED_AFTER, 50).await.unwrap_err() {
-        // zbus maps the standard error name back to its fdo variant.
-        Error::ZBus(zbus::Error::FDO(e)) if matches!(*e, zbus::fdo::Error::Failed(_)) => {}
-        other => panic!("expected org.freedesktop.DBus.Error.Failed, got {other:?}"),
-    }
+    assert_server_failure(task.get_trace(OVERSIZED_AFTER, 50).await);
     let (mut mine, theirs) = fd_pair();
     task.export_trace(zbus::Fd::from(theirs)).await.unwrap();
     assert_eq!(read_exact(&mut mine, 10), "{\"seq\":1}\n");
@@ -774,6 +806,11 @@ async fn decisions1_and_decision1() {
 
 struct CapsMock(Arc<Log>);
 
+/// The grant for which [`CapsMock`] returns a grant over the document limit.
+fn oversized_grant_id() -> GrantId {
+    GrantId::parse("01jdq3v6m8x9k2c4t7w0yzab5z").unwrap()
+}
+
 fn allow_response() -> CheckResponse {
     CheckResponse {
         verdict: Verdict::Allow { exact_match: false },
@@ -869,6 +906,14 @@ impl Capabilities1Service for CapsMock {
     async fn get(&self, _: Caller, grant: GrantId) -> Result<Grant, Error> {
         if grant == grant_id() {
             Ok(common::grant())
+        } else if grant == oversized_grant_id() {
+            // A grant whose document is over the limit, which no service
+            // should hold (issue #43): each preapproved call is more than
+            // 100 bytes of JSON.
+            let mut grant = common::grant();
+            let call = grant.preapproved[0].clone();
+            grant.preapproved = vec![call; atenia_proto::document::MAX_DOCUMENT_BYTES / 100];
+            Ok(grant)
         } else {
             Err(Error::AccessDenied("not the owner".into()))
         }
@@ -1083,6 +1128,7 @@ async fn capabilities1() {
         grant()
     );
     assert_eq!(code(caps.get(task_id().as_str()).await), Code::AccessDenied);
+    assert_server_failure(caps.get(oversized_grant_id().as_str()).await);
     let (grants, next) = caps.list("", 0).await.unwrap();
     assert_eq!(next, "");
     assert_eq!(
@@ -1151,6 +1197,12 @@ async fn capabilities1() {
 
 struct RouterMock(Arc<Log>);
 
+/// The call for which [`RouterMock`] returns a routing decision over the
+/// document limit.
+fn oversized_call_id() -> CallId {
+    CallId::parse("01jdq3v6m8x9k2c4t7w0yzab5z").unwrap()
+}
+
 impl Router1Service for RouterMock {
     async fn complete(
         &self,
@@ -1171,7 +1223,19 @@ impl Router1Service for RouterMock {
         Ok(())
     }
 
-    async fn get_routing_decision(&self, _: Caller, _: CallId) -> Result<RoutingDecision, Error> {
+    async fn get_routing_decision(
+        &self,
+        _: Caller,
+        call: CallId,
+    ) -> Result<RoutingDecision, Error> {
+        if call == oversized_call_id() {
+            // A decision over the document limit, which no service should
+            // hold (issue #43).
+            return Ok(RoutingDecision {
+                rule: "x".repeat(atenia_proto::document::MAX_DOCUMENT_BYTES + 1),
+                ..routing_decision()
+            });
+        }
         Ok(routing_decision())
     }
 
@@ -1297,6 +1361,11 @@ async fn router1() {
         )
         .unwrap(),
         routing_decision()
+    );
+    assert_server_failure(
+        router
+            .get_routing_decision(oversized_call_id().as_str())
+            .await,
     );
     assert_eq!(
         router.list_providers().await.unwrap(),

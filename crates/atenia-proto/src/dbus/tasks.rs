@@ -14,12 +14,12 @@ use zbus::object_server::SignalEmitter;
 use zbus::{OwnedObjectPath, interface, proxy};
 
 use super::{
-    Caller, Dict, Page, dict_value, item_path, owned_value, parse_arg, parse_list, string_value,
-    unknown_key,
+    Caller, Dict, Page, dict_value, item_path, owned_value, parse_arg, parse_list, server_failure,
+    string_value, unknown_key,
 };
 use crate::capability::{Budget, Usage};
 use crate::catalog::Error;
-use crate::document::{Document, DocumentError};
+use crate::document::Document;
 use crate::id::{DecisionId, TaskId};
 use crate::routing::PrivacyMode;
 use crate::task::{Plan, Task, TaskClass, TaskState};
@@ -313,15 +313,6 @@ pub trait Tasks1 {
     /// `WaitingCount` property.
     #[zbus(property)]
     fn waiting_count(&self) -> zbus::Result<u32>;
-}
-
-/// The error for a stored value the server cannot write back to the wire.
-///
-/// The service produced the value, so the failure is the server's and is
-/// answered `org.freedesktop.DBus.Error.Failed`, never `InvalidArgument`,
-/// which would blame the caller (issue #43).
-fn server_failure(e: &DocumentError) -> Error {
-    zbus::fdo::Error::Failed(format!("the service holds a value it cannot send: {e}")).into()
 }
 
 /// The options of `Task1.Undo`.

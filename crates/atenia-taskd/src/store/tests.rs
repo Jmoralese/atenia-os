@@ -470,6 +470,66 @@ fn an_oversized_payload_is_replaced_by_a_note_naming_its_size() {
     assert!(!text.contains("SECRET-CONTENT"));
 }
 
+/// A stored value that does not parse is reported, in the error that taskd
+/// logs and in the D-Bus error built from it, without any of its text
+/// (ADR-0016, issue #41): `serde_json` and `atenia_proto` quote what they
+/// refuse.
+#[test]
+fn a_stored_value_that_does_not_parse_is_reported_without_its_text() {
+    const MARKER: &str = "PRIVATE-MARKER-5d1c";
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = open(dir.path());
+    let ids = IdGenerator::new();
+    let id = insert(&mut store, &ids);
+    drive(&mut store, &id, &TO_RUNNING[..2]);
+    store
+        .append(&id, TraceSource::Agent, &note("fine"), ts(20))
+        .unwrap();
+    let d = pending_decision(&ids, &id);
+    store.insert_decision(&d, ts(25)).unwrap();
+
+    let assert_without_text = |result: Result<(), StoreError>, what: &str| {
+        let e = result.unwrap_err();
+        assert!(
+            matches!(&e, StoreError::Corrupt { what: w, .. } if *w == what),
+            "{e:?}"
+        );
+        let logged = e.to_string();
+        let debug = format!("{e:?}");
+        let replied = atenia_proto::Error::from(e).to_string();
+        for shown in [&logged, &debug, &replied] {
+            assert!(!shown.contains(MARKER), "content in {shown:?}");
+        }
+        assert!(logged.contains(what), "{logged}");
+    };
+    let set = |sql: &str, value: &str| {
+        store.conn.execute(sql, [value]).unwrap();
+    };
+
+    // A member the schema does not define: serde names it.
+    let payload = note("fine").to_json().unwrap();
+    set(
+        "UPDATE trace SET payload = ?1 WHERE kind = 'note'",
+        &format!(r#"{{"{MARKER}":1,{}"#, &payload[1..]),
+    );
+    assert_without_text(store.trace_page(&id, 0, 10).map(|_| ()), "trace payload");
+    // A schema this taskd does not know: atenia-proto quotes it.
+    set(
+        "UPDATE trace SET payload = ?1 WHERE kind = 'note'",
+        &format!(r#"{{"schema":"{MARKER}","text":"fine"}}"#),
+    );
+    assert_without_text(store.trace_page(&id, 0, 10).map(|_| ()), "trace payload");
+    // A string where the type wants an object: serde quotes the string.
+    set(
+        "UPDATE decisions SET document = ?1",
+        &format!(r#""{MARKER}""#),
+    );
+    assert_without_text(store.decision(&d.id).map(|_| ()), "decision");
+    // A stored enumeration that is not one: its parser quotes it.
+    set("UPDATE tasks SET state = ?1", MARKER);
+    assert_without_text(store.task(&id).map(|_| ()), "task state");
+}
+
 #[test]
 fn the_trace_limit_fails_the_task_and_still_records_how_it_ended() {
     let dir = tempfile::tempdir().unwrap();

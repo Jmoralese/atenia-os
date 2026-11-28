@@ -12,8 +12,8 @@ use serde_json::value::RawValue;
 
 use super::tasks::{load, transition_in};
 use super::{
-    Store, StoreError, Transition, parse_stored, read_count, read_time, sql_after_seq, sql_count,
-    sql_time,
+    Flaw, Store, StoreError, Transition, parse_stored, read_count, read_time, sql_after_seq,
+    sql_count, sql_time,
 };
 
 /// Most payload bytes in one `GetTrace` page, besides its first event, so a
@@ -97,7 +97,8 @@ fn write(conn: &Connection, id: &TaskId, e: &Encoded, now: Timestamp) -> Result<
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
     let seq = read_count(last_seq, "sequence number")? + 1;
-    let bytes = u64::try_from(e.text.len()).map_err(|err| StoreError::corrupt("size", &err))?;
+    let bytes =
+        u64::try_from(e.text.len()).map_err(|_| StoreError::corrupt("size", Flaw::Value))?;
     let stored = read_count(stored, "stored bytes")?.saturating_add(bytes);
     conn.execute(
         "INSERT INTO trace (task_id, seq, at, source, kind, payload) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
