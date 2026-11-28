@@ -110,6 +110,11 @@ Providers are the configuration directory `providers`: one
 (`crates/atenia-proto/src/model.rs`): `schema`, `adapter`
 (`openai-compatible` or `anthropic`), an `https://` `base_url`, `models`, and a
 dated price table. A definition that is not valid is left out and logged.
+The `base_url` is `https://host[:port][/path]` with no user information, query
+or fragment; the host is an ASCII DNS name whose last label is not a number,
+a dotted-decimal IPv4 address or a bracketed IPv6 address. Other numeric
+spellings such as `0x7f.0.0.1` or `2130706433` are refused, because the
+resolver would read them as an address.
 `Router1.AddProvider` writes the person's layer (mode `0600`);
 `Router1.RemoveProvider` deletes that file, or masks a provider a lower layer
 defines with an empty file.

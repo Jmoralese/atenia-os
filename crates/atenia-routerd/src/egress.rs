@@ -19,8 +19,9 @@ pub struct UrlError(&'static str);
 
 /// A provider's base URL: `https://host[:port][/path]`, nothing else.
 ///
-/// The host is a DNS name of letters, digits and hyphens (lower-cased), an
-/// IPv4 address or a bracketed IPv6 address. There is no user information,
+/// The host is a DNS name of letters, digits and hyphens (lower-cased) whose
+/// last label is not a number, a dotted-decimal IPv4 address or a bracketed
+/// IPv6 address. There is no user information,
 /// query or fragment, and the path has only unreserved characters and `/`,
 /// with no empty, `.` or `..` segment. A trailing `/` is removed. Non-ASCII
 /// names are refused rather than converted, so what the person configured is
@@ -163,13 +164,18 @@ fn split_port(authority: &str) -> Result<(String, u16), UrlError> {
 }
 
 /// Letters, digits and hyphens, labels of 1 to 63 that do not start or end
-/// with a hyphen, at most 253 in all, and not all digits (that would be a
-/// malformed IPv4 address).
+/// with a hyphen, at most 253 in all, and a last label that is not a number.
+///
+/// The last-label rule is the WHATWG URL Standard's "ends in a number"
+/// check. `inet_aton` (behind `getaddrinfo`) reads a host whose parts are
+/// all numbers, decimal, octal (leading `0`) or hexadecimal (`0x`), as an
+/// IPv4 address, so `0x7f.0.0.1`, `0x7f000001` and `010.0.0.1` all reach
+/// 127.0.0.1 or 8.0.0.1 although none is a dotted-decimal address. Every
+/// such host ends in a number, so refusing those leaves only names the
+/// resolver looks up in DNS.
 fn is_dns_name(host: &str) -> bool {
     host.len() <= 253
-        && !host
-            .split('.')
-            .all(|l| l.bytes().all(|b| b.is_ascii_digit()))
+        && host.rsplit('.').next().is_some_and(|last| !is_number(last))
         && host.split('.').all(|label| {
             !label.is_empty()
                 && label.len() <= 63
@@ -179,6 +185,15 @@ fn is_dns_name(host: &str) -> bool {
                     .bytes()
                     .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
         })
+}
+
+/// Whether a lower-cased label is an IPv4 number part: decimal or octal
+/// digits, or `0x` followed by hexadecimal digits (none is `0` to WHATWG).
+fn is_number(label: &str) -> bool {
+    match label.strip_prefix("0x") {
+        Some(hex) => hex.bytes().all(|b| b.is_ascii_hexdigit()),
+        None => !label.is_empty() && label.bytes().all(|b| b.is_ascii_digit()),
+    }
 }
 
 /// Why the gate refused a connection.
@@ -267,6 +282,17 @@ mod tests {
         let u = BaseUrl::parse("https://[2001:db8::1]:444").unwrap();
         assert_eq!(u.to_string(), "https://[2001:db8::1]:444");
         assert!(BaseUrl::parse("https://192.0.2.1").is_ok());
+        // Numbers elsewhere in a name are fine: only the last label decides
+        // whether the resolver reads the host as an address.
+        for good in [
+            "https://0x7f.example.org",
+            "https://api.0xabc.example",
+            "https://1.2.3.example",
+            "https://api.example.0xg",
+            "https://api.example.0x1-net",
+        ] {
+            assert!(BaseUrl::parse(good).is_ok(), "{good}");
+        }
 
         for bad in [
             "http://api.example.org",
@@ -285,6 +311,12 @@ mod tests {
             "https://bücher.example",
             "https://api_example.org",
             "https://999.1.1.1",
+            "https://api.example.123",
+            "https://api.example.0x1f",
+            "https://API.EXAMPLE.0X1F",
+            "https://0x",
+            "https://2130706433",
+            "https://0177.0.0.1",
             "https://[::1",
             "https://[::1]x",
             "HTTPS://api.example.org",
