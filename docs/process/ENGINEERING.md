@@ -73,6 +73,6 @@ Docker and `/dev/kvm`).
 
 ## Areas that always need the security auditor
 
-`atenia-capd`, `atenia-toolhost`, sandboxing, taint tracking, `atenia-agent`,
+`atenia-capd`, `atenia-toolhost`, `atenia-egress`, sandboxing, taint tracking, `atenia-agent`,
 `atenia-routerd` (secrets and outbound data), built-in tools, the installer,
 package signing, and anything that runs as root.
