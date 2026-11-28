@@ -1,13 +1,42 @@
 //! Shared foundations for the AtenIA OS components.
 //!
 //! Every daemon and tool of AtenIA OS depends on this crate for what they all
-//! need in the same way. Today it only defines the directory name used under
-//! the FHS and XDG base directories; layered configuration, path helpers,
-//! logging setup and credentials are added by later tasks.
+//! need in the same way:
+//!
+//! * [`paths`]: the FHS directories of the system and the XDG base directories
+//!   of the person, with the fallbacks of the XDG Base Directory Specification.
+//! * [`config`]: TOML configuration in three layers, vendor
+//!   (`/usr/share/atenia`), administrator (`/etc/atenia`) and user
+//!   (`$XDG_CONFIG_HOME/atenia`), read into typed structs, with errors that
+//!   name the file and the key.
+//! * [`logging`]: `tracing` set up to write to the systemd journal in
+//!   production and readable text on standard error in development.
+//! * [`notify`]: the `sd_notify` protocol, for readiness, status and the
+//!   watchdog of `Type=notify` services.
+//! * [`credentials`]: secrets that systemd passes to a service in
+//!   `$CREDENTIALS_DIRECTORY`, held in a type that redacts itself in `Debug`
+//!   and zeroes its memory on drop.
+//!
+//! Functions that read the environment come in two forms: `from_env` reads the
+//! process environment, and `from_lookup` takes a function from a variable name
+//! to its value, so that callers and tests can supply an environment without
+//! changing the process's own (which is `unsafe` in Rust 2024).
+
+pub mod config;
+pub mod credentials;
+pub mod logging;
+pub mod notify;
+pub mod paths;
 
 /// Name of the directory AtenIA OS uses under each FHS and XDG base directory,
 /// for example `/etc/atenia`, `/var/lib/atenia` or `$XDG_STATE_HOME/atenia`.
 pub const DIR_NAME: &str = "atenia";
+
+/// Reads one variable of the process environment, for the `from_env`
+/// constructors of this crate.
+fn process_env(name: &str) -> Option<std::ffi::OsString> {
+    std::env::var_os(name)
+}
 
 #[cfg(test)]
 mod tests {
