@@ -1,0 +1,58 @@
+name: RFC proposal
+description: Start the discussion of a large change before writing the full RFC.
+title: "rfc: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        An RFC is needed for a new component, service, D-Bus interface or tool protocol, for
+        changes to the security model, for changes that break users or the on-disk format,
+        and for changes to governance, licensing or the Code of Conduct.
+
+        This issue checks interest and scope. If it goes ahead, the full RFC is a pull
+        request adding `docs/rfc/NNNN-short-title.md`. The process is in GOVERNANCE.md.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: One paragraph describing the change.
+    validations:
+      required: true
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Motivation
+      description: The problem this solves and who has it.
+    validations:
+      required: true
+  - type: textarea
+    id: design
+    attributes:
+      label: Outline of the design
+      description: The main idea, the components and interfaces it touches, and how it follows Linux conventions.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other designs and why this one is preferred.
+    validations:
+      required: true
+  - type: textarea
+    id: security
+    attributes:
+      label: Security and privacy impact
+      description: Effect on grants, sandboxing, taint labels, decisions, the audit log or personal data.
+    validations:
+      required: true
+  - type: textarea
+    id: compatibility
+    attributes:
+      label: Compatibility and migration
+      description: What breaks, for whom, and how they move to the new behaviour.
+  - type: textarea
+    id: questions
+    attributes:
+      label: Open questions
