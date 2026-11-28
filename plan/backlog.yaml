@@ -208,7 +208,8 @@ tasks:
 
   - id: T009
     title: CI on main — packages, ISO and boot test
-    status: in_progress
+    status: done
+    note: "PR #61; Main red at cfcdf2b (history-keys gaps, #80)"
     phase: F0
     role: integrator
     area: [.github/workflows/main.yml]
@@ -270,6 +271,7 @@ tasks:
   - id: T012
     title: atenia-taskd — store, lifecycle, D-Bus service
     status: in_progress
+    note: "PR #60 open; fix round in progress"
     phase: F1
     role: implementer
     area: [crates/atenia-taskd, data/systemd/user/atenia-taskd.service]
@@ -324,7 +326,7 @@ tasks:
 
   - id: T015
     title: atenia-routerd — providers and routing policy
-    status: in_progress
+    status: done
     phase: F1
     role: implementer
     area: [crates/atenia-routerd, data/systemd/user/atenia-routerd.service]
@@ -405,7 +407,7 @@ tasks:
   # ---------------------------------------------------------------- F2 tools and security
   - id: T019
     title: atenia-capd — capability broker
-    status: in_progress
+    status: done
     phase: F2
     role: implementer
     area: [crates/atenia-capd, data/systemd/system/atenia-capd.service, data/polkit, data/dbus/system]
@@ -709,7 +711,7 @@ tasks:
 
   - id: T038
     title: Run AtenIA OS in a VM from Windows (WSL2) and other hypervisors
-    status: in_progress
+    status: done
     phase: F5
     role: integrator
     area: [scripts/run-vm.sh, docs/user/virtual-machines.md]
