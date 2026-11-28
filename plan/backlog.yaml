@@ -348,6 +348,7 @@ tasks:
 
   - id: T016
     title: atenia-llm — local model service and hardware tiers
+    status: in_progress
     phase: F1
     role: integrator
     area: [packaging/arch/llama-cpp, data/systemd/system/atenia-llm.service, crates/atenia-ctl/src/model, data/models]
@@ -427,6 +428,7 @@ tasks:
 
   - id: T020
     title: atenia-toolhost — MCP host and sandbox
+    status: in_progress
     phase: F2
     role: implementer
     area: [crates/atenia-toolhost, data/tools]
@@ -565,6 +567,7 @@ tasks:
   # ---------------------------------------------------------------- F4 desktop
   - id: T028
     title: Graphical session — labwc, greetd, session target
+    status: in_progress
     phase: F4
     role: integrator
     area: [packaging/arch/atenia-session, data/session, iso/airootfs/etc/greetd]

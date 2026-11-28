@@ -6,7 +6,7 @@ Repository private until Javier says "launch".
 ## Now
 
 - Phase: F0 foundations.
-- Wave: 5 pending: paused at 90 % of the 5-hour window until 23:30.
+- Wave: 5 (T012 resumed, T016 local model, T020 toolhost, T028 graphical session).
 
 ## How the loop works
 
