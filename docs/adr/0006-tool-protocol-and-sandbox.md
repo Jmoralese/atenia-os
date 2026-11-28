@@ -139,6 +139,14 @@ has the grant's paths mounted. The launch is:
    bind (read-only or read-write) for each grant path the tool's actions can use.
    Nothing from `/run`, `$XDG_RUNTIME_DIR` or the rest of `/home` is visible,
    except the tool's own egress socket when `network = "proxy"` (step 4).
+   * Before generating the arguments, the toolhost opens each grant root it will
+     bind with `O_PATH | O_NOFOLLOW` (`RESOLVE_NO_SYMLINKS` from `/`) and checks
+     that its `(st_dev, st_ino)` equals the identity recorded in the grant
+     (ADR-0005); otherwise the tool is not started and the call fails.
+   * Protected paths below a bound root (ADR-0005), already masked in the tools
+     unit (ADR-0004), are masked again in the sandbox (`--tmpfs` followed by
+     `--remount-ro`, so a write there fails instead of vanishing) and their
+     ancestors are binds of themselves, as in the unit.
    bubblewrap is "not a complete, ready-made sandbox": the protection "is
    entirely determined by the arguments passed" [bwrap], which is why the
    arguments are generated from the grant by one audited function in the
@@ -150,7 +158,12 @@ has the grant's paths mounted. The launch is:
    asks to filter when using `--new-session`).
 3. **Landlock**, applied by a small launcher (`/usr/lib/atenia/atenia-sandbox-exec`)
    inside the bubblewrap namespace immediately before `exec` of the tool:
-   * file-system rules equal to the binds, with the exact access rights per path;
+   * file-system rules equal to the binds, with the exact access rights per path.
+     The launcher opens each rule's directory with `O_PATH | O_NOFOLLOW` and
+     checks its `(st_dev, st_ino)` against the grant's identity before adding
+     the rule, and aborts on a mismatch or if a protected path below it is
+     accessible, so the rules are attached to the directories the person
+     approved;
    * network rules (ABI 4 or later): no TCP `bind`; TCP `connect` only to the
      local proxy port when `network = "proxy"`;
    * scoping (ABI 6 or later): `LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET` and
@@ -230,6 +243,10 @@ seccomp shrinks the kernel attack surface. Each one covers a mistake in another.
   bytes, including for inputs with duplicate keys (rejected before) and number
   edge cases.
 * T020: VM scenario with the test tool proves the sandbox inside the real system.
+* T020: a grant root replaced by a symbolic link to `$XDG_RUNTIME_DIR`, to
+  removable media or to `~` after the grant was issued: no tool sandbox starts
+  with it bound; a test tool in a task granted `~` cannot write
+  `~/.config/systemd/user/`, `$XDG_STATE_HOME/atenia/` or memd's store.
 * T025: malformed MCP messages, oversized messages, symlink and `/proc` escapes.
 
 ## Pros and Cons of the Options

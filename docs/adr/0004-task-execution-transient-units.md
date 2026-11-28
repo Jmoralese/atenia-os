@@ -193,7 +193,7 @@ Per service:
 | Setting | Agent | Tools | Egress |
 |---|---|---|---|
 | Network | `PrivateNetwork=yes`, `RestrictAddressFamilies=none` | `PrivateNetwork=yes` **always**, `RestrictAddressFamilies=AF_UNIX` | host network namespace, `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`; Landlock TCP `connect` only to port 53 and the grant's ports, no TCP `bind` |
-| Home | empty tmpfs | empty tmpfs plus `BindPaths=` / `BindReadOnlyPaths=` for exactly the paths in the grant | empty tmpfs |
+| Home | empty tmpfs | empty tmpfs plus `BindPaths=` / `BindReadOnlyPaths=` for exactly the grant's roots, resolved without links (ADR-0005), with protected paths masked (below) | empty tmpfs |
 | Bound back into `/run` | nothing | `%t/atenia/egress/<id>/` at `/run/atenia-egress` (only with host scopes) | `%t/atenia/egress/<id>/` at `/run/atenia-egress`; `/run/systemd/resolve/stub-resolv.conf` read-only |
 | Namespaces | `RestrictNamespaces=yes` | user, mount, pid, net, ipc, uts, cgroup allowed (bubblewrap needs them) | `RestrictNamespaces=yes` |
 | System calls | `SystemCallFilter=@system-service` | `@system-service @mount`, tuned by T020 | `@system-service` |
@@ -214,6 +214,45 @@ Per service:
   filtering (no loopback, private or link-local destinations except the
   configured resolver) is done by the proxy itself (ADR-0006), because
   `IPAddressDeny=` is not available to unprivileged user managers.
+
+**The grant's paths in the tools unit.** systemd resolves a `BindPaths=` source
+when the unit starts, following links. The names taskd passes have no link
+components (ADR-0005 resolves and refuses them), but a component could be
+swapped for a link between taskd's check and the start. So
+`atenia-sandbox-exec`, before it applies Landlock and runs the toolhost, opens
+each bound root inside the unit with `O_PATH | O_NOFOLLOW` (and
+`RESOLVE_NO_SYMLINKS` from `/`) and compares its `(st_dev, st_ino)` with the
+identity recorded in the grant. A bind mount shows the device and inode of its
+source, so any mismatch means something else was bound; the unit then exits
+with a catalog code and taskd fails the task. Nothing in the unit runs before
+this check.
+
+**Protected paths** (ADR-0005) below a grant root are removed from the unit's
+view, because Landlock cannot carve exceptions out of a hierarchy it allows:
+
+1. taskd creates each missing protected **directory** with mode `0700` before
+   starting the unit (the XDG base directories are created the same way when
+   missing [xdg-basedir]), so that every one exists and can be masked;
+2. each existing protected path below a root is masked with
+   `InaccessiblePaths=`†;
+3. every directory between a root and a masked path is made a mount point of the
+   unit (a `BindPaths=` of itself). Linux refuses to rename or remove a mount
+   point (`EBUSY` [rename2] [rmdir2]); a plain directory that only contains a
+   mount point has no such protection, and renaming it would carry the mask away
+   and let a tool create a fresh `~/.config/systemd/user/`;
+4. a root that directly contains the name of a protected **file** that does not
+   exist yet (in practice, a grant on the home directory, which holds the shell
+   start-up files) is not bound itself. A mount needs an existing target, and
+   creating an empty start-up file changes how shells start: bash reads only the
+   first of `~/.bash_profile`, `~/.bash_login` and `~/.profile` that exists
+   [bash]. The unit instead gets a read-only empty directory at that root with a
+   bind of each existing entry that is not protected. taskd resolves each entry
+   like a root and the identity check above covers each one. The task can work
+   inside those entries but cannot create entries directly in the root; the
+   `grant` decision says so.
+
+`atenia-sandbox-exec` also checks, before running the toolhost, that each
+masked path is inaccessible, and exits otherwise.
 
 ### Lifecycle
 
@@ -286,6 +325,16 @@ Per service:
 * T013: writing to any `cgroup.procs` from each unit fails, and bubblewrap
   inside the tools unit cannot remount `/sys/fs/cgroup` read-write or unmount
   what hides it.
+* T013: a grant on a path whose component is a symbolic link to
+  `$XDG_RUNTIME_DIR`, to removable media under `/run/media` or to `~` is
+  refused and no unit starts with that target bound; a grant root replaced by a
+  link (or by another directory) after the decision makes the tools unit exit
+  before the toolhost runs.
+* T013: in a task granted `~`, the tools unit cannot see
+  `$XDG_STATE_HOME/atenia/`, `$XDG_DATA_HOME/atenia/`, `$XDG_CONFIG_HOME/atenia/`
+  or `~/.config/systemd/user/`, cannot rename `~/.config`, `~/.local` or
+  `~/.local/share` (`EBUSY`), and cannot create `~/.bashrc` or
+  `~/.bash_profile`.
 * T013 records `systemctl --version` of the pinned systemd (257 or later is
   required) and `systemd-analyze --user security` for each service in its pull
   request.
@@ -368,6 +417,19 @@ source on its main branch):
   <https://man7.org/linux/man-pages/man7/mount_namespaces.7.html>
 * [bwrap] bubblewrap README ("this has been removed" about setuid mode):
   <https://github.com/containers/bubblewrap>
+* [rename2] `rename(2)`, `EBUSY` ("in use by the system (for example as a mount
+  point)"; POSIX allows but does not require the error, so T013 tests it on
+  Linux): <https://man7.org/linux/man-pages/man2/rename.2.html>
+* [rmdir2] `rmdir(2)`, `EBUSY` ("On Linux, this means path is currently used as
+  a mount point or is the root directory of the calling process"):
+  <https://man7.org/linux/man-pages/man2/rmdir.2.html>
+* [bash] Bash Reference Manual, "Bash Startup Files" (a login shell "looks for
+  ~/.bash_profile, ~/.bash_login, and ~/.profile, in that order" and reads the
+  first that exists):
+  <https://www.gnu.org/software/bash/manual/html_node/Bash-Startup-Files.html>
+* [xdg-basedir] XDG Base Directory Specification (a missing destination
+  directory: "an attempt should be made to create it with permission `0700`"):
+  <https://specifications.freedesktop.org/basedir/latest/>
 
 **To verify in T013:** that Arch's `user@.service` keeps the upstream `Delegate=`
 line; that the pinned systemd is 257 or later and applies every † setting in the
@@ -375,5 +437,8 @@ user manager; whether it honours `ProtectControlGroups=strict` there (the
 documentation and the source disagree); that nested user namespaces (bubblewrap
 inside a unit with implicit `PrivateUsers=`) work with the chosen system-call
 filter; that a Landlock domain without file-system rules still restricts ptrace
-access and does not block bubblewrap's mounts; and that `PrivatePIDs=` works
-together with `TemporaryFileSystem=/run`.
+access and does not block bubblewrap's mounts; that `PrivatePIDs=` works
+together with `TemporaryFileSystem=/run`; and that, in the user manager,
+`InaccessiblePaths=` masks and self-`BindPaths=` of their ancestors apply in the
+order the protected-path rules need, and the masks carry into bubblewrap's
+binds.

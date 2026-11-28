@@ -38,13 +38,13 @@ by digest, and lock Rust dependencies**.
 
 | Input | Pin | Where |
 |---|---|---|
-| Arch repositories (`core`, `extra`, `multilib` if used) for the container and the ISO | One date `YYYY/MM/DD` on `https://archive.archlinux.org/repos/<date>/$repo/os/$arch` | `ARCH_ARCHIVE_DATE` in `tools/dev-container/pins.env` (T004); the ISO's `pacman.conf` is generated from it (T006) |
-| Base image | `archlinux:base-devel-YYYYMMDD.0.NNNNNN` **and** its `sha256` digest | same `pins.env` |
+| Arch repositories (`core`, `extra`, `multilib` if used) for the container and the ISO | One date `YYYY/MM/DD` on `https://archive.archlinux.org/repos/<date>/$repo/os/$arch` | The `ARCHIVE_DATE` build argument's default in `tools/dev-container/Dockerfile` (T004). The ISO's `pacman.conf` takes its date from the same place (T006); it must not introduce a second copy |
+| Base image | `archlinux:base-devel-YYYYMMDD.0.NNNNNN` **and** its `sha256` digest | The `ARCH_IMAGE` build argument's default in the same `Dockerfile`, as `<tag>@sha256:<digest>` (T004) |
 | Rust toolchain | exact version | `rust-toolchain.toml` (ADR-0002) |
 | Rust dependencies | `Cargo.lock`, builds with `--locked` | repository root |
 | Upstream sources we package (llama.cpp and others) | release tag and SHA-256 in the `PKGBUILD` | `packaging/` |
 | GitHub Actions | commit SHA | workflows (T005, T009) |
-| Timestamps | `SOURCE_DATE_EPOCH` = commit time of `HEAD` | set by `scripts/dev.sh` |
+| Timestamps | `SOURCE_DATE_EPOCH` = commit time of `HEAD` | to be set by the ISO build in `scripts/dev.sh` (T006); T004's `scripts/dev.sh` does not set it yet |
 
 * The Archive keeps dated snapshots of the official repositories; pointing
   `Server=` at a dated path makes pacman install exactly that day's packages

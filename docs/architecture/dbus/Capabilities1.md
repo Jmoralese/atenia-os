@@ -44,8 +44,13 @@ expiry at 24 h, applies the administrator's limits from `/etc/atenia/capd.toml`,
 assigns the grant ID, and computes each preapproved call's digest itself.
 
 * Allowed: taskd.
-* A privileged scope (any entry in `scope.privileged`, or a path outside the
-  owner's home that the administrator has not allowed) requires polkit action
+* Every scope path carries the `dev`, `ino` and `mount_id` taskd recorded when
+  it resolved the path without following links (ADR-0005); a path without them
+  is `InvalidArgument`. A path equal to or below a never-grantable protected
+  path (AtenIA's own XDG directories, `~/.snapshots`) is `PolicyDenied`.
+* A privileged scope (any entry in `scope.privileged`, a path outside the
+  owner's home that the administrator has not allowed, or a path equal to or
+  below another protected path) requires polkit action
   `org.atenia.capabilities.grant-privileged` (default `auth_admin_keep`) for
   the caller's `system-bus-name`. The option `interactive` `b` lets polkit ask
   for authentication; without it, missing authorization fails at once.
@@ -73,7 +78,7 @@ Evaluates one call (ADR-0005, rules 1 to 7).
   arguments (ADR-0012). Only taskd may call `Check` for tool calls, so labels
   never come from a component inside the task.
 * `verdict`: `allow`, `deny` or `needs_decision`. `reason`: catalog code for
-  `deny` (`out_of_scope`, `budget_exhausted`, `expired`, ...). `reasons`: codes
+  `deny` (`out_of_scope`, `protected_path`, `budget_exhausted`, `expired`, ...). `reasons`: codes
   for `needs_decision` (`irreversible`, `private_egress`). `check_id`
   identifies the audit record and, for `needs_decision`, the pending call.
 * `journal_paths`: on `allow` of a `reversible_if_undo` call covered by the

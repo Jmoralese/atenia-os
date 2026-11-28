@@ -17,7 +17,7 @@ when it concerns an action, a **binding** to the exact call it would allow
 | `grant` | A task's plan and proposed grant are ready. | taskd asks capd to issue the grant; the task starts. |
 | `action` | capd answered `NeedsDecision` for a call (irreversible, or private egress from untrusted context, ADR-0012). | taskd calls `Capabilities1.RecordApproval` with that verdict's `check_id`; capd allows the call with the bound digest once. |
 | `escalation` | routerd would send private content to a remote provider under `prefer-local` (ADR-0007). | That one call may go to the named provider. |
-| `undo_conflict` | Undo found files changed after the task (ADR-0009). | The chosen option applies to the listed files. |
+| `undo_conflict` | Undo found paths it must not restore silently (ADR-0009): a path the task wrote that someone else also changed (before the task's first write to it, between its writes, after its last write, or after the task ended); a path that changed during the task but that no call of the task wrote (an unknown writer); or a path whose parent is now a symbolic link or a mount point. Each path is listed with the reason and when it was detected. | The chosen option (keep current, restore the pre-task state, or skip) applies to the listed paths. |
 
 ## States
 

@@ -62,11 +62,16 @@ The agent asks for a tool call. taskd:
 
 1. sets the arguments' labels to the current context label (ADR-0012);
 2. calls `Capabilities1.Check` itself with those labels;
-3. on `allow`, journals `journal_paths` if any (ADR-0009), tells the egress
-   proxy that a call to this tool is in flight (if the tool has network), and
-   forwards `check_id` and the **canonical arguments** capd returned to
-   `ToolHost1.Call`; for `atenia.memory` it calls `Memory1` instead (T027);
-4. labels the result from the manifest, appends it to the context and the trace,
+3. on `allow`, records the before state of every path the call writes, creates
+   or deletes in the task's write record and journals `journal_paths` if any
+   (ADR-0009; a path that no longer resolves beneath its root without links
+   fails the call with `undo_unavailable` when its coverage depended on it),
+   tells the egress proxy that a call to this tool is in flight (if the tool has
+   network), and forwards `check_id` and the **canonical arguments** capd
+   returned to `ToolHost1.Call`; for `atenia.memory` it calls `Memory1` instead
+   (T027);
+4. when the call returns, records the after state of the same paths;
+5. labels the result from the manifest, appends it to the context and the trace,
    and returns:
 
 * `outcome` `ok` or `tool_error`: `result_json` holds the MCP result (with

@@ -108,9 +108,14 @@ Installed systems use btrfs with subvolumes `@` (root), `@home`, one subvolume
 per person's home (`@home/<user>`), `@snapshots`, and `@var_log` and
 `@var_cache_pkg` excluded from root snapshots (ADR-0009). Before a task with
 write access runs, snapper takes a pre snapshot of the affected config
-(`home-<user>` or `root`), and a post snapshot when it ends. Undo restores only
-the files the task changed, and stops with a decision if the person changed them
-since. Where btrfs is not available (the live ISO, ext4), taskd keeps an undo
+(`home-<user>` or `root`), and a post snapshot when it ends. taskd keeps a write
+record of every path the task's calls write, hashed before and after each call.
+Undo restores only paths whose whole history in that record is the task's own;
+a path that someone else also changed (before, during or after the task), a
+path that changed during the task without any call of the task writing it, and
+a path whose parent is now a link or a mount point are listed in a decision
+instead of being restored. Undo never follows links the task left behind.
+Where btrfs is not available (the live ISO, ext4), taskd keeps an undo
 journal (copy before write, outside every task unit) with a size limit, for
 actions whose manifest declares they change only the paths they name; what
 cannot be undone is treated as irreversible. `atenia-ctl task undo <id>` reverts a task.
@@ -121,7 +126,12 @@ The full threat model lives in `docs/security/THREAT_MODEL.md` (T003). In short:
 
 - **Grants** (ADR-0005): default deny, never widened, checked per call by capd
   outside the user's trust domain; a task cannot issue or approve anything, and
-  each approval allows its exact call once.
+  each approval allows its exact call once. Grant paths are resolved without
+  following links, and protected paths (AtenIA's own state, the home's
+  snapshots, and places where a write becomes code that runs at login) are
+  masked from every task even under a grant on the home directory. AtenIA's
+  own state and the snapshots can never be granted; the others only with
+  administrator approval, and every write there needs a decision.
 - **Containment** (ADR-0004, ADR-0006): the agent has no file, network, bus or
   process access; tools see only the grant's paths, and reach only their granted
   hosts through the egress proxy during their own calls, under bubblewrap,

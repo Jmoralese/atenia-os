@@ -40,12 +40,17 @@ Chosen option: **Rust**, in one Cargo workspace.
 
 * **Edition 2024** for every crate (stable since Rust 1.85.0, February 2025)
   [rust-1.85].
-* The toolchain is pinned in `rust-toolchain.toml` to an exact stable version
-  (for example `1.100.0`, not `stable`). T004 picks the newest stable release at
-  the time it lands.
-* **MSRV equals the pinned toolchain.** We ship binaries, not libraries for other
-  projects, so supporting older compilers buys nothing. `rust-version` in the root
-  `[workspace.package]` is kept equal to the pinned version.
+* The toolchain is pinned in `rust-toolchain.toml` to an exact stable version,
+  never `stable`. T004 pinned **1.100.1**; `scripts/dev.sh` passes it to the
+  dev container build, which installs exactly that version with `rustup`.
+* **MSRV is the pinned toolchain's minor release.** We ship binaries, not
+  libraries for other projects, so supporting older compilers buys nothing.
+  `rust-version` in the root `[workspace.package]` is `"1.100"`, which Cargo
+  reads as 1.100.0. Patch releases of a minor version fix bugs without changing
+  the language, so `rust-version` names the minor release only; but the only
+  compiler the gates run, and the only one we claim builds AtenIA, is the exact
+  pin, 1.100.1. When the pin moves to a new minor release, `rust-version` moves
+  with it in the same pull request.
 * The pin moves forward in a dedicated pull request, at most once per stable
   release, and only after `scripts/dev.sh check` and the QEMU suite pass with it.
 * Packages (`PKGBUILD`, T008) build with the pinned toolchain through `rustup` in
@@ -103,15 +108,22 @@ added, and a better-maintained alternative can replace it without a new ADR.
 
 ### Lints
 
-The root `Cargo.toml` sets `[workspace.lints]`; every member has
-`[lints] workspace = true`.
+The **source of truth** for the lint set is `[workspace.lints]` in the root
+`Cargo.toml` together with `clippy.toml`; every member has
+`[lints] workspace = true`. This ADR fixes the principles, and a change to the
+lint set that keeps to them needs no new ADR:
 
-* `rust`: `unsafe_code = "deny"`, `missing_docs = "warn"`,
-  `unreachable_pub = "warn"`.
-* `clippy`: `all = "warn"`, plus `unwrap_used`, `expect_used`, `panic`,
-  `todo`, `dbg_macro` and `print_stdout` at `"warn"`; `clippy.toml` sets
-  `allow-unwrap-in-tests = true` and `allow-expect-in-tests = true`.
-* CI runs clippy with `-D warnings`, so every warning blocks a merge.
+* `unsafe` is denied workspace-wide (`unsafe_code`, `unsafe_op_in_unsafe_fn`),
+  so a crate can opt in only through the procedure below.
+* Public items are documented (`missing_docs`), and so are `Debug`
+  implementations and anything else the root `Cargo.toml` asks for.
+* Clippy runs with its default groups and `pedantic`.
+* Errors are handled, not ignored: `unwrap_used` and `expect_used` warn, and
+  `clippy.toml` allows them in tests only, where a panic is how a test fails.
+* Leftovers (`dbg_macro`, `todo`, `unimplemented`) do not reach `main`.
+* Every `unsafe` block carries a `// SAFETY:` comment
+  (`undocumented_unsafe_blocks`).
+* The gates run clippy with `-D warnings`, so every warning blocks a merge.
 * A lint is silenced only locally, with `#[allow(...)]` or `#[expect(...)]` and a
   comment that says why.
 
@@ -123,11 +135,17 @@ with the reason, and every block carries a `// SAFETY:` comment.
 
 ### Licences of dependencies
 
-`deny.toml` allows permissive licences compatible with Apache-2.0 (MIT,
-Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0) and MPL-2.0. It
-denies GPL and LGPL crates for code we link statically, because they would change
-the licence terms of our binaries. System libraries that are dynamically linked
-and packaged separately (GTK, GLib) are not crates and are outside this rule.
+`deny.toml` (from T004) is the source of truth for the allow-list. It allows only
+permissive licences compatible with distributing the whole under Apache-2.0:
+0BSD, Apache-2.0, Apache-2.0 WITH LLVM-exception, BSD-2-Clause, BSD-3-Clause,
+BSL-1.0, CC0-1.0, CDLA-Permissive-2.0, ISC, MIT, MIT-0, Unicode-3.0, Unlicense
+and Zlib. Copyleft (GPL, LGPL, AGPL) and weak copyleft (MPL, EPL) are not on it:
+for crates we link statically they would add conditions to our binaries that
+Apache-2.0 alone does not have. Adding a licence of either kind is a decision for
+the maintainers, recorded in a new ADR; adding another permissive licence is an
+ordinary reviewed change to `deny.toml`. System libraries that are dynamically
+linked and packaged separately (GTK, GLib) are not crates and are outside this
+rule.
 
 ### Consequences
 
@@ -197,6 +215,8 @@ Sources (retrieved 2026-11-28):
   licence `MIT OR Apache-2.0`).
 * [seccompiler] <https://github.com/rust-vmm/seccompiler> (`Cargo.toml` licence
   `Apache-2.0 OR BSD-3-Clause`).
-* Latest stable Rust: Rust 1.100 was reported released on 2026-11-12 (Phoronix,
-  <https://phoronix.com/news/Rust-1.100-Released>). The official announcement was
-  not retrieved; T004 confirms the version with `rustup check` when it pins.
+* Rust 1.100 was reported released on 2026-11-12 (Phoronix,
+  <https://phoronix.com/news/Rust-1.100-Released>); the official announcement
+  was not retrieved for this ADR. T004 pinned 1.100.1 in `rust-toolchain.toml`,
+  and the dev container installs it with `rustup`, which fails for a version
+  that does not exist, so every passing `scripts/dev.sh check` confirms the pin.

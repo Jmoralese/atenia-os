@@ -84,6 +84,10 @@ the context. The components that read untrusted data cannot forge labels:
   result from the manifest: integrity `output_integrity`, confidentiality the
   join of `output_confidentiality` and the confidentiality of every path the
   call read. `ToolHost1.Call` has no label argument and returns none.
+* No task process can rewrite a stored label either. taskd's database (context
+  labels read back on resume) and memd's store (fact labels) are protected paths
+  that no grant can name, and they are masked from every task even under a grant
+  on the home directory (ADR-0005, ADR-0004).
 * taskd itself handles untrusted bytes only as data: it stores and relays them
   and validates their schema, but it never interprets them. A memory-safety bug
   in that handling would still defeat the model; taskd is Rust without `unsafe`,

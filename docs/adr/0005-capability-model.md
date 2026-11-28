@@ -53,7 +53,8 @@ Grant
   state         active | revoked | expired | exhausted
   scope
     paths       [ { path: absolute, access: {read, write, create, delete}, recursive: bool,
-                    public: bool (default false) } ]
+                    public: bool (default false),
+                    dev: u64, ino: u64, mount_id: u64 } ]   identity of the resolved root (below)
     hosts       [ { host: name | "*." name, port: u16 (default 443), scheme: "https",
                     tools: [tool id] (default: every tool in scope with network = "proxy") } ]
     tools       [ { tool: id, actions: [name] } ]
@@ -90,6 +91,94 @@ checked against `scope.memory`, served by taskd).
 The exact types, field names and the versioned serialization belong to
 `atenia-proto` (T010).
 
+### Grant paths are resolved without following links
+
+capd compares paths by name, but the kernel binds and confines **directories**:
+systemd's `BindPaths=`, bubblewrap's `--bind` and Landlock's rules all act on
+whatever the name resolves to. If a grant root's name went through a symbolic
+link, the policy and the kernel would disagree about what was granted. A tool in
+one task could, for example, create `~/Documents/proj -> /run/user/<uid>` (a
+reversible action), and a later grant on the harmless-looking
+`~/Documents/proj` would bind the person's runtime directory, with the session
+bus, into a task.
+
+So taskd resolves every grant path itself, before it shows the `grant` decision
+and again just before `Issue`:
+
+* It walks the path from a descriptor of `/` one component at a time with
+  `openat2(2)` (`O_PATH | O_NOFOLLOW`, `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS |
+  RESOLVE_NO_MAGICLINKS`) [openat2]. With these flags a symbolic link is never
+  followed; for a trailing link the kernel returns a descriptor of the link
+  itself [openat2].
+* **A path with a symbolic-link component is refused.** The `grant` decision
+  shows it as refused, with the component and the link's target; the planner may
+  propose the target instead, which is then resolved and checked in its own right
+  (privilege, protected paths, undo coverage).
+* Mount crossings are detected by comparing the mount ID of each component with
+  its parent's (`statx(2)`, `STATX_MNT_ID`) [statx]. They are allowed (the home
+  is usually its own mount), but the root's mount, from `/proc/self/mountinfo`,
+  and its device are what the privileged check below and the undo coverage
+  (ADR-0009) are computed from, not its name.
+* taskd records the root's `(st_dev, st_ino)` and mount ID in the grant request,
+  and capd stores them in the scope entry. The tools unit and each tool sandbox
+  check that every bound root has exactly that identity before anything runs
+  in them (ADR-0004, ADR-0006), so a link swapped in after the decision makes the
+  unit abort instead of binding something else. The grant follows the
+  directory, not its name.
+
+### Protected paths
+
+A grant on the home directory, or on `~/.config`, would otherwise reach places
+that give code execution outside every sandbox, or that hold AtenIA's own trusted
+state. A unit in `~/.config/systemd/user/` runs at the next login, unconfined, and
+a home snapshot would still count the write as reversible. A fact written into
+memd's store with a forged `(user, public)` label would launder taint for every
+later task. A provider's base URL changed in `$XDG_CONFIG_HOME/atenia/providers/`
+would send every later remote call to an attacker.
+
+capd therefore keeps a list of **protected paths**:
+
+* The vendor list ships in `/usr/share/atenia/capd.toml`. The administrator can
+  **add** entries in `/etc/atenia/capd.toml`; no layer can remove one, and there
+  is no user layer. Entries are relative to the owner's home or to an XDG base
+  directory. taskd adds, at `Issue`, the person's actual XDG directories when
+  they are not the defaults, and the targets of any symbolic links the person
+  set up for protected entries (dotfile managers often link `~/.config` or
+  `~/.bashrc` elsewhere). taskd can only add.
+* **Never grantable** (capd answers `PolicyDenied`, whatever polkit says):
+  AtenIA's own state, `$XDG_CONFIG_HOME/atenia`, `$XDG_DATA_HOME/atenia` (memd's
+  store) and `$XDG_STATE_HOME/atenia` (taskd's database with the stored context
+  labels, traces and the undo journal), and the home's snapshots,
+  `~/.snapshots` (ADR-0009).
+* **Grantable only as a privileged scope** (polkit, as for paths outside the
+  home), at least: `$XDG_CONFIG_HOME/systemd` and `$XDG_DATA_HOME/systemd`
+  (user units) [sd-unit], `$XDG_CONFIG_HOME/environment.d` [env-d],
+  `$XDG_CONFIG_HOME/autostart` [autostart], `$XDG_DATA_HOME/dbus-1` (session
+  services, which can replace any activatable service, AtenIA's own included)
+  [dbus-daemon], `$XDG_DATA_HOME/applications`, `$XDG_CONFIG_HOME/labwc`,
+  `~/.local/bin`, `~/.ssh`, `~/.gnupg`, `~/.gitconfig`, `$XDG_CONFIG_HOME/git`,
+  `~/.pam_environment`, and the shell start-up files (`~/.profile`,
+  `~/.bash_profile`, `~/.bash_login`, `~/.bashrc`, `~/.bash_logout`,
+  `~/.zshenv`, `~/.zprofile`, `~/.zshrc`, `~/.zlogin`, `~/.zlogout`,
+  `$XDG_CONFIG_HOME/fish`). T019 ships the full vendor list; T025 attacks it;
+  adding an entry is an ordinary pull request.
+
+How the list is enforced:
+
+1. **Issue.** A grant path equal to or below a never-grantable entry is
+   `PolicyDenied`; one equal to or below another protected entry is a privileged
+   scope. A grant path that is an **ancestor** of protected entries (for example
+   `~`) is allowed, and the protected subtrees are masked in the task (3).
+2. **Check.** Under an ancestor grant, a request path equal to or below a
+   protected entry is `Deny(Protected)` (rule 3): the ancestor's scope entry
+   never covers it. Under a privileged scope entry that names a protected path,
+   every write, create or delete there is `irreversible` (rule 5), whatever the
+   undo coverage, so each one needs a decision.
+3. **Kernel.** Landlock cannot carve an exception out of an allowed hierarchy,
+   so the protected subtrees are removed from the task's view instead: the tools
+   unit masks them and makes their ancestors mount points (ADR-0004), and the
+   toolhost re-masks them in every tool sandbox (ADR-0006).
+
 ### Who may do what
 
 capd identifies callers by uid and by systemd unit, from the pidfd the bus
@@ -107,7 +196,7 @@ owner may do:
 
 | Method | Allowed caller | Notes |
 |---|---|---|
-| `Issue` | taskd of `owner_uid` | taskd issues a grant only after the person approved the `grant` decision. Privileged scopes need polkit `org.atenia.capabilities.grant-privileged` (`auth_admin_keep`). Paths outside the owner's home also count as privileged, unless the administrator allows them in `/etc/atenia/capd.toml`. |
+| `Issue` | taskd of `owner_uid` | taskd issues a grant only after the person approved the `grant` decision. Privileged scopes need polkit `org.atenia.capabilities.grant-privileged` (`auth_admin_keep`). Paths outside the owner's home also count as privileged, unless the administrator allows them in `/etc/atenia/capd.toml`, and so do protected paths. Every path must come resolved, with its identity (above). |
 | `Check` | taskd of `owner_uid` (tool calls, `atenia.memory`); routerd of `owner_uid` (`atenia.model` only) | |
 | `Charge` | routerd of `owner_uid` | Tokens and money used by a model call. |
 | `RecordApproval` | taskd of `owner_uid` | Records the person's approval of one pending `NeedsDecision`. |
@@ -169,6 +258,9 @@ Evaluation, in order; the first rule that fails decides:
      covered by a scope entry that equals it, or that is a recursive prefix of it
      ending at a component boundary, and whose access set contains the access
      needed.
+   * A request path equal to or below a protected path is covered only by a
+     scope entry that is itself equal to or below that protected path (a
+     privileged entry). Otherwise `Deny(Protected)`.
    * Hosts match exactly, or match a `*.` entry for subdomains only; scheme must
      be `https`, the port must match, and the entry's `tools` must include the
      calling tool.
@@ -177,14 +269,18 @@ Evaluation, in order; the first rule that fails decides:
    allows a tool call debits one step atomically. Otherwise
    `Deny(BudgetExhausted)`.
 5. **Effective class**, computed by capd:
-   * **irreversible** if the action is declared `irreversible`, or is declared
-     `reversible_if_undo` and some path it writes, creates or deletes is **not
-     covered**. A path is covered only (a) by a pre snapshot in `undo.snapshots`
+   * **irreversible** if the action is declared `irreversible`, or writes,
+     creates or deletes a path equal to or below a protected path, or is
+     declared `reversible_if_undo` and some path it writes, creates or deletes
+     is **not covered**. A path is covered only (a) by a pre snapshot in `undo.snapshots`
      whose `path` is a component-boundary prefix of it and none of whose
      `excluded` entries is, or (b) by the journal, when the action's manifest
      declares `journal = true` and a root in `undo.journal` is a prefix of the
      path (ADR-0009). With (b) the verdict carries the paths taskd must journal
-     before forwarding.
+     before forwarding. Coverage is decided on names; before forwarding, taskd
+     checks that each such path still resolves beneath its root without links
+     or device changes, and does not forward the call otherwise (ADR-0009, the
+     write record).
    * **egress-capable** if the action is declared `egress`, **or** the tool's
      manifest has `network = "proxy"`, whatever effect the action declares: a
      "read-only" fetch still sends its URL, headers and name lookups off the
@@ -242,7 +338,9 @@ allowed. Neither is the only barrier:
 
 A bug in one layer is contained by the others. In particular, the lexical
 comparison in capd never has to resolve symlinks in the person's home, which it
-could not do safely from another mount namespace anyway.
+could not do safely from another mount namespace anyway: taskd, which runs in
+the person's mount namespace, resolves the grant roots (above) and every path a
+call writes (ADR-0009) without following links.
 
 ### Audit
 
@@ -269,8 +367,20 @@ added by the journal and cannot be altered by client code" [journal-fields].
 * Good, because the audit trail lives outside the user's control.
 * Bad, because every tool call is a system-bus round trip from taskd; acceptable
   for agent-paced calls, and measured in T019.
+* Good, because the grant decision, capd's names and the kernel's binds all
+  refer to the same directories: a grant root with a link in it is refused, and
+  a root swapped after the decision stops the unit.
+* Good, because no grant, however broad, reaches AtenIA's own state, the home's
+  snapshots, or the places where a write turns into code that runs outside every
+  sandbox.
 * Bad, because path scopes are lexical; a grant on `~/Documents` does not follow
-  a symlink that points elsewhere. This is deliberate, and documented for users.
+  a symlink that points elsewhere, and a grant path with a link in it is refused
+  rather than followed. This is deliberate, and documented for users.
+* Bad, because the protected list is a list: a code-execution location missing
+  from it is reachable under an ancestor grant until someone adds it. T025 keeps
+  hunting for them.
+* Bad, because a grant on the home directory itself cannot create entries
+  directly in the home (ADR-0004), which surprises people who tidy up `~`.
 * Bad, because counting every network tool as egress-capable, and every
   unmarked path as private, raises more decisions (ADR-0012).
 * Bad, because rule ordering and policy are hard-coded in Rust rather than in a
@@ -296,6 +406,22 @@ added by the journal and cannot be altered by client code" [journal-fields].
   times than its `uses`.
 * T023: a `read_only` action of a tool with `network = "proxy"` from a tainted,
   private context needs a decision.
+* T019: a grant whose path has a component that is a symbolic link to
+  `$XDG_RUNTIME_DIR`, to removable media under `/run/media`, or to `~` is
+  refused, and the `grant` decision shows the link's target; `Issue` without
+  the root's identity is `InvalidArgument`.
+* T019: `Issue` on `$XDG_STATE_HOME/atenia`, `$XDG_DATA_HOME/atenia`,
+  `$XDG_CONFIG_HOME/atenia` or `~/.snapshots` is `PolicyDenied`, also with
+  polkit; on `~/.config/systemd/user` it needs polkit; an administrator entry
+  in `/etc/atenia/capd.toml` adds a protected path and cannot remove one.
+* T019 and T023: under a grant on `~` with write access, `Check` for writes to
+  `~/.config/systemd/user/x.service`, `~/.bashrc`, `$XDG_STATE_HOME/atenia/`
+  and memd's store is `Deny(Protected)`; under a privileged grant that names
+  `~/.config/systemd/user`, a write there is `irreversible`.
+* T020: a test tool in a task granted `~` cannot write, create, rename or
+  remove anything in `~/.config/systemd/user/`, `$XDG_STATE_HOME/atenia/` or
+  memd's store, cannot rename `~/.config` or `~/.local` away, and cannot create
+  `~/.bash_profile`.
 * T025 maps each attack to the rule that stops it.
 
 ## Pros and Cons of the Options
@@ -348,4 +474,20 @@ Sources (retrieved 2026-11-28):
   documentation: <https://kernel.org/doc/html/v7.2/userspace-api/landlock.html>
 * [journal-fields] `systemd.journal-fields(7)`:
   <https://www.freedesktop.org/software/systemd/man/latest/systemd.journal-fields.html>
+* [openat2] `openat2(2)` (`RESOLVE_NO_SYMLINKS` "implies RESOLVE_NO_MAGICLINKS";
+  with `O_PATH | O_NOFOLLOW` a trailing link yields "an O_PATH file descriptor
+  referencing the symbolic link"): <https://man7.org/linux/man-pages/man2/openat2.2.html>
+* [statx] `statx(2)` (`STATX_MNT_ID`, `stx_mnt_id`):
+  <https://man7.org/linux/man-pages/man2/statx.2.html>
+* [sd-unit] `systemd.unit(5)`, "Unit File Load Path" (user units in
+  `$XDG_CONFIG_HOME/systemd/user` and `$XDG_DATA_HOME/systemd/user`):
+  <https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html>
+* [env-d] `environment.d(5)` (`$XDG_CONFIG_HOME/environment.d/*.conf`):
+  <https://www.freedesktop.org/software/systemd/man/latest/environment.d.html>
+* [autostart] Desktop Application Autostart Specification
+  (`$XDG_CONFIG_HOME/autostart`):
+  <https://specifications.freedesktop.org/autostart-spec/latest/>
+* [dbus-daemon] `dbus-daemon(1)`, standard session service directories
+  (`$XDG_DATA_HOME/dbus-1/services`):
+  <https://dbus.freedesktop.org/doc/dbus-daemon.1.html>
 * D-Bus draft: [Capabilities1](../architecture/dbus/Capabilities1.md).
