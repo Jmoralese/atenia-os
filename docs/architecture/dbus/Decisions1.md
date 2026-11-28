@@ -1,0 +1,93 @@
+# org.atenia.Decisions1 (draft)
+
+* **Bus**: session. **Name**: `org.atenia.Decisions1`. **Served by**: `atenia-taskd`.
+* **Root object**: `/org/atenia/Decisions1`, implementing `org.atenia.Decisions1`
+  and `org.freedesktop.DBus.ObjectManager`.
+* **Decision objects**: `/org/atenia/Decisions1/decision/<id>`, implementing
+  `org.atenia.Decision1`.
+
+A decision is a question to the person with options, a recommendation and,
+when it concerns an action, a **binding** to the exact call it would allow
+(ADR-0005). It is the project's answer to "the person supervises and decides".
+
+## Kinds
+
+| Kind | Raised when | Approving does |
+|---|---|---|
+| `grant` | A task's plan and proposed grant are ready. | taskd asks capd to issue the grant; the task starts. |
+| `action` | capd answered `NeedsDecision` for a call (irreversible, or private egress from untrusted context, ADR-0012). | taskd calls `Capabilities1.RecordApproval` for the bound digest; the call runs once. |
+| `escalation` | routerd would send private content to a remote provider under `prefer-local` (ADR-0007). | That one call may go to the named provider. |
+| `undo_conflict` | Undo found files changed after the task (ADR-0009). | The chosen option applies to the listed files. |
+
+## States
+
+`pending`, `approved`, `denied`, `expired`, `withdrawn` (the task ended or was
+cancelled before the person decided). Only `pending` decisions can be answered.
+
+## Interface `org.atenia.Decisions1` (root object)
+
+### Methods
+
+```
+List(in as states, in s cursor, in u limit,
+     out a(ossssb) decisions, out s next_cursor)
+```
+
+Each item is `(path, id, task_id, kind, state, irreversible)`, newest first.
+
+### Properties
+
+| Name | Type | Access | Meaning |
+|---|---|---|---|
+| `Version` | `u` | read | Implementation revision. |
+| `PendingCount` | `u` | read | Decisions in `pending`. |
+
+New decisions appear through `ObjectManager.InterfacesAdded`. taskd also sends a
+desktop notification through `org.freedesktop.Notifications` (T024) whose text is
+generic ("A task needs your decision"): notifications can appear on a locked
+screen, so they never contain arguments.
+
+## Interface `org.atenia.Decision1` (decision objects)
+
+### Properties (all read-only)
+
+| Name | Type | Meaning |
+|---|---|---|
+| `Id` | `s` | Decision ID. |
+| `TaskId` | `s` | Task it belongs to. |
+| `Kind` | `s` | See the table above. |
+| `State` | `s` | See above. |
+| `CreatedAt`, `ExpiresAt`, `DecidedAt` | `t` | Timestamps. Default expiry: 24 h, never later than the grant's expiry. |
+| `Irreversible` | `b` | The action cannot be undone. Shells must show this prominently (T031). |
+| `Title` | `s` | Short question, written by taskd from a fixed template, not by the model. |
+| `Explanation` | `s` | Why the decision was raised, from fixed templates (for example "This action follows content from example.org"). |
+| `Reasons` | `as` | Codes: `irreversible`, `untrusted_origin`, `private_egress`, `remote_escalation`, `grant_approval`, `undo_conflict`. |
+| `Options` | `a(sssb)` | `(option_id, label, description, recommended)`. `approve` and `deny` always exist for `grant`, `action` and `escalation`. |
+| `Recommendation` | `s` | The recommended `option_id`, with the reason in that option's description. |
+| `Binding` | `a{sv}` | For `action`: `grant_id` `s`, `tool` `s`, `action` `s`, `args_digest` `s`. For `grant`: `grant_request_digest` `s`. For `escalation`: `provider` `s`, `model` `s`, `call_id` `s`. |
+| `Arguments` | `s` | For `action`: the exact arguments as canonical JSON (RFC 8785), the same bytes the digest covers. For `grant`: the proposed grant. Clients display them verbatim as plain text. |
+| `Highlights` | `a(ss)` | `(json_pointer, origin)`: argument values that appeared in untrusted content, and where from, so the shell can mark them. |
+
+### Methods
+
+```
+Decide(in s option_id, in s binding_digest, in a{sv} options)
+```
+
+Answers the decision. `binding_digest` must equal the digest in `Binding`
+(`args_digest`, `grant_request_digest`, or for `escalation` and `undo_conflict`
+the SHA-256 of `Arguments`): the client proves it showed the person what is
+bound. A mismatch fails with `BindingMismatch` and changes nothing, so approving
+decision A can never authorize anything else (T024). Options: `note` `s`, a
+short comment stored in the trace.
+
+Errors: `NotFound`, `IllegalTransition` (not `pending`), `Expired`,
+`BindingMismatch`, `InvalidArgument` (unknown option).
+
+## Authorization
+
+`Decide` is accepted only from the session user. taskd additionally requires the
+caller to be a process outside any task slice (it would be anyway, since task
+units have no session bus) and records the caller's unit in the trace
+(`atenia-shell.service`, or the terminal scope for `atenia-ctl`). There is no
+method to create, change or withdraw a decision from outside taskd.

@@ -1,0 +1,120 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1000" height="640" viewBox="0 0 1000 640" font-family="DejaVu Sans, Arial, sans-serif" font-size="12">
+  <title>AtenIA OS: execution topology of one task (ADR-0004)</title>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#333333"/>
+    </marker>
+    <marker id="arrow-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#8a1f1f"/>
+    </marker>
+  </defs>
+  <rect x="0" y="0" width="1000" height="640" fill="#ffffff"/>
+  <text x="20" y="30" font-size="16" font-weight="bold" fill="#111111">Execution topology of one task (ADR-0004)</text>
+
+  <!-- User session -->
+  <rect x="20" y="50" width="580" height="570" rx="8" fill="#f3f6fb" stroke="#5b7bb2" stroke-width="1.5"/>
+  <text x="32" y="68" font-weight="bold" fill="#2c4a7c">User session: systemd --user, session bus</text>
+
+  <rect x="40" y="80" width="160" height="50" rx="6" fill="#ffffff" stroke="#333333"/>
+  <text x="120" y="101" text-anchor="middle" fill="#111111">atenia-shell</text>
+  <text x="120" y="118" text-anchor="middle" fill="#111111">atenia-ctl</text>
+
+  <rect x="240" y="80" width="160" height="50" rx="6" fill="#ffffff" stroke="#333333"/>
+  <text x="320" y="101" text-anchor="middle" font-weight="bold" fill="#111111">atenia-taskd</text>
+  <text x="320" y="118" text-anchor="middle" fill="#444444">Tasks1, Decisions1</text>
+
+  <rect x="430" y="80" width="160" height="50" rx="6" fill="#ffffff" stroke="#333333"/>
+  <text x="510" y="101" text-anchor="middle" font-weight="bold" fill="#111111">atenia-routerd</text>
+  <text x="510" y="118" text-anchor="middle" fill="#444444">Router1</text>
+
+  <rect x="430" y="160" width="160" height="40" rx="6" fill="#ffffff" stroke="#333333"/>
+  <text x="510" y="178" text-anchor="middle" font-weight="bold" fill="#111111">atenia-memd</text>
+  <text x="510" y="193" text-anchor="middle" fill="#444444">Memory1</text>
+
+  <!-- Task slice -->
+  <rect x="40" y="240" width="550" height="360" rx="8" fill="#fff8ec" stroke="#b07a1f" stroke-width="1.5" stroke-dasharray="6 4"/>
+  <text x="52" y="552" font-weight="bold" fill="#7a5210">app-atenia-task-&lt;id&gt;.slice</text>
+  <text x="52" y="570" fill="#7a5210">Limits from the budget: MemoryMax,</text>
+  <text x="52" y="586" fill="#7a5210">MemoryHigh, CPUQuota, TasksMax</text>
+
+  <rect x="60" y="290" width="220" height="120" rx="6" fill="#ffffff" stroke="#333333"/>
+  <text x="170" y="310" text-anchor="middle" font-weight="bold" fill="#111111">atenia-agent-&lt;id&gt;.service</text>
+  <text x="170" y="330" text-anchor="middle" fill="#111111">atenia-agent (agent loop)</text>
+  <text x="170" y="350" text-anchor="middle" fill="#444444">no network, empty home,</text>
+  <text x="170" y="366" text-anchor="middle" fill="#444444">no session bus, no system bus</text>
+  <text x="170" y="386" text-anchor="middle" fill="#444444">RuntimeMaxSec = wall-time budget</text>
+
+  <rect x="310" y="290" width="260" height="295" rx="6" fill="#ffffff" stroke="#333333"/>
+  <text x="440" y="310" text-anchor="middle" font-weight="bold" fill="#111111">atenia-tools-&lt;id&gt;.service</text>
+  <text x="440" y="330" text-anchor="middle" fill="#111111">atenia-toolhost + egress proxy</text>
+  <text x="440" y="350" text-anchor="middle" fill="#444444">BindPaths = grant paths only</text>
+  <text x="440" y="366" text-anchor="middle" fill="#444444">no session bus, no Wayland socket</text>
+  <text x="440" y="382" text-anchor="middle" fill="#444444">BindsTo the agent service</text>
+
+  <rect x="330" y="400" width="220" height="70" rx="6" fill="#eef7ee" stroke="#3d7a3d"/>
+  <text x="440" y="420" text-anchor="middle" font-weight="bold" fill="#1f4d1f">tool server A (MCP, stdio)</text>
+  <text x="440" y="438" text-anchor="middle" fill="#1f4d1f">bubblewrap + Landlock + seccomp</text>
+  <text x="440" y="455" text-anchor="middle" fill="#1f4d1f">empty network namespace</text>
+
+  <rect x="330" y="490" width="220" height="70" rx="6" fill="#eef7ee" stroke="#3d7a3d"/>
+  <text x="440" y="510" text-anchor="middle" font-weight="bold" fill="#1f4d1f">tool server B (MCP, stdio)</text>
+  <text x="440" y="528" text-anchor="middle" fill="#1f4d1f">bubblewrap + Landlock + seccomp</text>
+  <text x="440" y="545" text-anchor="middle" fill="#1f4d1f">network only via the proxy</text>
+
+  <text x="170" y="450" text-anchor="middle" fill="#7a5210">The agent and the toolhost</text>
+  <text x="170" y="466" text-anchor="middle" fill="#7a5210">never talk directly:</text>
+  <text x="170" y="482" text-anchor="middle" fill="#7a5210">every call passes through taskd,</text>
+  <text x="170" y="498" text-anchor="middle" fill="#7a5210">which computes taint labels</text>
+  <text x="170" y="514" text-anchor="middle" fill="#7a5210">(ADR-0012).</text>
+
+  <!-- System -->
+  <rect x="700" y="50" width="280" height="570" rx="8" fill="#f5f5f5" stroke="#666666" stroke-width="1.5"/>
+  <text x="712" y="68" font-weight="bold" fill="#333333">System services, outside world</text>
+
+  <rect x="715" y="80" width="250" height="55" rx="6" fill="#ffffff" stroke="#333333"/>
+  <text x="840" y="100" text-anchor="middle" font-weight="bold" fill="#111111">atenia-llm (llama-server)</text>
+  <text x="840" y="118" text-anchor="middle" fill="#444444">UNIX socket only, no network</text>
+
+  <rect x="715" y="160" width="250" height="45" rx="6" fill="#ffffff" stroke="#333333"/>
+  <text x="840" y="187" text-anchor="middle" fill="#111111">Remote model providers (HTTPS)</text>
+
+  <rect x="715" y="230" width="250" height="50" rx="6" fill="#ffffff" stroke="#333333"/>
+  <text x="840" y="250" text-anchor="middle" font-weight="bold" fill="#111111">snapperd (system bus)</text>
+  <text x="840" y="268" text-anchor="middle" fill="#444444">pre/post snapshots, called by taskd</text>
+
+  <rect x="715" y="310" width="250" height="60" rx="6" fill="#ffffff" stroke="#8a1f1f" stroke-width="1.5"/>
+  <text x="840" y="332" text-anchor="middle" font-weight="bold" fill="#111111">atenia-capd (system bus)</text>
+  <text x="840" y="350" text-anchor="middle" fill="#444444">grants, checks, audit</text>
+
+  <rect x="715" y="500" width="250" height="45" rx="6" fill="#ffffff" stroke="#333333"/>
+  <text x="840" y="527" text-anchor="middle" fill="#111111">Hosts in the grant (HTTPS)</text>
+
+  <text x="712" y="580" font-size="11" fill="#8a1f1f">Red: calls to capd (system bus).</text>
+  <text x="712" y="596" font-size="11" fill="#8a1f1f">Dashed red: routerd Check and Charge.</text>
+
+  <!-- Arrows -->
+  <line x1="200" y1="105" x2="238" y2="105" stroke="#333333" marker-end="url(#arrow)"/>
+  <text x="219" y="146" text-anchor="middle" font-size="11" fill="#2c4a7c">session bus</text>
+
+  <line x1="400" y1="98" x2="428" y2="98" stroke="#333333" marker-end="url(#arrow)"/>
+  <line x1="400" y1="122" x2="428" y2="172" stroke="#333333" marker-end="url(#arrow)"/>
+
+  <line x1="290" y1="130" x2="180" y2="288" stroke="#333333" stroke-width="1.5" marker-end="url(#arrow)" marker-start="url(#arrow)"/>
+  <text x="224" y="215" text-anchor="end" font-size="11" fill="#111111">p2p TaskRuntime1</text>
+
+  <line x1="345" y1="130" x2="430" y2="288" stroke="#333333" stroke-width="1.5" marker-end="url(#arrow)" marker-start="url(#arrow)"/>
+  <text x="404" y="225" font-size="11" fill="#111111">p2p ToolHost1</text>
+
+  <line x1="590" y1="95" x2="713" y2="105" stroke="#333333" marker-end="url(#arrow)"/>
+  <text x="650" y="92" text-anchor="middle" font-size="11" fill="#444444">socket</text>
+
+  <line x1="590" y1="118" x2="713" y2="182" stroke="#333333" marker-end="url(#arrow)"/>
+
+  <line x1="585" y1="130" x2="735" y2="308" stroke="#8a1f1f" stroke-dasharray="4 3" marker-end="url(#arrow-red)"/>
+
+  <line x1="570" y1="340" x2="713" y2="340" stroke="#8a1f1f" stroke-width="1.5" marker-end="url(#arrow-red)"/>
+  <text x="650" y="332" text-anchor="middle" font-size="11" fill="#8a1f1f">Attach, Check</text>
+
+  <line x1="570" y1="525" x2="713" y2="522" stroke="#333333" marker-end="url(#arrow)"/>
+  <text x="650" y="514" text-anchor="middle" font-size="11" fill="#444444">egress proxy</text>
+</svg>

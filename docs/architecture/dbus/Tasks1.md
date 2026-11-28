@@ -1,0 +1,168 @@
+# org.atenia.Tasks1 (draft)
+
+* **Bus**: session. **Name**: `org.atenia.Tasks1`. **Served by**: `atenia-taskd`.
+* **Root object**: `/org/atenia/Tasks1`, implementing `org.atenia.Tasks1` and
+  `org.freedesktop.DBus.ObjectManager`.
+* **Task objects**: `/org/atenia/Tasks1/task/<id>`, implementing `org.atenia.Task1`.
+* Decisions live in [Decisions1](Decisions1.md); approving a task's plan and grant
+  is a decision of kind `grant`.
+
+## Task states
+
+The authoritative state machine (every legal transition, with tests) is T010's.
+This draft fixes the names:
+
+| State | Meaning | Final |
+|---|---|---|
+| `created` | Stored, not yet planned. | |
+| `planning` | The agent is turning the request into a plan and a proposed grant. | |
+| `awaiting_approval` | A `grant` decision is pending. | |
+| `running` | The task's units are running (ADR-0004). | |
+| `waiting_decision` | A call needs the person; units may be stopped meanwhile. | |
+| `done` | Finished successfully. | yes |
+| `failed` | Finished with an error; `StateReason` says which. | yes |
+| `cancelled` | Stopped by the person. | yes |
+| `timed_out` | Wall-time budget reached (`RuntimeMaxSec`). | yes |
+| `budget_exhausted` | Steps, tokens or money used up. | yes |
+| `interrupted` | taskd or the session stopped while it ran; can be resumed. | no |
+
+Undo does not change the state; it is reported by the `Undo` property.
+
+## Interface `org.atenia.Tasks1` (root object)
+
+### Methods
+
+```
+Create(in s request, in a{sv} options, out o task, out s task_id)
+```
+
+Creates a task from the person's request text and starts planning. Options:
+
+| Key | Type | Meaning |
+|---|---|---|
+| `class` | `s` | Hint for the task class (`classify`, `extract`, `summarise`, `draft`, `plan`, `tool_use`, ...). |
+| `parent` | `s` | Task ID this one follows from; its labels are inherited (ADR-0012). |
+| `privacy_mode` | `s` | Override for this task, only towards stricter (`local-only` beats `prefer-local`). |
+| `plan_only` | `b` | Stop at `awaiting_approval` even if a standing policy would auto-approve. |
+
+Errors: `InvalidArgument`, `PolicyDenied`.
+
+```
+List(in as states, in s cursor, in u limit,
+     out a(sosstt) tasks, out s next_cursor)
+```
+
+Lists tasks, newest first, filtered by state (empty array: all). Each item is
+`(id, path, state, title, created_at, updated_at)`.
+
+```
+Get(in s task_id, out o task)
+```
+
+Returns the object path. Errors: `NotFound`.
+
+### Properties
+
+| Name | Type | Access | Meaning |
+|---|---|---|---|
+| `Version` | `u` | read | Implementation revision. |
+| `RunningCount` | `u` | read | Tasks in `running`. |
+| `WaitingCount` | `u` | read | Tasks in `awaiting_approval` or `waiting_decision`. |
+
+### Signals
+
+```
+TaskStateChanged(s task_id, s old_state, s new_state)
+```
+
+Emitted on every transition, so clients like `atenia-ctl task run --wait` need
+only one match rule. Also reflected in the task object's `State` property.
+
+## Interface `org.atenia.Task1` (task objects)
+
+### Properties (all read-only)
+
+| Name | Type | Meaning |
+|---|---|---|
+| `Id` | `s` | Task ID. |
+| `Title` | `s` | Short title. Plain text; may derive from untrusted content, so clients never render it as markup. |
+| `Request` | `s` | The person's original request. |
+| `Class` | `s` | Task class. |
+| `State` | `s` | See the table above. |
+| `StateReason` | `s` | Catalog code for the last transition (`oom`, `provider_error`, ...); empty if none. |
+| `CreatedAt`, `UpdatedAt`, `FinishedAt` | `t` | Timestamps. |
+| `Plan` | `s` | JSON `atenia.plan/1`: steps and the proposed grant. Empty before planning. |
+| `GrantId` | `s` | The issued grant, empty before approval. |
+| `Budget` | `a{sv}` | Limits: `steps` `u`, `input_tokens` `t`, `output_tokens` `t`, `money_micros` `t`, `currency` `s`, `wall_us` `t`, `memory_max_bytes` `t`, `cpu_quota_percent` `u`, `tasks_max` `u`. |
+| `Usage` | `a{sv}` | Same keys, amounts used so far. Emits `PropertiesChanged` at most once per second. |
+| `Labels` | `(ss)` | Context label (integrity, confidentiality), ADR-0012. |
+| `PendingDecisions` | `ao` | Paths of pending decisions for this task. |
+| `Undo` | `s` | `unavailable`, `available`, `in_progress`, `done`, `partial`, `conflict`. |
+| `Units` | `a{ss}` | `slice`, `agent`, `tools` unit names while running (for administrators). |
+
+### Methods
+
+```
+Cancel()
+```
+
+Stops the task's slice; the task becomes `cancelled`. Errors: `IllegalTransition`
+on final states.
+
+```
+Resume()
+```
+
+Restarts an `interrupted` task from its stored state. Errors: `IllegalTransition`.
+
+```
+Undo(in a{sv} options)
+```
+
+Starts undo (ADR-0009). Returns at once; progress via the `Undo` property. A
+conflict creates a decision of kind `undo_conflict`. Options: `dry_run` `b`
+(fills the trace with what would be restored, changes nothing). Errors:
+`IllegalTransition` (task not final), `Unavailable` (nothing to undo).
+
+```
+GetTrace(in t after_seq, in u limit, out a(tstss) events, out t next_seq)
+```
+
+Trace events in order, each `(seq, kind, at, source, payload_json)`. `kind` is
+one of `plan`, `model_call`, `routing`, `tool_call`, `tool_result`, `check`,
+`decision`, `state`, `note`; `source` is `taskd` or `agent`; payload schemas are
+in `atenia-proto` (`atenia.trace/<kind>/1`). `next_seq` is `0` at the end.
+
+```
+ExportTrace(in h fd)
+```
+
+Writes the complete trace as JSON Lines to `fd` and closes it.
+
+```
+GetResult(out s surface_json)
+```
+
+The result as a surface document (`atenia.surface/1`, T032). Empty until the
+task finishes. Errors: `IllegalTransition`.
+
+```
+Delete()
+```
+
+Removes a final task, its trace and its undo data. Errors: `IllegalTransition`
+for non-final tasks.
+
+### Signals
+
+```
+TraceAppended(t seq, s kind)
+```
+
+A new trace event exists; read it with `GetTrace`. Rate-limited to 10 per second
+per task; clients must tolerate gaps and read from their last `seq`.
+
+## Authorization
+
+All methods: session user. No method is callable from inside a task (task units
+have no session-bus access, ADR-0004).

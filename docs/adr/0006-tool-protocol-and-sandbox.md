@@ -1,0 +1,277 @@
+---
+status: accepted
+date: 2026-11-28
+decision-makers: architect agent (reviewed in the T002 pull request; security review required)
+---
+
+# ADR-0006: Tools speak MCP over stdio and run under bubblewrap, Landlock and seccomp in an empty network namespace
+
+## Context and Problem Statement
+
+In AtenIA, programs become capabilities that agents use (OVERVIEW §1). A tool
+reads files, fetches a page or queries the system on behalf of a task. Tools may
+be ours or third-party, and any of them may be buggy or malicious. Which protocol
+do tools speak, how does AtenIA know what each action does, and how is each tool
+confined?
+
+## Decision Drivers
+
+* **Reuse an open protocol** with an existing ecosystem of tool servers.
+* **Trust only what we install.** What an action does (read, write, delete,
+  send) must come from a source the person or the distribution controls, not
+  from the tool itself.
+* **Least privilege per tool**: a tool sees only the grant's paths, and has no
+  network unless the grant includes hosts.
+* **Defense in depth** with mechanisms the kernel provides to unprivileged
+  processes.
+* **No ambient channels** out of the sandbox: no buses, no desktop sockets, no
+  abstract UNIX sockets, no signals to other processes.
+
+## Considered Options
+
+Protocol:
+
+* P1. Model Context Protocol (MCP) over stdio
+* P2. A custom JSON-RPC protocol
+* P3. WebAssembly components (WASI) as tools
+* P4. One D-Bus service per tool
+
+Sandbox:
+
+* S1. bubblewrap + Landlock + seccomp + an empty network namespace, inside the
+  task's tools unit
+* S2. One systemd unit per tool server, with systemd sandboxing only
+* S3. A micro-VM per tool (for example Firecracker) or gVisor
+* S4. A WebAssembly runtime as the only sandbox
+
+## Decision Outcome
+
+Chosen options: **P1 (MCP over stdio)** and **S1 (bubblewrap, Landlock, seccomp,
+empty network namespace)**.
+
+### Protocol
+
+* Tools are MCP servers launched as child processes; JSON-RPC messages are
+  newline-delimited on stdin/stdout, "MUST NOT contain embedded newlines", and
+  stderr is for logs only [mcp-stdio].
+* **Target revision `2026-07-28`**, the current revision [mcp-versioning]. It
+  has no `initialize` handshake: every request carries its protocol version in
+  `_meta`, and servers must implement `server/discover` [mcp-compat].
+* The toolhost is a **dual-era client**: it probes with `server/discover` and
+  falls back to the `initialize` handshake of `2025-11-25` and earlier, as the
+  specification describes [mcp-compat]. This keeps existing third-party servers
+  usable. AtenIA's own tools speak `2026-07-28` only.
+* Only the **tools** feature is used in 0.1 (`tools/list`, `tools/call`).
+  `input_required` results (elicitation), sampling and MCP Apps are not
+  supported: the toolhost answers them as declined. Interfaces rendered by tools
+  conflict with ADR-0008's rule that results are rendered from a safe declarative
+  schema only.
+* **Tool annotations from servers are ignored for policy.** The specification
+  says "clients MUST consider tool annotations to be untrusted unless they come
+  from trusted servers" [mcp-tools]. Effects come from the manifest below.
+
+### Manifests
+
+Each tool has a TOML manifest. Vendor manifests live in
+`/usr/share/atenia/tools/`, administrator manifests in `/etc/atenia/tools/`
+(same file name overrides). Both directories are root-owned. capd and the
+toolhost both read them (ADR-0005).
+
+```toml
+schema = 1
+id = "fs"
+name = "Files"
+exec = "/usr/lib/atenia/tools/atenia-tool-fs"
+protocol = ["2026-07-28"]
+output_integrity = "untrusted"        # label of everything the tool returns (ADR-0012)
+
+[sandbox]
+network = "none"                      # "none" | "proxy"
+landlock_min_abi = 6
+seccomp = "default"                   # profile shipped with the toolhost
+
+[[action]]
+name = "read"
+effect = "read_only"                  # read_only | reversible | reversible_if_undo | irreversible | egress
+paths = [{ pointer = "/path", access = "read" }]   # RFC 6901 pointers into the arguments
+
+[[action]]
+name = "delete"
+effect = "reversible_if_undo"
+paths = [{ pointer = "/path", access = "delete" }]
+```
+
+* A manifest with an action that has no `effect` is **rejected** as a whole.
+* An action the server lists but the manifest does not declare is hidden from
+  the model and refused if called.
+* Resources (paths, hosts) are extracted from the arguments with the declared
+  JSON pointers [rfc6901]; capd checks them (ADR-0005).
+* **Third-party tools in 0.1 are installed as packages** (manifest in
+  `/usr/share/atenia/tools/`) or by the administrator. Per-user tool installation
+  is out of scope for 0.1; see the decision for Javier at the end.
+
+### Sandbox for one tool server
+
+The toolhost starts one server process per tool per task, the first time the
+task uses the tool, inside the task's tools unit (ADR-0004), which already only
+has the grant's paths mounted. The launch is:
+
+1. **bubblewrap** builds the view: `--unshare-all` (user, IPC, PID, network,
+   UTS, cgroup namespaces), `--disable-userns`, `--die-with-parent`,
+   `--new-session`, `--clearenv` with a minimal environment, `--cap-drop ALL`,
+   read-only `/usr` and the usual symlinks, a fresh `/proc` and minimal `/dev`,
+   a private `/tmp`, read-only CA certificates when `network = "proxy"`, and a
+   bind (read-only or read-write) for each grant path the tool's actions can use.
+   Nothing from `/run`, `$XDG_RUNTIME_DIR` or the rest of `/home` is visible.
+   bubblewrap is "not a complete, ready-made sandbox": the protection "is
+   entirely determined by the arguments passed" [bwrap], which is why the
+   arguments are generated from the grant by one audited function in the
+   toolhost, never written by hand per tool.
+2. **seccomp**: an allow-list filter compiled with `seccompiler` and passed to
+   bubblewrap with `--seccomp FD` [bwrap-man]. It denies, among others,
+   `ptrace`, `bpf`, `perf_event_open`, `userfaultfd`, `keyctl`, the mount family,
+   `kexec_*`, module loading and the `TIOCSTI` ioctl (which bubblewrap's manual
+   asks to filter when using `--new-session`).
+3. **Landlock**, applied by a small launcher (`/usr/lib/atenia/atenia-sandbox-exec`)
+   inside the bubblewrap namespace immediately before `exec` of the tool:
+   * file-system rules equal to the binds, with the exact access rights per path;
+   * network rules (ABI 4 or later): no TCP `bind`; TCP `connect` only to the
+     local proxy port when `network = "proxy"`;
+   * scoping (ABI 6 or later): `LANDLOCK_SCOPE_ABSTRACT_UNIX_SOCKET` and
+     `LANDLOCK_SCOPE_SIGNAL` [landlock-doc].
+   The launcher refuses to start the tool if the running kernel's Landlock ABI is
+   lower than the manifest's `landlock_min_abi` (default 6, Linux 6.12
+   [landlock7]). Landlock's own guidance is best-effort use of newer ABIs; we
+   raise the floor because these properties are what we promise.
+4. **Network**: the tool's network namespace has only its own loopback. With
+   `network = "proxy"`, the launcher runs a tiny forwarder on the sandbox's
+   loopback port 3128 to a UNIX socket bound in from the toolhost, and sets
+   `HTTPS_PROXY=http://127.0.0.1:3128`. The **egress proxy** in the toolhost
+   accepts only `CONNECT host:port`, checks the host against the grant's host
+   scope, resolves the name itself, refuses loopback, private (RFC 1918 and
+   unique-local), link-local and multicast addresses unless the grant names that
+   address literally, connects to the address it resolved (no second lookup), and
+   logs each connection. TLS stays end-to-end; the proxy never decrypts.
+
+Why three mechanisms: bubblewrap decides what exists, Landlock decides what may
+be done with what exists (and covers abstract sockets, signals and TCP ports),
+seccomp shrinks the kernel attack surface. Each one covers a mistake in another.
+
+### The toolhost
+
+* Validates every MCP message against the schema for the negotiated revision,
+  with a size limit per message (default 4 MiB) and a timeout per call (default
+  60 s, overridable per action in the manifest). A server that violates the
+  protocol is killed and the call fails.
+* Before each `tools/call`, extracts the resources and calls capd `Check`
+  (ADR-0005). On `Allow` it forwards the call; on `Deny` or `NeedsDecision` it
+  returns that result to taskd without contacting the tool.
+* Labels each result with the manifest's `output_integrity` and returns it to
+  taskd (ADR-0012).
+
+### Consequences
+
+* Good, because any MCP server can become an AtenIA tool by adding a manifest,
+  with no change to the server.
+* Good, because what an action does is declared by whoever installed the tool,
+  never by the tool at run time.
+* Good, because a malicious tool can read and write only the grant's paths, can
+  reach only the grant's hosts through the proxy, and cannot see buses, the
+  desktop, other tasks or other processes.
+* Bad, because hostname-based egress needs a proxy, and tools that ignore
+  `HTTPS_PROXY` get no network at all. That fails closed, which is the right
+  direction, but some third-party servers will need configuration.
+* Bad, because a single server process per tool holds every path the grant gives
+  that tool for the task; per-call narrowing is done by capd, not by the kernel.
+* Bad, because a Landlock ABI floor of 6 excludes kernels older than 6.12 for
+  AtenIA packages installed on other distributions.
+
+### Confirmation
+
+* T020: a test tool cannot read a path outside its grant, cannot open a socket
+  without network scope, cannot connect to an abstract UNIX socket or signal a
+  process outside its sandbox; a manifest action without `effect` is rejected.
+* T020: VM scenario with the test tool proves the sandbox inside the real system.
+* T025: malformed MCP messages, oversized messages, symlink and `/proc` escapes.
+
+## Pros and Cons of the Options
+
+### P1. MCP over stdio
+
+* Good, because it is an open specification with a large ecosystem.
+* Good, because stdio needs no listening sockets.
+* Bad, because the specification moves quickly (two incompatible eras within a
+  year); the toolhost must track it.
+
+### P2. Custom JSON-RPC
+
+* Good, because we would control every detail.
+* Bad, because no tool would exist for it, which defeats the purpose.
+
+### P3. WebAssembly components
+
+* Good, because WASI capabilities give excellent isolation by construction.
+* Bad, because very few tools are built that way today; native tools (file
+  indexers, system queries) cannot be expressed as WASI components easily.
+
+### P4. One D-Bus service per tool
+
+* Good, because it is a Linux convention.
+* Bad, because tools would need to be written for AtenIA specifically, and a bus
+  in the sandbox is an escape route (ADR-0003).
+
+### S1. bubblewrap + Landlock + seccomp + empty netns
+
+* Good, because all are unprivileged kernel mechanisms used in production by
+  Flatpak (bubblewrap) and others.
+* Bad, because three mechanisms must stay consistent; generated from one
+  function, tested together.
+
+### S2. One systemd unit per tool server
+
+* Good, because the configuration would be declarative.
+* Bad, because in the user manager, file-system and network isolation also rely
+  on user namespaces, without Landlock or proxy control; and per-tool units per
+  task multiply units further.
+
+### S3. Micro-VM or gVisor
+
+* Good, because it is the strongest isolation.
+* Bad, because it needs KVM inside a VM (our own test setup), costs memory per
+  tool on the 8 GB tier, and complicates sharing the grant's files.
+
+### S4. WebAssembly runtime only
+
+* Good, because of strong isolation for code compiled to WASM.
+* Bad, because of the same ecosystem gap as P3.
+
+## Decision for Javier
+
+**Can a person install third-party tools for themselves (without the
+administrator) in 0.1?** Options: (a) no, packaged or admin-installed only
+(recommended for 0.1: smaller attack surface, and everything in the trusted
+manifest directories is root-owned); (b) yes, in `$XDG_DATA_HOME/atenia/tools/`
+with a mandatory review screen. Reversible: yes, (b) can be added later without
+breaking (a). This ADR implements (a) until Javier decides.
+
+## More Information
+
+Sources (retrieved 2026-11-28):
+
+* [mcp-stdio] MCP `2026-07-28`, stdio transport (framing, shutdown, backward
+  compatibility probe): <https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio>
+* [mcp-versioning] MCP Versioning (current revision `2026-07-28`):
+  <https://modelcontextprotocol.io/specification/versioning>
+* [mcp-compat] MCP `2026-07-28`, Versioning and Compatibility (no handshake,
+  `server/discover`, dual-era clients):
+  <https://modelcontextprotocol.io/specification/2026-07-28/basic/versioning>
+* [mcp-tools] MCP `2026-07-28`, Server features, Tools (annotations untrusted,
+  security considerations): <https://modelcontextprotocol.io/specification/2026-07-28/server/tools>
+* [bwrap] bubblewrap README: <https://github.com/containers/bubblewrap>
+* [bwrap-man] `bwrap(1)` (`--seccomp FD`, `--disable-userns`, `--new-session`,
+  `--die-with-parent`): <https://github.com/containers/bubblewrap/blob/main/bwrap.xml>
+* [landlock-doc] Landlock userspace API, Linux 7.2:
+  <https://kernel.org/doc/html/v7.2/userspace-api/landlock.html>
+* [landlock7] `landlock(7)`, man-pages 6.19:
+  <https://man7.org/linux/man-pages/man7/landlock.7.html>
+* [rfc6901] RFC 6901, JSON Pointer: <https://www.rfc-editor.org/rfc/rfc6901>
