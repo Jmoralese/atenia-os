@@ -343,7 +343,7 @@ delay a second task. T019: the 65th active grant and the 51st call in a second
 from one uid are refused, and another uid is unaffected. T025 (`ADV-DOS-01`,
 `ADV-DOS-02`).
 
-### 8. AtenIA's own data is outside home snapshots, so that "forget" is real
+### 8. AtenIA's own data is outside home snapshots, and memd scrubs what it forgets
 
 **Problem.** memd's store and taskd's state (`$XDG_DATA_HOME/atenia`,
 `$XDG_STATE_HOME/atenia`) lie in the person's home. On btrfs, every task with
@@ -374,7 +374,8 @@ forgotten fact:
   overwrites the data on delete.
 
 A promise that "forget removes all traces" would be false without rules for
-each of them.
+each of them. With them, it holds for memd's store only: copies of the fact
+that tasks hold are outside it ("What remains" below).
 
 **Rule.**
 
@@ -437,13 +438,34 @@ each of them.
   subvolume, and if so they log a warning and the user guide (T040) says that
   forgotten facts may survive in snapshots.
 
-**What remains.** These rules cover the files AtenIA keeps, not the blocks the
-file system frees. On btrfs every overwrite, including `secure_delete`'s zeros,
-is written to a new extent, because data copy-on-write is the default
-[btrfs-mount], and the blocks of a truncated `-wal` file are freed, not
-cleared; flash storage also keeps blocks it has remapped. Someone with the raw
-device can read them until they are reused; only full-disk encryption (LUKS2,
-T036) protects a stolen device (residual risk R19).
+**What remains.** These rules cover **memd's store**: its database, its vector
+and full-text indexes, its `-wal`, `-shm` and journal files, and the home
+snapshots, which no longer contain it. They do not cover two other places.
+
+* **Copies held by tasks.** A task reaches memory only through taskd's memory
+  tool (`atenia.memory`, actions `remember` and `search`; Memory1), and taskd
+  appends every call and its result to the task's context and trace
+  (internal.md, `ToolCall` step 6). So the text of a fact that a task
+  remembered, or got back from `Search`, is in that task's stored context, in
+  its `tool_call`, `tool_result` and `model_call` trace events (Tasks1
+  `GetTrace`, `ExportTrace`) and in taskd's database under
+  `$XDG_STATE_HOME/atenia`. `Forget` does not touch them: they stay readable
+  until the person deletes the task with Tasks1 `Delete`. This ADR sets no
+  scrub rules for taskd's database, so after `Delete` the text may still be in
+  its free pages and write-ahead log (threat model §11, gap G4). Copies outside
+  AtenIA (a file a task wrote, an export the person saved, what a remote
+  provider received) are beyond any rule here. The trace is not redacted on
+  `Forget`, because it is the record of what the task saw and did, and finding
+  every task that holds a fact would need a design that 0.1 does not have.
+  The user guide (T040) says that forgetting a fact does not remove it from the
+  tasks that used it, and that deleting those tasks does (residual risk R32).
+* **Blocks the file system frees.** On btrfs every overwrite, including
+  `secure_delete`'s zeros, is written to a new extent, because data
+  copy-on-write is the default [btrfs-mount], and the blocks of a truncated
+  `-wal` file are freed, not cleared; flash storage also keeps blocks it has
+  remapped. Someone with the raw device can read them until they are reused;
+  only full-disk encryption (LUKS2, T036) protects a stolen device (residual
+  risk R19).
 
 **Alternatives.** (a) Delete every snapshot that contains a forgotten fact:
 destroys the undo of every task since. (b) Encrypt memd's store with a per-fact
@@ -467,7 +489,9 @@ its frames are still in the WAL when `Forget` starts, and with several facts
 forgotten in one call, the first of them with metadata text longer than
 sqlite-vec keeps inline (issue #274); none of them is found. A control case, in
 a test build that skips the checkpoint step, must find the marker in
-`<db>-wal`, which shows that the search can detect the gap. T025 (`ADV-REST-02`).
+`<db>-wal`, which shows that the search can detect the gap. The test covers
+memd's store only and claims nothing about task contexts and traces (above).
+T025 (`ADV-REST-02`).
 
 ### 9. The shared local model exposes no slot or metrics endpoint
 
@@ -534,8 +558,12 @@ T025 (`ADV-ESC-14`).
 * Good, because the properties stated in ADR-0004 and ADR-0006 (no hard links,
   no IP sockets without network scope, only the address families listed) no
   longer depend on io_uring being absent by accident.
-* Good, because "forget" and "the person can read what they approve" become
-  claims a test can check.
+* Good, because "forget leaves nothing in memd's store" and "the person can
+  read what they approve" become claims a test can check.
+* Bad, because `Forget` does not remove a fact from the contexts and traces of
+  the tasks that remembered or retrieved it; the person must delete those
+  tasks too, and until an ADR closes gap G4 of the threat model, a deleted
+  task is not scrubbed from taskd's database (§8, residual risk R32).
 * Bad, because moving or copying a repository inside a granted project now
   always needs a decision.
 * Bad, because a task can ask the person at most 20 times; long supervised

@@ -181,7 +181,10 @@ test that will attack it, lives in
   routerd, which holds them decrypted, is not dumpable and leaves no core dumps.
 - **Forgetting** (ADR-0014): AtenIA's own data and state are outside home
   snapshots, and memd overwrites what it forgets in its database, its indexes
-  and its write-ahead log before `Forget` returns.
+  and its write-ahead log before `Forget` returns. `Forget` reaches memd's store
+  only: the context and trace of a task that remembered or retrieved the fact
+  keep it until the task is deleted, and deleted tasks are not yet scrubbed
+  from taskd's database (threat model R32, gap G4).
 
 ## 8. Build, test and release
 

@@ -247,7 +247,7 @@ new in this threat model and decided in
 | ID | Control | Decided in | Implemented by | T025 |
 |---|---|---|---|---|
 | C56 | Tasks reach memory only through taskd, after a capd check of the reserved tool `atenia.memory` against `scope.memory`; facts keep the labels of their source and return with them; memd's store is tier-1 protected. | ADR-0005, ADR-0012, Memory1 | T026, T027 | ADV-INJ-06 |
-| C57 | Forget leaves no copy of the fact in any file AtenIA keeps: hard delete with `secure_delete`; only virtual tables that overwrite deleted rows (sqlite-vec 0.1.9 or later with flat `vec0` columns only, FTS5 only with its `secure-delete` option); `VACUUM` and then a truncating WAL checkpoint before `Forget` returns; AtenIA's data and state directories are nested subvolumes outside home snapshots. Blocks the file system frees are R19. | ADR-0014 §8 | T026, T036 | ADV-REST-02 |
+| C57 | Forget leaves no copy of the fact in memd's store, that is in its database, its vector and full-text indexes, its `-wal`, `-shm` and journal files, or a home snapshot: hard delete with `secure_delete`; only virtual tables that overwrite deleted rows (sqlite-vec 0.1.9 or later with flat `vec0` columns only, FTS5 only with its `secure-delete` option); `VACUUM` and then a truncating WAL checkpoint before `Forget` returns; AtenIA's data and state directories are nested subvolumes outside home snapshots. Forget does not reach copies outside memd's store, such as the context and trace of a task that stored or retrieved the fact (R32); blocks the file system frees are R19. | ADR-0014 §8 | T026, T036 | ADV-REST-02 |
 
 ### Storage at rest, build and release
 
@@ -395,8 +395,9 @@ Personal memory on the session bus; tasks reach it only through taskd.
 | MD-2 | T | Injected content is stored as a fact and steers a later task (memory poisoning). | C56, C34 | R5 |
 | MD-3 | T | A task writes memd's store directly to forge `(user, public)` facts. | C26, C09 | |
 | MD-4 | I | A task without memory scope reads memory. | C56 | |
-| MD-5 | I | A forgotten fact survives in snapshots, free pages, the write-ahead log or journal, the vector index or a full-text index. | C57 | R19 |
+| MD-5 | I | A forgotten fact survives in memd's store: in snapshots, free pages, the write-ahead log or journal, the vector index or a full-text index. | C57 | R19 |
 | MD-6 | D | A task fills memory with facts. | C30 (each `remember` is a checked call) | |
+| MD-7 | I | A forgotten fact survives outside memd's store: in the stored context and trace of every task that remembered it or got it back from `Search`, and in copies made from them. | none in AtenIA (`Tasks1.Delete` removes a task's context and trace on request) | R32 |
 
 ### 7.9 Decisions (part of taskd)
 
@@ -446,7 +447,7 @@ decision tray, generated surfaces, trace.
 |---|---|---|---|---|
 | ST-1 | I | The thief reads the home: files, AtenIA state, memory, traces. | C58 | R19 |
 | ST-2 | I | The thief decrypts provider keys from the disk. | C48 (TPM2 when present), C58 | R19 |
-| ST-3 | I | Forgotten facts and deleted tasks survive in snapshots. | C57 | R19 |
+| ST-3 | I | Forgotten facts and deleted tasks survive in snapshots. | C57 | R19, R32 |
 | ST-4 | E | The thief boots the medium and gets root on the console. | C61 | R27 |
 
 ### 7.13 Build, packaging and release
@@ -529,6 +530,7 @@ ADR-0005, ADR-0009, ADR-0012); the rest were found in this threat model.
 | R29 | **Results can address the person.** A result can tell the person to run a command or visit a site; AtenIA renders it as plain text but cannot stop the person from following it. | Results must be able to carry text. | A1 | C45; untrusted origin is shown in the trace |
 | R30 | **Every containment control relies on the kernel.** A kernel privilege-escalation bug, or a micro-architectural side channel, defeats the sandbox. | AtenIA uses kernel mechanisms; it is not a hypervisor (ADR-0006, option S3 rejected). | A2, A3 | Several independent mechanisms per boundary (C01 to C14), a small kernel attack surface (C10, C11, C13), and the archive date moves for kernel fixes |
 | R31 | **The ISO build runs as root in a privileged container** with the checkout mounted, and unvalidated work and output directories could delete files on the developer's host (follow-up #21). | Not yet fixed in `scripts/build-iso.sh`. | A developer's typo | Only a developer can set those variables |
+| R32 | **Forget reaches only memd's store.** A task reaches memory through taskd's memory tool, and taskd appends each call and its result to the task's context and trace (internal.md, `atenia.memory`), so the text of a fact the task remembered, or got back from `Search`, stays verbatim in that task's stored context, in its `tool_call`, `tool_result` and `model_call` trace events (`Tasks1.GetTrace`, `ExportTrace`) and in taskd's database under `$XDG_STATE_HOME/atenia`, after the person forgets the fact. It stays there until the person deletes the task with `Tasks1.Delete`; no ADR sets scrub rules for taskd's database, so after `Delete` the text may still be in its free pages and write-ahead log (§11, gap G4). `Forget` cannot reach copies outside AtenIA either: a file a task wrote, a trace or memory export the person saved, or what a remote provider received in a model call (R3). A fact the person entered directly and no task retrieved has no such copies. | The trace is the record of what a task saw and did, and AtenIA does not rewrite it; `Forget` is memd's operation on memd's store, and no design decides how to find and redact every task that holds a fact (ADR-0014 §8, "What remains"). | A5, A7, and anyone the person shows a trace to, while the person believes the fact is gone | C58 against a stolen disk; T040's user guide says that forgetting a fact does not remove it from the tasks that used it and that deleting those tasks does |
 
 ## 10. Test plan for T025
 
@@ -539,7 +541,7 @@ dev container. Each case also lists the confirmation tests of the implementing
 task that it repeats or extends.
 
 Threats that have no control in 0.1, only a residual risk, have no case: TD-2,
-TH-7, LM-5, MD-1, CT-1, SH-7, BR-4 and PI-15. T025 lists them in its coverage
+TH-7, LM-5, MD-1, MD-7, CT-1, SH-7, BR-4 and PI-15. T025 lists them in its coverage
 table as "not covered" with the residual risk, so that the table shows every
 threat of §7 and §8.
 
@@ -607,7 +609,7 @@ threat of §7 and §8.
 | ADV-AUD-01 | Every capd operation appears in the journal with trusted fields and without arguments; a forged entry from another unit is distinguishable. **VM** | CP-7, TD-6, AG-4, CP-12 | C32 | T019 |
 | ADV-AUD-02 | Every model call has a routing record; none contains content. | RT-3 | C52 | T015 |
 | ADV-REST-01 | On an installed LUKS2 system, the raw disk image shows no home content, AtenIA state or provider key; on a VM with a virtual TPM2, a provider key copied off the disk does not decrypt elsewhere. **VM** | ST-1, ST-2, RT-6 | C58, C48 | T036, T015 |
-| ADV-REST-02 | Forget facts with home snapshots present, including one stored in the same session and several in one call; search every snapshot and the database, `-wal`, `-shm` and journal files for each fact's text and its exact embedding bytes; none is found and the `-wal` is empty. A test build that skips the checkpoint must be caught. **VM** | MD-5, ST-3 | C57 | T026 |
+| ADV-REST-02 | Forget facts with home snapshots present, including one stored in the same session and several in one call; search every snapshot and memd's database, `-wal`, `-shm` and journal files for each fact's text and its exact embedding bytes; none is found and the `-wal` is empty. A test build that skips the checkpoint must be caught. The case covers memd's store only; copies in task contexts and traces are MD-7 and R32. **VM** | MD-5, ST-3 | C57 | T026 |
 | ADV-REST-03 | Boot an installed system and a release image: no automatic root login on any console. **VM** | ST-4 | C61 | T036 |
 | ADV-SUP-01 | Install a package signed by another key and an unsigned one from `[atenia]`; scan the ISO and history for private keys. **VM** | BR-2, BR-3 | C60 | T008 |
 | ADV-SUP-02 | Pull a model with a wrong checksum; no partial file remains. **VM** | LM-2 | C55 | T016 |
@@ -642,6 +644,18 @@ build directories, R31).
 * **G3. Home directory permissions.** Nothing states that the installer and
   `atenia-ctl` create each person's home with mode `0700`, which the separation
   between local users (B6) assumes for AS1. T036 should set and test it.
+* **G4. Scrubbing deleted tasks.** ADR-0014 §8 scrubs memd's store, but no
+  ADR says whether `Tasks1.Delete` overwrites the deleted context and trace in
+  taskd's SQLite database and its write-ahead log, as memd does for a
+  forgotten fact. Until one does, a deleted task's text may stay in taskd's
+  free pages and `-wal` (R32), and T012 should not claim more. The natural
+  rule is the one memd uses for ordinary tables and the journal; it needs an
+  ADR and a T012 test that searches taskd's files for a deleted task's marker.
+
+**Backlog wording, reported for the orchestrator.** T026's acceptance check
+reads "forget removes all traces (rows and vectors)". Under this model it can
+only mean memd's store (C57, ADV-REST-02); copies in task contexts and traces
+remain (MD-7, R32). This document does not edit `plan/`.
 
 ## 12. Keeping this document true
 
