@@ -242,6 +242,73 @@ git -C "${repo}" tag -a v1 -m "release" -m "${ARMOR}"
 scan "${repo}"
 assert_eq 1 "${RUN_STATUS}" "exit status (stdout: ${RUN_OUT})"
 
+t "a message finding names the commit or tag object it is in"
+repo="$(new_repo message-report)"
+printf 'more\n' >>"${repo}/README.md"
+git -C "${repo}" commit -q -a -m "fix" -m "${SEXP}"
+commit="$(git -C "${repo}" rev-parse HEAD)"
+git -C "${repo}" tag -a v1 -m "release" -m "${PEM}"
+tag="$(git -C "${repo}" rev-parse refs/tags/v1)"
+scan "${repo}"
+assert_eq 1 "${RUN_STATUS}" "exit status"
+assert_eq "$(printf '%s\n' "${commit} (commit)" "${tag} (tag)" | sort)" "${RUN_OUT}" "findings"
+
+t "a key in the message of a tag of a tag is found"
+repo="$(new_repo nested-tag)"
+git -C "${repo}" tag -a inner -m "inner" -m "${ARMOR}"
+inner="$(git -C "${repo}" rev-parse refs/tags/inner)"
+git -C "${repo}" tag -a outer -m "outer" inner 2>/dev/null
+git -C "${repo}" tag -d inner >/dev/null
+scan "${repo}"
+assert_eq 1 "${RUN_STATUS}" "exit status"
+assert_eq "${inner} (tag)" "${RUN_OUT}" "findings"
+
+t "a key after a message line that looks like an object header is found"
+# cat-file --batch frames each object with "<name> <type> <size>"; the scan
+# must go by the size, not by a line that only looks like that.
+repo="$(new_repo fake-frame)"
+printf 'more\n' >>"${repo}/README.md"
+git -C "${repo}" commit -q -a -m "fix" \
+    -m "$(printf '%s commit 1\n%s\n' 0123456789abcdef0123456789abcdef01234567 "${PEM}")"
+sha="$(git -C "${repo}" rev-parse HEAD)"
+scan "${repo}"
+assert_eq 1 "${RUN_STATUS}" "exit status"
+assert_eq "${sha} (commit)" "${RUN_OUT}" "findings"
+
+t "a key in a commit header, such as the tag a mergetag embeds, is found"
+repo="$(new_repo mergetag)"
+parent="$(git -C "${repo}" rev-parse HEAD)"
+tree="$(git -C "${repo}" rev-parse 'HEAD^{tree}')"
+sha="$(printf '%s\n' \
+    "tree ${tree}" \
+    "parent ${parent}" \
+    "author Test <test@example.invalid> 1700000000 +0000" \
+    "committer Test <test@example.invalid> 1700000000 +0000" \
+    "mergetag object ${parent}" \
+    " type commit" \
+    " tag v0" \
+    " tagger Test <test@example.invalid> 1700000000 +0000" \
+    " " \
+    " ${ARMOR}" \
+    "" \
+    "merge v0" | git -C "${repo}" hash-object -t commit -w --stdin)"
+git -C "${repo}" update-ref refs/heads/main "${sha}"
+scan "${repo}"
+assert_eq 1 "${RUN_STATUS}" "exit status"
+assert_eq "${sha} (commit)" "${RUN_OUT}" "findings"
+
+t "a key in a commit a replace ref hides is still found"
+# A clone gets the commit itself; a local refs/replace entry must not hide it
+# from the scan.
+repo="$(new_repo replaced)"
+parent="$(git -C "${repo}" rev-parse HEAD)"
+sha="$(commit_file "${repo}" key.txt "${PEM}" "add key.txt")"
+clean="$(git -C "${repo}" commit-tree -p "${parent}" -m "add key.txt" "$(git -C "${repo}" rev-parse "${parent}^{tree}")")"
+git -C "${repo}" replace "${sha}" "${clean}"
+scan "${repo}"
+assert_eq 1 "${RUN_STATUS}" "exit status"
+assert_eq "${sha} key.txt" "${RUN_OUT}" "findings"
+
 # --- names -----------------------------------------------------------------------
 
 t "GnuPG homes and key files are found by name, also after they were deleted"

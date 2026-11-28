@@ -6,7 +6,10 @@
 # request head, for private key material (issue #53).
 #
 # The gates themselves (`scripts/dev.sh check`) run in ci.yml, on main as on
-# pull requests; this workflow does not repeat them.
+# pull requests; this workflow does not repeat them. ci.yml also runs, on
+# every pull request, the tests of this file (tests/dev/main-ci.test.sh) and
+# of the history scan, so a change that breaks either is caught before the
+# merge.
 #
 # The repository is private and Actions minutes are limited, so:
 #   * a newer run on main cancels an older one still running: after a burst

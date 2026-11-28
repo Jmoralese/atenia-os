@@ -1,5 +1,7 @@
 # Pull request CI: every local gate (`scripts/dev.sh check`) in the same dev
-# container image developers use. See docs/process/ENGINEERING.md.
+# container image developers use. See docs/process/ENGINEERING.md. Before
+# the gates, on the runner, the tests of the workflows and of dev.sh
+# (tests/dev/run.sh) and of the Git history scan that main.yml runs.
 #
 # The repository is private and Actions minutes are limited, so the dev
 # container image is built at most once per set of image inputs and kept in
@@ -175,6 +177,21 @@ jobs:
           if ((count != 1)); then
             echo "::warning::scripts/dev.sh built a new image although the cache hit; the cache key no longer covers the inputs of image_ref in scripts/dev.sh"
           fi
+
+      # The tests of the workflows themselves (this one and main.yml), of
+      # scripts/dev.sh and of the Git history scan main.yml runs (issue #15).
+      # main.yml runs only on main, so without this step a pull request that
+      # breaks it or the scan would be caught only after the merge. They run
+      # on the runner, not in the dev container: they read the workflows with
+      # PyYAML, which the runner's system Python has and the image does not,
+      # and they start dev.sh, and through it the image, as a developer's
+      # host does. No network. Being a step of this job, they are part of the
+      # `check` status that branch protection already requires.
+      - name: Test the workflows and the history scan
+        run: |
+          set -euo pipefail
+          bash tests/dev/run.sh
+          bash tests/security/history-keys.test.sh
 
       - name: Run every gate
         run: scripts/dev.sh check

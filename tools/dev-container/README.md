@@ -104,10 +104,12 @@ run ...` (a container as root, not privileged).
 - A newer run on `main` cancels an older one still running, so a burst of
   merges builds only the latest commit.
 - A second job scans the whole Git history, every branch, tag and pull
-  request head, for private key material (`tests/security/history-keys.sh`,
-  after its own tests).
+  request head, for private key material in files and in commit and tag
+  messages (`tests/security/history-keys.sh`, after its own tests).
 
-`tests/dev/main-ci.test.sh` tests the workflow without GitHub;
+`tests/dev/main-ci.test.sh` tests the workflow without GitHub, and the
+`check` job of `ci.yml` runs it on every pull request, with the other
+suites of `tests/dev/run.sh` and the tests of the history scan;
 `tests/dev/main-ci-remote.test.sh`, on a commit of `main`, checks that its
 run passed, that every build, check, VM and upload step ran, that both
 artifacts are kept 3 days, and, from the uploaded VM logs, that every

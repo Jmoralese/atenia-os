@@ -129,9 +129,10 @@ EXPORT="$(step_where run 'docker save')"
 SAVE="$(step_where uses 'actions/cache/save@')"
 WARN="$(step_where run '::warning::')"
 CHECK="$(step_where run 'scripts/dev.sh check')"
+SUITES="$(step_where run 'tests/dev/run.sh')"
 
 t "each part of the job is exactly one step"
-for role in CHECKOUT PINS RESTORE LOAD IMAGE EXPORT SAVE WARN CHECK; do
+for role in CHECKOUT PINS SUITES RESTORE LOAD IMAGE EXPORT SAVE WARN CHECK; do
     index="${!role}"
     ((index >= 0)) || fail "${role}: $([[ "${index}" == -1 ]] && echo 'no step' || echo 'several steps')"
 done
@@ -183,6 +184,19 @@ assert_eq "scripts/dev.sh image" "$(q step check "#${IMAGE}" run | sed -e 's/[[:
 assert_eq "scripts/dev.sh check" "$(q step check "#${CHECK}" run | sed -e 's/[[:space:]]*$//')" "gates step"
 assert_eq "$((NSTEPS - 1))" "${CHECK}" "index of the gates step (the last one)"
 
+t "pull requests run the workflow test suites and the history scan's tests (issue #15)"
+# main.yml runs only on main; these are what catch a pull request that breaks
+# it, this workflow or the scan before the merge. Each command on its own
+# line, so that neither is a comment or an argument of the other.
+q step check "#${SUITES}" run 2>&1 | sed -e 's/[[:space:]]*$//' >"${WORK}/suites-run" || true
+for line in "set -euo pipefail" "bash tests/dev/run.sh" "bash tests/security/history-keys.test.sh"; do
+    assert_line "${WORK}/suites-run" "${line}" "the workflow tests step"
+done
+for suite in ci.test.sh main-ci.test.sh; do
+    assert_contains "$(grep -E '^suites=' "${REPO_ROOT}/tests/dev/run.sh")" "${suite}" \
+        "the deterministic suites of tests/dev/run.sh"
+done
+
 t "the gates are not repeated in the workflow"
 while IFS= read -r script; do
     for tool in 'cargo ' 'shellcheck ' 'rustfmt' 'clippy'; do
@@ -199,8 +213,9 @@ done < <(q find run)
 
 t "the steps run in the order the cache needs"
 # Pins are checked before anything is restored or built; the image is saved
-# before the gates, so a pull request whose gates fail still keeps it.
-order=(CHECKOUT PINS RESTORE LOAD IMAGE EXPORT SAVE CHECK)
+# before the workflow tests and the gates, so a pull request whose tests fail
+# still keeps it, and the tests that start dev.sh find the image.
+order=(CHECKOUT PINS RESTORE LOAD IMAGE EXPORT SAVE SUITES CHECK)
 for ((i = 1; i < ${#order[@]}; i++)); do
     before="${order[i - 1]}"
     after="${order[i]}"
@@ -216,7 +231,7 @@ assert_eq "${hit} == 'true'" "$(q step check "#${LOAD}" if 2>&1)" "if of the loa
 assert_eq "${hit} != 'true'" "$(q step check "#${EXPORT}" if 2>&1)" "if of the export step"
 assert_eq "steps.${EXPORT_ID}.outcome == 'success'" "$(q step check "#${SAVE}" if 2>&1)" "if of the save step"
 assert_eq "${hit} == 'true'" "$(q step check "#${WARN}" if 2>&1)" "if of the warning step"
-for role in IMAGE CHECK; do
+for role in SUITES IMAGE CHECK; do
     if q step check "#${!role}" if >/dev/null 2>&1; then
         fail "the ${role} step has a condition; it must always run"
     fi
