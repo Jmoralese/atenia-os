@@ -14,10 +14,10 @@
 use std::time::Duration;
 
 use atenia_proto::capability::{
-    Access, AccessSet, ActionName, Budget, Capability, Currency, Expiry, Grant, GrantPath,
-    GrantRequest, GrantState, HostPattern, HostScope, MemoryScope, ModelScope, Money, PathScope,
-    Preapproved, PreapprovedRequest, PublicDir, RemotePolicy, Scheme, Scope, Sha256Digest,
-    Snapshot, ToolId, ToolScope, UndoCoverage, Usage,
+    Access, AccessSet, ActionName, Arguments, Budget, Capability, Currency, Expiry, Grant,
+    GrantPath, GrantRequest, GrantState, HostPattern, HostScope, MemoryScope, ModelScope, Money,
+    PathScope, Preapproved, PreapprovedRequest, PublicDir, RemotePolicy, Scheme, Scope,
+    Sha256Digest, Snapshot, ToolId, ToolScope, UndoCoverage, Usage,
 };
 use atenia_proto::catalog::Code;
 use atenia_proto::decision::{
@@ -156,12 +156,11 @@ pub fn undo() -> UndoCoverage {
     }
 }
 
-pub fn arguments() -> serde_json::Map<String, serde_json::Value> {
-    match json!({"path": "/home/person/Documents/project/notes.txt", "mode": 420, "tags": ["a", "b"], "nested": {"ok": true, "n": null}})
-    {
-        serde_json::Value::Object(m) => m,
-        _ => unreachable!(),
-    }
+pub fn arguments() -> Arguments {
+    Arguments::from_json(
+        r#"{"path":"/home/person/Documents/project/notes.txt","mode":420,"tags":["a","b"],"nested":{"ok":true,"n":null}}"#,
+    )
+    .unwrap()
 }
 
 pub fn grant_request() -> GrantRequest {

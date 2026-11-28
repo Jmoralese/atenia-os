@@ -2,8 +2,14 @@
 //! served by atenia-capd on the system bus.
 //!
 //! The server parses the grant request (`atenia.grant-request/1`), the IDs,
-//! the tool and action names and the labels; it never parses
-//! `arguments_json`, which capd parses itself as strict I-JSON (ADR-0005).
+//! the tool and action names and the labels. It never interprets tool
+//! arguments, which capd parses itself as strict I-JSON (ADR-0005): `Check`
+//! passes `arguments_json` on as the string it received, and `Issue` passes
+//! each `preapproved[].arguments` on as the exact text inside
+//! `grant_request_json` ([`crate::capability::Arguments`]), so a repeated
+//! member name or an out-of-range integer reaches capd as sent and is
+//! refused there. A member repeated anywhere in the grant request outside
+//! the arguments is refused here, as `InvalidArgument`.
 
 use std::collections::HashMap;
 use std::future::Future;

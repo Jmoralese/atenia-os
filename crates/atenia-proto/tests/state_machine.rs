@@ -26,7 +26,10 @@ const LEGAL: &[(TaskState, &[TaskState])] = &[
         Planning,
         &[AwaitingApproval, Failed, Cancelled, TimedOut, Interrupted],
     ),
-    (AwaitingApproval, &[Running, Failed, Cancelled]),
+    (
+        AwaitingApproval,
+        &[Running, Failed, Cancelled, TimedOut, Interrupted],
+    ),
     (
         Running,
         &[
@@ -40,7 +43,10 @@ const LEGAL: &[(TaskState, &[TaskState])] = &[
             Interrupted,
         ],
     ),
-    (WaitingDecision, &[Running, Failed, Cancelled, Interrupted]),
+    (
+        WaitingDecision,
+        &[Running, Failed, Cancelled, TimedOut, Interrupted],
+    ),
     (Interrupted, &[Planning, Running, Failed, Cancelled]),
     (Done, &[]),
     (Failed, &[]),
@@ -94,8 +100,89 @@ fn every_task_transition_is_legal_or_illegal_as_documented() {
             }
         }
     }
-    assert_eq!(legal, 3 + 5 + 3 + 8 + 4 + 4, "number of legal transitions");
-    assert_eq!(illegal, 121 - 27, "number of illegal transitions");
+    assert_eq!(legal, 3 + 5 + 5 + 8 + 5 + 4, "number of legal transitions");
+    assert_eq!(illegal, 121 - 30, "number of illegal transitions");
+}
+
+/// The states in which the task's units may be alive (ADR-0004): planning,
+/// running, and both waiting states during their grace period.
+const UNITS_MAY_BE_ALIVE: &[TaskState] = &[Planning, AwaitingApproval, Running, WaitingDecision];
+
+#[test]
+fn a_unit_timeout_ends_every_state_whose_units_may_be_alive() {
+    for &state in TaskState::ALL {
+        assert_eq!(
+            state.can_transition_to(TimedOut),
+            UNITS_MAY_BE_ALIVE.contains(&state),
+            "{state} -> timed_out"
+        );
+    }
+}
+
+#[test]
+fn a_restart_interrupts_every_state_whose_units_may_be_alive() {
+    for &state in TaskState::ALL {
+        assert_eq!(
+            state.can_transition_to(Interrupted),
+            UNITS_MAY_BE_ALIVE.contains(&state),
+            "{state} -> interrupted"
+        );
+    }
+}
+
+/// ADR-0004: an agent asks for a wider grant, taskd is killed during the
+/// grace period, and on restart marks the task interrupted; Resume runs it
+/// again with the grant it already has, and the agent repeats its request.
+#[test]
+fn taskd_killed_while_a_wider_grant_is_pending() {
+    let mut task = common::task();
+    task.state = Running;
+    task.state_reason = None;
+    task.finished_at = None;
+
+    task.transition(AwaitingApproval, None, common::ts(50))
+        .unwrap();
+    task.transition(Interrupted, None, common::ts(55)).unwrap();
+    assert_eq!(task.finished_at, None, "interrupted is not final");
+    task.transition(Running, None, common::ts(60)).unwrap();
+    task.transition(AwaitingApproval, None, common::ts(61))
+        .unwrap();
+    assert_eq!(task.state, AwaitingApproval);
+}
+
+/// `RuntimeMaxSec=` fires during the grace period of either waiting state.
+#[test]
+fn wall_time_runs_out_during_a_grace_period() {
+    for waiting in [AwaitingApproval, WaitingDecision] {
+        let mut task = common::task();
+        task.state = Running;
+        task.state_reason = None;
+        task.finished_at = None;
+
+        task.transition(waiting, None, common::ts(50)).unwrap();
+        task.transition(TimedOut, Some(Code::WallTimeExceeded), common::ts(70))
+            .unwrap();
+        assert_eq!(task.state, TimedOut, "{waiting}");
+        assert_eq!(task.finished_at, Some(common::ts(70)), "{waiting}");
+    }
+}
+
+/// taskd is killed while the first grant decision is pending: no grant was
+/// issued, so taskd resumes the task to planning (choosing between planning
+/// and running is taskd's, T012; the state machine allows both).
+#[test]
+fn taskd_killed_while_the_first_grant_is_pending() {
+    let mut task = common::task();
+    task.state = Planning;
+    task.state_reason = None;
+    task.finished_at = None;
+    task.grant_id = None;
+
+    task.transition(AwaitingApproval, None, common::ts(10))
+        .unwrap();
+    task.transition(Interrupted, None, common::ts(20)).unwrap();
+    task.transition(Planning, None, common::ts(30)).unwrap();
+    assert_eq!(task.state, Planning);
 }
 
 #[test]

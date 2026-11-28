@@ -38,7 +38,8 @@ wire_enum! {
         Denied = "denied",
         /// Past `ExpiresAt` without an answer.
         Expired = "expired",
-        /// The task ended or was cancelled before the person decided.
+        /// The task ended, was cancelled or was interrupted before the
+        /// person decided.
         Withdrawn = "withdrawn",
     }
 }

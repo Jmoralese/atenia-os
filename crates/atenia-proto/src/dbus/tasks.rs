@@ -668,7 +668,10 @@ impl<S: Task1Service> Task1Server<S> {
             .collect()
     }
 
-    #[zbus(property)]
+    // The D-Bus property `Undo` shares its name with the `Undo` method, as
+    // Tasks1.md defines it; `name` sets the member name, so the Rust getter
+    // can have a name of its own.
+    #[zbus(property, name = "Undo")]
     async fn undo_state(&self) -> Result<String, Error> {
         Ok(self.service.task().await?.undo.as_str().to_owned())
     }
@@ -752,8 +755,8 @@ pub trait Task1 {
     /// `PendingDecisions` property.
     #[zbus(property)]
     fn pending_decisions(&self) -> zbus::Result<Vec<OwnedObjectPath>>;
-    /// `UndoState` property.
-    #[zbus(property)]
+    /// `Undo` property (the `Undo` method is [`Task1Proxy::undo`]).
+    #[zbus(property, name = "Undo")]
     fn undo_state(&self) -> zbus::Result<String>;
     /// `Units` property.
     #[zbus(property)]

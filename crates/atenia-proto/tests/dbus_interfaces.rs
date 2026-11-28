@@ -34,7 +34,9 @@ use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
 
-use atenia_proto::capability::{Access, Grant, GrantRequest, GrantState, Sha256Digest, Verdict};
+use atenia_proto::capability::{
+    Access, Arguments, Grant, GrantRequest, GrantState, Sha256Digest, Verdict,
+};
 use atenia_proto::catalog::{Code, Error};
 use atenia_proto::dbus::capabilities::{
     Capabilities1Proxy, Capabilities1Server, Capabilities1Service, ChargeAmounts, CheckRequest,
@@ -767,8 +769,18 @@ impl Capabilities1Service for CapsMock {
         request: GrantRequest,
         options: IssueOptions,
     ) -> Result<GrantId, Error> {
-        assert_eq!(request, grant_request());
+        let mut expected = grant_request();
+        expected.preapproved.clone_from(&request.preapproved);
+        assert_eq!(request, expected);
         self.0.push(format!("issue {task} {options:?}"));
+        for call in &request.preapproved {
+            self.0.push(format!(
+                "preapproved {}.{} {}",
+                call.tool,
+                call.action,
+                call.arguments.as_str()
+            ));
+        }
         Ok(grant_id())
     }
 
@@ -871,6 +883,38 @@ async fn capabilities1() {
             .await
             .unwrap(),
         grant_id().as_str()
+    );
+    // Preapproved arguments reach capd as the bytes inside the request, with
+    // a repeated member and integers that a JSON value would round, so capd's
+    // strict parser can refuse them (Capabilities1.md, `Issue`).
+    let written = r#"{"path":"/home/person/a","path":"/etc/shadow","n":9007199254740993,"big":123456789012345678901234567890}"#;
+    let mut odd = grant_request();
+    odd.preapproved[0].arguments = Arguments::from_json(written).unwrap();
+    assert_eq!(
+        caps.issue(task_id().as_str(), &odd.to_json().unwrap(), &Dict::new())
+            .await
+            .unwrap(),
+        grant_id().as_str()
+    );
+    // A member repeated in the grant request itself is refused before capd,
+    // even when both copies are valid budgets.
+    let mut wider = budget();
+    wider.steps = 100_000;
+    let budget_twice = request.replacen(
+        "\"budget\":",
+        &format!(
+            "\"budget\":{},\"budget\":",
+            serde_json::to_string(&wider).unwrap()
+        ),
+        1,
+    );
+    assert_ne!(budget_twice, request);
+    assert_eq!(
+        code(
+            caps.issue(task_id().as_str(), &budget_twice, &Dict::new())
+                .await
+        ),
+        Code::InvalidArgument
     );
     assert_eq!(
         code(caps.issue(task_id().as_str(), "{}", &Dict::new()).await),
@@ -980,6 +1024,9 @@ async fn capabilities1() {
         log.take(),
         [
             format!("issue {} IssueOptions {{ interactive: true }}", task_id()),
+            format!("preapproved fs.write {}", arguments().as_str()),
+            format!("issue {} IssueOptions {{ interactive: false }}", task_id()),
+            format!("preapproved fs.write {written}"),
             format!(
                 "check {} fs.write {{\"path\":\"a\"}} {:?}",
                 grant_id(),

@@ -10,14 +10,14 @@
 //! grants nothing (default deny, ADR-0005).
 
 use std::fmt;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
 use std::time::Duration;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::{Map, Value};
 
 use crate::catalog::Code;
-use crate::document::Document;
+use crate::document::{Document, RawJson};
 use crate::enums::{UnknownValue, wire_enum};
 use crate::id::{GrantId, TaskId};
 use crate::time::Timestamp;
@@ -368,13 +368,31 @@ pub struct PublicDir {
     pub ino: u64,
 }
 
-/// A host name in a grant: an exact name, or `*.` followed by a name for its
-/// subdomains only (ADR-0005 rule 3).
+/// A host in a grant (ADR-0005 rule 3): an exact host name, `*.` followed by
+/// a host name for its subdomains only, or a literal IP address.
 ///
-/// Names are lower case, at most 253 characters, made of labels of 1 to 63
-/// letters, digits and hyphens that do not start or end with a hyphen
-/// (RFC 1123, section 2.1). An internationalized name is written in its
-/// A-label (`xn--`) form.
+/// **Names** are lower case, at most 253 characters, made of labels of 1 to
+/// 63 letters, digits and hyphens that do not start or end with a hyphen
+/// (RFC 1123, section 2.1). The last label must start with a letter. RFC 1123
+/// section 2.1 relies on the top-level label being alphabetic to tell names
+/// from dotted-decimal addresses, and RFC 3696 section 2 forbids an
+/// all-numeric top-level label; requiring a letter first also refuses
+/// strings that resolvers read as numbers in other forms, which
+/// `inet_aton(3)` accepts (`2130706433`, `127.1`, `0x7f.1`, `010.0.0.1` are
+/// all addresses there, and `0x7f` is one too). An internationalized name is
+/// written in its A-label (`xn--`) form, whose top-level label starts with
+/// `x`.
+///
+/// **Literal addresses** exist because ADR-0006 lets a grant name an address
+/// that the egress proxy would otherwise refuse ("unless the grant names that
+/// address literally"). A literal is accepted only in the one form that
+/// [`std::net::Ipv4Addr`] or [`std::net::Ipv6Addr`] writes it (dotted
+/// decimal without leading zeros; RFC 5952 lower case for IPv6, without
+/// brackets or a zone, since the port is a field of its own). A literal is
+/// never the base of a `*.` pattern. [`HostPattern::address`] tells literals
+/// apart, so a decision can present them as addresses: how a grant decision
+/// shows an address outside the global-unicast allow-list is still open
+/// (issue #8).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct HostPattern(String);
@@ -382,7 +400,34 @@ pub struct HostPattern(String);
 impl HostPattern {
     fn check(s: &str) -> Result<(), SyntaxError> {
         const KIND: &str = "host";
-        let name = s.strip_prefix("*.").unwrap_or(s);
+        if let Some(name) = s.strip_prefix("*.") {
+            return Self::check_name(s, name);
+        }
+        if s.contains(':') {
+            return match s.parse::<Ipv6Addr>() {
+                Ok(addr) if addr.to_string() == s => Ok(()),
+                _ => Err(syntax(
+                    KIND,
+                    s,
+                    "an IPv6 address is written in its RFC 5952 form, without brackets",
+                )),
+            };
+        }
+        // The text must be the address's canonical form. `Ipv4Addr` already
+        // refuses short, octal and hexadecimal forms; the comparison keeps
+        // the rule if its parser ever accepts more. Anything else that looks
+        // numeric is refused as a name below.
+        if let Ok(addr) = s.parse::<Ipv4Addr>()
+            && addr.to_string() == s
+        {
+            return Ok(());
+        }
+        Self::check_name(s, s)
+    }
+
+    /// Checks `name`, the host name part of the pattern `s`.
+    fn check_name(s: &str, name: &str) -> Result<(), SyntaxError> {
+        const KIND: &str = "host";
         if name.is_empty() || name.len() > 253 {
             return Err(syntax(KIND, s, "a name has 1 to 253 characters"));
         }
@@ -400,6 +445,14 @@ impl HostPattern {
                 return Err(syntax(KIND, s, "a label does not start or end with '-'"));
             }
         }
+        let last = name.rsplit('.').next().unwrap_or(name);
+        if !last.starts_with(|c: char| c.is_ascii_lowercase()) {
+            return Err(syntax(
+                KIND,
+                s,
+                "the last label of a name starts with a letter; an address is written in its canonical form, and never after '*.'",
+            ));
+        }
         Ok(())
     }
 
@@ -409,8 +462,19 @@ impl HostPattern {
         self.0.starts_with("*.")
     }
 
-    /// Whether `host` (a lower-case name) matches: equal to an exact pattern,
-    /// or a proper subdomain of a `*.` pattern's name.
+    /// The address, if the pattern is a literal IP address.
+    #[must_use]
+    pub fn address(&self) -> Option<IpAddr> {
+        if self.is_wildcard() {
+            return None;
+        }
+        self.0.parse().ok()
+    }
+
+    /// Whether `host` matches: equal to an exact pattern, or a proper
+    /// subdomain of a `*.` pattern's name. `host` must be in the same form as
+    /// patterns are: a lower-case name, or an address in its canonical form
+    /// without brackets.
     #[must_use]
     pub fn matches(&self, host: &str) -> bool {
         match self.0.strip_prefix("*.") {
@@ -729,8 +793,64 @@ impl Sha256Digest {
 }
 validated_string!(Sha256Digest);
 
-/// The arguments of a call: a JSON object, held without interpretation.
-pub type Arguments = Map<String, Value>;
+/// The arguments of a call: a JSON object, held as the text that was sent.
+///
+/// Only JSON syntax and that the value is an object are checked. Repeated
+/// member names, integers beyond ±(2⁵³−1) and deep nesting are kept as
+/// written, so capd's strict I-JSON parser sees exactly these bytes and
+/// refuses them (`Capabilities1.md`, `Check` and `Issue`); nothing between
+/// the sender and capd merges or rounds them. See [`RawJson`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct Arguments(RawJson);
+
+/// Text that cannot be [`Arguments`]. The message never quotes the text,
+/// which may hold the person's data.
+#[derive(Debug, thiserror::Error)]
+pub enum ArgumentsError {
+    /// The text is not JSON.
+    #[error("tool arguments are not JSON: {0}")]
+    NotJson(#[from] serde_json::Error),
+    /// The text is JSON but not an object.
+    #[error("tool arguments must be a JSON object")]
+    NotAnObject,
+}
+
+impl Arguments {
+    /// Keeps `text`, which must be one JSON object.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ArgumentsError`] if `text` is not JSON or not an object.
+    pub fn from_json(text: &str) -> Result<Self, ArgumentsError> {
+        Self::try_from(RawJson::from_json(text)?)
+    }
+
+    /// The arguments as the JSON text that was sent.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl TryFrom<RawJson> for Arguments {
+    type Error = ArgumentsError;
+
+    fn try_from(raw: RawJson) -> Result<Self, ArgumentsError> {
+        if raw.is_object() {
+            Ok(Self(raw))
+        } else {
+            Err(ArgumentsError::NotAnObject)
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Arguments {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = RawJson::deserialize(deserializer)?;
+        Self::try_from(raw).map_err(serde::de::Error::custom)
+    }
+}
 
 const fn one() -> u32 {
     1
@@ -1081,6 +1201,82 @@ mod tests {
         assert!(!w.matches("badexample.org"));
         let e = HostPattern::parse("example.org").unwrap();
         assert!(e.matches("example.org") && !e.matches("api.example.org"));
+        assert_eq!(e.address(), None);
+        assert_eq!(w.address(), None);
+    }
+
+    #[test]
+    fn numeric_looking_names_are_refused() {
+        // Each of these is an address for inet_aton(3), or has an
+        // all-numeric top-level label (RFC 1123 section 2.1, RFC 3696
+        // section 2), and none is a canonical address.
+        for bad in [
+            "127.1",
+            "2130706433",
+            "0x7f",
+            "0x7f.1",
+            "0x7f.0.0.1",
+            "010.0.0.1",
+            "127.0.0.01",
+            "1.2.3.4.5",
+            "256.0.0.1",
+            "a.1",
+            "example.123",
+            "example.0x10",
+            "1e3",
+        ] {
+            assert!(HostPattern::parse(bad).is_err(), "{bad:?}");
+        }
+        // Digits are fine anywhere but at the start of the last label.
+        for ok in [
+            "1.example.org",
+            "123.example",
+            "a1.b2.example",
+            "example.x1",
+        ] {
+            assert!(HostPattern::parse(ok).is_ok(), "{ok}");
+        }
+    }
+
+    #[test]
+    fn literal_addresses_only_in_canonical_form_and_never_under_a_wildcard() {
+        use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+        for (ok, addr) in [
+            ("127.0.0.1", IpAddr::V4(Ipv4Addr::LOCALHOST)),
+            ("10.0.0.5", IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5))),
+            ("::1", IpAddr::V6(Ipv6Addr::LOCALHOST)),
+            (
+                "2001:db8::1",
+                IpAddr::V6(Ipv6Addr::new(0x2001, 0xdb8, 0, 0, 0, 0, 0, 1)),
+            ),
+            (
+                "::ffff:127.0.0.1",
+                IpAddr::V6(Ipv4Addr::LOCALHOST.to_ipv6_mapped()),
+            ),
+        ] {
+            let p = HostPattern::parse(ok).unwrap_or_else(|e| panic!("{ok}: {e}"));
+            assert_eq!(p.address(), Some(addr), "{ok}");
+            assert!(!p.is_wildcard());
+            assert!(p.matches(ok));
+        }
+        for bad in [
+            // Not the canonical form.
+            "[::1]",
+            "::0001",
+            "0:0:0:0:0:0:0:1",
+            "2001:DB8::1",
+            "2001:db8:0:0:0:0:0:1",
+            "fe80::1%eth0",
+            "::ffff:7f00:1",
+            // A wildcard over an address.
+            "*.0.0.1",
+            "*.127.0.0.1",
+            "*.::1",
+            "*.1",
+        ] {
+            assert!(HostPattern::parse(bad).is_err(), "{bad:?}");
+        }
     }
 
     #[test]

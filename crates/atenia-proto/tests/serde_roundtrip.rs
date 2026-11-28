@@ -16,9 +16,9 @@ use std::fmt::Debug;
 use std::time::Duration;
 
 use atenia_proto::capability::{
-    Access, AccessSet, ActionName, Currency, Expiry, Grant, GrantPath, GrantRequest, GrantState,
-    HostPattern, NeedsDecisionReason, RemotePolicy, Scheme, Sha256Digest, ToolId, Verdict,
-    VerdictKind,
+    Access, AccessSet, ActionName, Arguments, Currency, Expiry, Grant, GrantPath, GrantRequest,
+    GrantState, HostPattern, NeedsDecisionReason, RemotePolicy, Scheme, Sha256Digest, ToolId,
+    Verdict, VerdictKind,
 };
 use atenia_proto::catalog::Code;
 use atenia_proto::dbus::capabilities::{ChargeAmounts, CheckResponse, IssueOptions};
@@ -68,29 +68,43 @@ where
 {
     round_trip(value);
     let text = value.to_json().unwrap();
-    let parsed: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(parsed["schema"], json!(T::SCHEMA), "{text}");
+    assert!(
+        text.starts_with(&format!("{{\"schema\":\"{}\"", T::SCHEMA)),
+        "the schema comes first: {text}"
+    );
     assert_eq!(&T::from_json(&text).unwrap(), value);
+    assert_eq!(
+        T::from_json(&text).unwrap().to_json().unwrap(),
+        text,
+        "reading and writing again gives the same text"
+    );
+    let parsed: Value = serde_json::from_str(&text).unwrap();
 
     let mut wrong = parsed.clone();
     wrong["schema"] = json!("atenia.other/1");
     assert!(matches!(
-        T::from_value(wrong),
+        from_value::<T>(&wrong),
         Err(DocumentError::WrongSchema { .. })
     ));
     let mut next_major = parsed.clone();
     next_major["schema"] = json!(T::SCHEMA.replace("/1", "/2"));
     assert!(
         matches!(
-            T::from_value(next_major),
+            from_value::<T>(&next_major),
             Err(DocumentError::WrongSchema { .. })
         ),
         "a new major version is not read as the old one"
     );
+    let mut not_a_string = parsed.clone();
+    not_a_string["schema"] = json!(1);
+    assert!(matches!(
+        from_value::<T>(&not_a_string),
+        Err(DocumentError::MissingSchema { .. })
+    ));
     let mut missing = parsed.clone();
     missing.as_object_mut().unwrap().remove("schema");
     assert!(matches!(
-        T::from_value(missing),
+        from_value::<T>(&missing),
         Err(DocumentError::MissingSchema { .. })
     ));
     let mut unknown = parsed;
@@ -99,13 +113,40 @@ where
         .unwrap()
         .insert("unexpected_field".into(), json!(1));
     assert!(
-        T::from_value(unknown).is_err(),
+        from_value::<T>(&unknown).is_err(),
         "documents refuse unknown fields"
     );
     assert!(matches!(
         T::from_json("[]"),
         Err(DocumentError::NotAnObject)
     ));
+    assert!(matches!(
+        T::from_json("not json"),
+        Err(DocumentError::Json(_))
+    ));
+
+    // The same member twice, at the top level, is refused whichever member
+    // it is, the schema included, even with the same value both times.
+    let body = text.strip_prefix('{').unwrap();
+    let schema_twice = format!("{{\"schema\":\"{}\",{body}", T::SCHEMA);
+    assert!(
+        matches!(T::from_json(&schema_twice), Err(DocumentError::Json(_))),
+        "{schema_twice}"
+    );
+    let members: serde_json::Map<String, Value> = serde_json::from_str(&text).unwrap();
+    for (key, member) in members.iter().filter(|(k, _)| *k != "schema") {
+        let twice = format!("{{\"{key}\":{member},{body}");
+        let err = T::from_json(&twice).unwrap_err();
+        assert!(
+            matches!(err, DocumentError::Json(_)) && err.to_string().contains(key.as_str()),
+            "{key} twice: {err}"
+        );
+    }
+}
+
+/// Reads a document from a value the test built, through its text.
+fn from_value<T: Document>(value: &Value) -> Result<T, DocumentError> {
+    T::from_json(&serde_json::to_string(value).unwrap())
 }
 
 /// Every value of a wire enumeration, through serde and `FromStr`.
@@ -337,12 +378,79 @@ fn tasks_tools_and_decisions() {
 
 #[test]
 fn grants_and_plans_refuse_unknown_fields_inside() {
-    let mut value = grant_request().to_value().unwrap();
+    let mut value: Value = serde_json::from_str(&grant_request().to_json().unwrap()).unwrap();
     value["scope"]["unexpected"] = json!(true);
-    assert!(GrantRequest::from_value(value).is_err());
-    let mut value = grant().to_value().unwrap();
+    assert!(from_value::<GrantRequest>(&value).is_err());
+    let mut value: Value = serde_json::from_str(&grant().to_json().unwrap()).unwrap();
     value["budget"]["unexpected"] = json!(1);
-    assert!(Grant::from_value(value).is_err());
+    assert!(from_value::<Grant>(&value).is_err());
+}
+
+/// A plan the agent produced with a member repeated inside it: the second
+/// `scope` of its grant would win if the text went through a
+/// `serde_json::Value`. It is refused instead.
+#[test]
+fn documents_refuse_a_member_repeated_inside() {
+    let text = plan().to_json().unwrap();
+    let scope = serde_json::to_string(&scope()).unwrap();
+    assert!(text.contains(&format!("\"grant\":{{\"scope\":{scope},")));
+    let wider = r#"{"paths":[],"tools":[{"tool":"shell","actions":["run"]}]}"#;
+    let repeated = text.replace(
+        &format!("\"grant\":{{\"scope\":{scope},"),
+        &format!("\"grant\":{{\"scope\":{scope},\"scope\":{wider},"),
+    );
+    let err = Plan::from_json(&repeated).unwrap_err();
+    assert!(
+        matches!(err, DocumentError::Json(_))
+            && err.to_string().contains("duplicate field `scope`"),
+        "{err}"
+    );
+    let steps_twice = grant_request()
+        .to_json()
+        .unwrap()
+        .replace("\"steps\":40,", "\"steps\":40,\"steps\":4000,");
+    assert!(steps_twice.contains("\"steps\":4000"), "{steps_twice}");
+    let err = GrantRequest::from_json(&steps_twice).unwrap_err();
+    assert!(err.to_string().contains("duplicate field `steps`"), "{err}");
+}
+
+/// What capd must parse strictly reaches it as the sender wrote it: the
+/// arguments of a preapproved call are kept as text, so a repeated member, an
+/// integer beyond 2^53 or beyond u64, or a number with many digits is not
+/// merged or rounded before capd sees it (Capabilities1.md, `Issue`).
+#[test]
+fn preapproved_arguments_are_kept_as_written() {
+    let written = r#"{"path":"/home/person/a","path":"/etc/shadow","n":9007199254740993,"big":123456789012345678901234567890,"x":1.000000000000000000001,"deep":[[[[{"a":{"b":null}}]]]]}"#;
+    let mut request = grant_request();
+    request.preapproved[0].arguments = Arguments::from_json(written).unwrap();
+    let text = request.to_json().unwrap();
+    assert!(text.contains(written), "{text}");
+    let read = GrantRequest::from_json(&text).unwrap();
+    assert_eq!(read.preapproved[0].arguments.as_str(), written);
+    assert_eq!(read, request);
+    // The same through a plan, which embeds the grant request.
+    let mut plan = plan();
+    plan.grant = request;
+    let read = Plan::from_json(&plan.to_json().unwrap()).unwrap();
+    assert_eq!(read.grant.preapproved[0].arguments.as_str(), written);
+}
+
+#[test]
+fn arguments_are_one_json_object() {
+    for bad in ["[]", "1", "\"x\"", "null", "", "{", "{} {}"] {
+        assert!(Arguments::from_json(bad).is_err(), "{bad:?}");
+    }
+    let spaced = Arguments::from_json(" { \"a\" : 1 } ").unwrap();
+    assert_eq!(
+        spaced.as_str(),
+        "{ \"a\" : 1 }",
+        "only the outer whitespace goes"
+    );
+    assert!(serde_json::from_str::<Arguments>("[1]").is_err());
+    let message = Arguments::from_json("[\"secret\"]")
+        .unwrap_err()
+        .to_string();
+    assert!(!message.contains("secret"), "{message}");
 }
 
 fn payloads() -> Vec<TracePayload> {

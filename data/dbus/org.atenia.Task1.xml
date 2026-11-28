@@ -12,7 +12,7 @@
     <method name="Cancel"/>
     <!-- Restarts an interrupted task from its stored state. -->
     <method name="Resume"/>
-    <!-- Starts undo (ADR-0009); progress in UndoState. Options: dry_run b. -->
+    <!-- Starts undo (ADR-0009); progress in the Undo property. Options: dry_run b. -->
     <method name="Undo">
       <arg name="options" type="a{sv}" direction="in"/>
     </method>
@@ -57,7 +57,7 @@
     <property name="State" type="s" access="read"/>
     <property name="StateReason" type="s" access="read"/>
     <property name="Title" type="s" access="read"/>
-    <property name="UndoState" type="s" access="read"/>
+    <property name="Undo" type="s" access="read"/>
     <property name="Units" type="a{ss}" access="read"/>
     <property name="UpdatedAt" type="t" access="read"/>
     <property name="Usage" type="a{sv}" access="read"/>

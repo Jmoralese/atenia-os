@@ -17,9 +17,9 @@ states against the transitions below.
 |---|---|---|
 | `created` | Stored, not yet planned. | |
 | `planning` | The agent is turning the request into a plan and a proposed grant. | |
-| `awaiting_approval` | A `grant` decision is pending. | |
+| `awaiting_approval` | A `grant` decision is pending; units stop after a grace period. | |
 | `running` | The task's units are running (ADR-0004). | |
-| `waiting_decision` | A call needs the person; units may be stopped meanwhile. | |
+| `waiting_decision` | A call needs the person; units stop after a grace period. | |
 | `done` | Finished successfully. | yes |
 | `failed` | Finished with an error; `StateReason` says which. | yes |
 | `cancelled` | Stopped by the person. | yes |
@@ -34,20 +34,37 @@ with `IllegalTransition`:
 |---|---|
 | `created` | `planning`, `failed`, `cancelled` |
 | `planning` | `awaiting_approval`, `failed`, `cancelled`, `timed_out`, `interrupted` |
-| `awaiting_approval` | `running`, `failed`, `cancelled` |
+| `awaiting_approval` | `running`, `failed`, `cancelled`, `timed_out`, `interrupted` |
 | `running` | `awaiting_approval`, `waiting_decision`, `done`, `failed`, `cancelled`, `timed_out`, `budget_exhausted`, `interrupted` |
-| `waiting_decision` | `running`, `failed`, `cancelled`, `interrupted` |
+| `waiting_decision` | `running`, `failed`, `cancelled`, `timed_out`, `interrupted` |
 | `interrupted` | `planning`, `running`, `failed`, `cancelled` |
 | final states | none |
 
 `running` is reached only after approval (`awaiting_approval`), an answered
 decision (`waiting_decision`) or a resume (`interrupted`); `running` goes back
-to `awaiting_approval` when the agent asks for a wider grant. A task waiting
-for the person has no wall-time budget running, so `awaiting_approval` and
-`waiting_decision` cannot time out; a pending decision that expires fails the
-task (`decision_expired`). `interrupted` resumes to the phase it was in.
+to `awaiting_approval` when the agent asks for a wider grant. A pending
+decision that expires fails the task (`decision_expired`).
 
-Undo does not change the state; it is reported by the `UndoState` property.
+Both waiting states keep the task's units for a grace period before taskd
+stops them (ADR-0004, default 60 s); this includes `awaiting_approval` after
+`planning` or `running`, whose agent is still alive. Two consequences:
+
+* **Timeout.** `RuntimeMaxSec=` keeps counting while the units are alive, so
+  the grace period counts towards the wall-time budget; only the time after
+  taskd has stopped the units costs nothing. A `Result=timeout` during the
+  grace period ends the task as `timed_out` from either waiting state, and its
+  pending decisions are withdrawn.
+* **Interruption.** If taskd or the session stops during the grace period, the
+  units have no live channel on restart; taskd stops them and marks the task
+  `interrupted` from either waiting state, withdrawing its pending decisions
+  because the agent that asked is gone. A waiting task whose units taskd had
+  already stopped keeps its state and its pending decision.
+
+`Resume` takes an interrupted task to `planning` if no grant has been issued
+yet (the agent proposes it again) and to `running` otherwise; a withdrawn
+decision is raised again when the agent repeats its call.
+
+Undo does not change the state; it is reported by the `Undo` property.
 
 ## Interface `org.atenia.Tasks1` (root object)
 
@@ -119,7 +136,7 @@ only one match rule. Also reflected in the task object's `State` property.
 | `Usage` | `a{sv}` | Same keys, amounts used so far. Emits `PropertiesChanged` at most once per second. |
 | `Labels` | `(ss)` | Context label (integrity, confidentiality), ADR-0012. |
 | `PendingDecisions` | `ao` | Paths of pending decisions for this task. |
-| `UndoState` | `s` | `unavailable`, `available`, `in_progress`, `done`, `partial`, `conflict`. Named `UndoState` so that it does not share its name with the `Undo` method: in zbus both are methods of one Rust impl, which cannot share a name. |
+| `Undo` | `s` | `unavailable`, `available`, `in_progress`, `done`, `partial`, `conflict`. |
 | `Units` | `a{ss}` | `slice`, `agent`, `tools` unit names while running (for administrators). |
 
 ### Methods
@@ -141,7 +158,7 @@ Restarts an `interrupted` task from its stored state. Errors: `IllegalTransition
 Undo(in a{sv} options)
 ```
 
-Starts undo (ADR-0009). Returns at once; progress via the `UndoState` property. A
+Starts undo (ADR-0009). Returns at once; progress via the `Undo` property. A
 conflict creates a decision of kind `undo_conflict`. Options: `dry_run` `b`
 (fills the trace with what would be restored, changes nothing). Errors:
 `IllegalTransition` (task not final), `Unavailable` (nothing to undo).

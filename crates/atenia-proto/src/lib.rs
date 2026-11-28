@@ -16,7 +16,8 @@
 //! * [`routing`]: [`RoutingDecision`] and the privacy modes (ADR-0007).
 //! * [`trace`]: [`TraceEvent`] and its typed payloads.
 //! * [`catalog`]: the stable [`Code`]s and the D-Bus [`Error`].
-//! * [`document`]: versioned JSON documents (`"schema": "atenia.<name>/<n>"`).
+//! * [`document`]: versioned JSON documents (`"schema": "atenia.<name>/<n>"`),
+//!   and [`document::RawJson`] for tool arguments kept as written.
 //! * [`dbus`]: for each of the five services, a service trait, a zbus server
 //!   and a zbus proxy that match the introspection XML in `data/dbus/`.
 //! * [`id`] and [`time`]: identifiers and timestamps as the wire carries them.

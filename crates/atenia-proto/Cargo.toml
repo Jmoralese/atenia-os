@@ -11,7 +11,9 @@ publish.workspace = true
 
 [dependencies]
 serde = { workspace = true, features = ["derive"] }
-serde_json = { workspace = true }
+# raw_value: tool arguments and tool results are held as the JSON text that
+# was sent (document.rs), so capd parses exactly those bytes.
+serde_json = { workspace = true, features = ["raw_value"] }
 thiserror = { workspace = true }
 zbus = { workspace = true, features = ["proxy", "service"] }
 

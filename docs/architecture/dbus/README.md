@@ -58,7 +58,7 @@ string.
 | Digests | `s` | SHA-256 as 64 lowercase hexadecimal characters. |
 | Labels | `(ss)` | `(integrity, confidentiality)`, ADR-0012. |
 | Extensible options | `a{sv}` | Unknown keys are rejected with `org.atenia.Error.InvalidArgument`, so typos do not pass silently. |
-| Structured documents | `s` (JSON) | Only for deeply nested, versioned documents: plans, model requests, surfaces, trace payloads. Each document has a `"schema"` field such as `"atenia.plan/1"`; schemas live in `atenia-proto`. Maximum 1 MiB per argument. |
+| Structured documents | `s` (JSON) | Only for deeply nested, versioned documents: plans, model requests, surfaces, trace payloads. Each document has a `"schema"` field such as `"atenia.plan/1"`; schemas live in `atenia-proto`. Maximum 1 MiB per argument. A member name that appears twice in one object of the schema is `InvalidArgument`. Two kinds of embedded JSON are not objects of the schema: tool arguments (`preapproved[].arguments`, a trace's `call.arguments`) are kept as written and passed on to capd, whose strict parser refuses repeated names there; an MCP result in a `tool_result` trace payload is held as a parsed value, which keeps the last of two equal names. |
 | Streams and bulk data | `h` | The caller passes a file descriptor (usually a pipe's write end); the service writes JSON Lines to it and closes it. |
 
 Security-relevant inputs that capd evaluates are plain D-Bus types or JSON that

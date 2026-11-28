@@ -12,9 +12,9 @@
 //! |---|---|
 //! | `created` | `planning`, `failed`, `cancelled` |
 //! | `planning` | `awaiting_approval`, `failed`, `cancelled`, `timed_out`, `interrupted` |
-//! | `awaiting_approval` | `running`, `failed`, `cancelled` |
-//! | `running` | `waiting_decision`, `awaiting_approval`, `done`, `failed`, `cancelled`, `timed_out`, `budget_exhausted`, `interrupted` |
-//! | `waiting_decision` | `running`, `failed`, `cancelled`, `interrupted` |
+//! | `awaiting_approval` | `running`, `failed`, `cancelled`, `timed_out`, `interrupted` |
+//! | `running` | `awaiting_approval`, `waiting_decision`, `done`, `failed`, `cancelled`, `timed_out`, `budget_exhausted`, `interrupted` |
+//! | `waiting_decision` | `running`, `failed`, `cancelled`, `timed_out`, `interrupted` |
 //! | `interrupted` | `planning`, `running`, `failed`, `cancelled` |
 //! | `done`, `failed`, `cancelled`, `timed_out`, `budget_exhausted` | none (final) |
 //!
@@ -28,17 +28,34 @@
 //!   there is a single path to issuing. A running task that needs more
 //!   authority proposes a new grant and returns to `awaiting_approval`
 //!   (ADR-0005, "Lifetime").
-//! * `timed_out` and `budget_exhausted` need units that run and a budget:
-//!   `RuntimeMaxSec=` applies to the units of `planning` and `running`, and a
-//!   budget exists once the grant does, so only `running` exhausts it. Waiting
-//!   costs no wall time (ADR-0004), so `waiting_decision` cannot time out.
-//! * `interrupted` happens to states whose units may be running when taskd or
-//!   the session stops: `planning`, `running`, and `waiting_decision` during
-//!   the grace period before its units stop (ADR-0004). `created` and
-//!   `awaiting_approval` have no units, so a restart leaves them as they are.
+//! * **Both waiting states keep their units for a grace period.**
+//!   `awaiting_approval` and `waiting_decision` each wait for a decision, and
+//!   ADR-0004 stops a waiting task's units only after a grace period (default
+//!   60 s). When `awaiting_approval` follows `planning` or `running`, the
+//!   agent's units are still alive during that period, exactly as for
+//!   `waiting_decision`.
+//! * `timed_out` happens to states whose units may be alive, because it is
+//!   systemd's `Result=timeout` of `RuntimeMaxSec=` (ADR-0004): `planning`,
+//!   `running`, and both waiting states during their grace period. The grace
+//!   period is wall time of live units, so it counts towards the wall-time
+//!   budget; only the time after taskd has stopped the units costs nothing
+//!   (ADR-0004). A timeout during the grace period therefore ends the task as
+//!   `timed_out`, and its pending decisions are withdrawn.
+//! * `budget_exhausted` needs a budget, which exists once the grant does, and
+//!   a step, token or money charge, which only a running agent makes; so only
+//!   `running` exhausts it.
+//! * `interrupted` happens to states whose units may be alive when taskd or
+//!   the session stops: `planning`, `running`, and both waiting states during
+//!   their grace period (ADR-0004: on startup taskd stops the agent units it
+//!   has no channel to and marks those tasks `interrupted`). A waiting task
+//!   whose units taskd had already stopped has nothing to interrupt and keeps
+//!   its state and its pending decision across a restart. `created` has no
+//!   units. When a task becomes `interrupted`, taskd withdraws its pending
+//!   decisions: the agent that asked is gone.
 //! * `Resume` returns an interrupted task to the state its stored context
-//!   allows: `planning` if it had no plan yet, `running` otherwise (a pending
-//!   decision is raised again when the agent repeats its call, ADR-0004).
+//!   allows: `planning` if no grant has been issued yet (the agent proposes
+//!   it again), `running` otherwise (a withdrawn decision is raised again
+//!   when the agent repeats its call, ADR-0004).
 //! * Denying the `grant` decision cancels the task (reason `grant_denied`);
 //!   its expiry fails it (reason `decision_expired`).
 
@@ -59,11 +76,11 @@ wire_enum! {
         Created = "created",
         /// The agent is turning the request into a plan and a proposed grant.
         Planning = "planning",
-        /// A `grant` decision is pending.
+        /// A `grant` decision is pending; units stop after a grace period.
         AwaitingApproval = "awaiting_approval",
         /// The task's units are running (ADR-0004).
         Running = "running",
-        /// A call needs the person; units may be stopped meanwhile.
+        /// A call needs the person; units stop after a grace period.
         WaitingDecision = "waiting_decision",
         /// Finished successfully. Final.
         Done = "done",
@@ -110,7 +127,10 @@ impl TaskState {
         match self {
             Self::Created => &[Planning, Failed, Cancelled],
             Self::Planning => &[AwaitingApproval, Failed, Cancelled, TimedOut, Interrupted],
-            Self::AwaitingApproval => &[Running, Failed, Cancelled],
+            // Both wait for a decision with their units in a grace period.
+            Self::AwaitingApproval | Self::WaitingDecision => {
+                &[Running, Failed, Cancelled, TimedOut, Interrupted]
+            }
             Self::Running => &[
                 AwaitingApproval,
                 WaitingDecision,
@@ -121,7 +141,6 @@ impl TaskState {
                 BudgetExhausted,
                 Interrupted,
             ],
-            Self::WaitingDecision => &[Running, Failed, Cancelled, Interrupted],
             Self::Interrupted => &[Planning, Running, Failed, Cancelled],
             Self::Done
             | Self::Failed
@@ -177,8 +196,8 @@ wire_enum! {
 }
 
 wire_enum! {
-    /// The undo status of a task (`org.atenia.Task1.Undo`, ADR-0009). Undo
-    /// never changes the task's state.
+    /// The undo status of a task (the `org.atenia.Task1.Undo` property,
+    /// ADR-0009). Undo never changes the task's state.
     pub enum UndoState ("undo state") {
         /// Nothing the task did can be undone.
         Unavailable = "unavailable",

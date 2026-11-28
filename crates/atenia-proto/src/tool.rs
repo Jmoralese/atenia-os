@@ -24,8 +24,9 @@ pub struct ToolCall {
     pub tool: ToolId,
     /// The action (the MCP tool name).
     pub action: ActionName,
-    /// The arguments as the model produced them. capd parses and
-    /// canonicalizes them itself; these are never the bytes that run.
+    /// The arguments exactly as the model produced them, which taskd passes
+    /// to capd's `Check` unchanged. capd parses and canonicalizes them
+    /// itself; these are never the bytes that run.
     pub arguments: Arguments,
     /// The context label at the moment of the call (ADR-0012).
     pub label: Label,
@@ -52,7 +53,14 @@ wire_enum! {
 pub enum ToolResult {
     /// The tool succeeded; `result` is the MCP result.
     Ok {
-        /// The MCP `CallToolResult`, held without interpretation.
+        /// The MCP `CallToolResult` as a parsed JSON value. Parsing keeps
+        /// the last of two members with the same name and reads integers
+        /// beyond `u64` as floating point; capd never checks results, so
+        /// nothing is decided on these bytes. (It is not a [`RawJson`]
+        /// because this enum is internally tagged, and serde buffers the
+        /// fields of such an enum before reading them.)
+        ///
+        /// [`RawJson`]: crate::document::RawJson
         result: Value,
         /// The label taskd gave the result.
         label: Label,
