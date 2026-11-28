@@ -1,0 +1,53 @@
+# atenia-taskd: the task service of AtenIA OS (ADR-0003, ADR-0004), in the
+# person's user manager. It owns org.atenia.Tasks1 and org.atenia.Decisions1 on
+# the session bus and is started by D-Bus activation
+# (/usr/share/dbus-1/services/org.atenia.{Tasks1,Decisions1}.service), so it
+# has no [Install] section.
+
+[Unit]
+Description=AtenIA OS task service
+Documentation=https://github.com/Jmoralese/atenia-os/blob/main/docs/architecture/dbus/Tasks1.md
+
+[Service]
+# READY=1 comes after crash recovery, after every object is exported and
+# after both names are owned; the watchdog is fed only while the store
+# answers.
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/bin/atenia-taskd
+WatchdogSec=30s
+Restart=on-failure
+RestartSec=1s
+# capd identifies taskd by this exact cgroup (ADR-0005, "Caller identity").
+Slice=app.slice
+
+# The store under $XDG_STATE_HOME/atenia is created 0700 and its files 0600;
+# UMask covers everything else taskd writes.
+UMask=0077
+# A core dump would hold task requests, traces and decisions.
+LimitCORE=0
+
+# Hardening that works in a per-user service manager. These settings use
+# seccomp and prctl only, which an unprivileged manager can apply once
+# NoNewPrivileges= is set.
+NoNewPrivileges=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+# The session bus, the journal and sd_notify are all AF_UNIX.
+RestrictAddressFamilies=AF_UNIX
+#
+# Not set, on purpose: the file-system and namespace options
+# (ProtectSystem=, ProtectHome=, PrivateTmp=, PrivateDevices=, ProtectProc=,
+# ProtectKernel*=, PrivateUsers=). In a user manager they need a user
+# namespace (systemd implies PrivateUsers= for them), and taskd must act as
+# the person outside one: it resolves and creates the paths of a grant in the
+# person's home and watches its task units' processes through pidfds
+# (ADR-0004). T013, which adds those duties, decides whether any of them can
+# be confined further.

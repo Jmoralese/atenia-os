@@ -6,6 +6,13 @@
 * **Decision objects**: `/org/atenia/Decisions1/decision/<id>`, implementing
   `org.atenia.Decision1`.
 
+**Implemented so far (T012).** taskd stores decisions, serves both
+interfaces, and withdraws a task's pending decisions when the task ends or is
+interrupted. Raising decisions and answering them (`Decide`, expiry, the
+notification) is the decision flow of T024: until then `Decide` answers
+`IllegalTransition` for a decision that is not pending and `Unavailable` for
+one that is.
+
 A decision is a question to the person with options, a recommendation and,
 when it concerns an action, a **binding** to the exact call it would allow
 (ADR-0005). It is the project's answer to "the person supervises and decides".

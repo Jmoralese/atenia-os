@@ -101,6 +101,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "atenia-taskd"
+version = "0.0.0"
+dependencies = [
+ "atenia-common",
+ "atenia-proto",
+ "futures-util",
+ "getrandom 0.4.3",
+ "rusqlite",
+ "rustix",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "toml",
+ "tracing",
+ "zbus",
+]
+
+[[package]]
 name = "atenia-vmtest"
 version = "0.0.0"
 dependencies = [

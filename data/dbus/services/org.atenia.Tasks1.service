@@ -1,0 +1,5 @@
+[D-BUS Service]
+Name=org.atenia.Tasks1
+# Started by the user manager, never by the bus itself.
+Exec=/bin/false
+SystemdService=atenia-taskd.service

@@ -12,10 +12,10 @@
 # library that the daemons link statically, so its package carries what they
 # share at run time rather than code: the NOTICE that Apache-2.0 asks to ship
 # with the binaries and the configuration reference. Each daemon gets its own
-# package_<name>() as its crate appears: atenia-capd, the capability broker.
+# package_<name>() as its crate appears: atenia-capd, the capability broker, and atenia-taskd.
 
 pkgbase=atenia
-pkgname=(atenia-common atenia-capd)
+pkgname=(atenia-common atenia-capd atenia-taskd)
 # The workspace version in /Cargo.toml; tests/packaging/build.test.sh checks
 # that the two agree.
 pkgver=0.0.0
@@ -28,6 +28,8 @@ license=(Apache-2.0)
 # namcap asks a split PKGBUILD to name the run-time dependencies of its
 # packages here too; the dev container has all of them.
 makedepends=(cargo dbus libgcc systemd)
+# taskd's integration tests run it on a private dbus-daemon.
+checkdepends=(dbus)
 # makepkg's LTO flags make gcc write GCC IR objects for the C code that
 # crates build (the SQLite that rusqlite bundles), which the Rust linker
 # cannot read. No -debug package: none is published, and namcap rejects the
@@ -95,4 +97,30 @@ package_atenia-capd() {
         "${pkgdir}/usr/share/polkit-1/actions/org.atenia.capabilities.policy"
     install -Dm644 data/config/capd.toml "${pkgdir}/usr/share/atenia/capd.toml"
     install -Dm644 docs/reference/capd.md "${pkgdir}/usr/share/doc/atenia/capd.md"
+}
+
+package_atenia-taskd() {
+    pkgdesc="AtenIA OS task service: task store, lifecycle, Tasks1 and Decisions1 on the session bus (pre-alpha)"
+    # The user manager that runs the unit is systemd, which every Arch system
+    # has (base); a dependency on it would only make namcap ask for it in
+    # makedepends. atenia-common carries the NOTICE the binary ships under.
+    depends=(atenia-common glibc libgcc)
+    cd atenia-workspace
+    install -Dm755 "${srcdir}/target/release/atenia-taskd" "${pkgdir}/usr/bin/atenia-taskd"
+    install -Dm644 data/systemd/user/atenia-taskd.service \
+        "${pkgdir}/usr/lib/systemd/user/atenia-taskd.service"
+    # D-Bus activation through the user manager (dbus/README.md).
+    install -Dm644 data/dbus/services/org.atenia.Tasks1.service \
+        "${pkgdir}/usr/share/dbus-1/services/org.atenia.Tasks1.service"
+    install -Dm644 data/dbus/services/org.atenia.Decisions1.service \
+        "${pkgdir}/usr/share/dbus-1/services/org.atenia.Decisions1.service"
+    # The interfaces taskd serves, for introspection tools.
+    install -Dm644 data/dbus/org.atenia.Tasks1.xml \
+        "${pkgdir}/usr/share/dbus-1/interfaces/org.atenia.Tasks1.xml"
+    install -Dm644 data/dbus/org.atenia.Task1.xml \
+        "${pkgdir}/usr/share/dbus-1/interfaces/org.atenia.Task1.xml"
+    install -Dm644 data/dbus/org.atenia.Decisions1.xml \
+        "${pkgdir}/usr/share/dbus-1/interfaces/org.atenia.Decisions1.xml"
+    install -Dm644 data/dbus/org.atenia.Decision1.xml \
+        "${pkgdir}/usr/share/dbus-1/interfaces/org.atenia.Decision1.xml"
 }

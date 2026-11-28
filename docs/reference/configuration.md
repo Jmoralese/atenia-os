@@ -3,9 +3,9 @@
 How every AtenIA OS component reads its configuration, where it logs and where
 it gets its secrets. The code is in `crates/atenia-common`.
 
-Status: pre-alpha. atenia-routerd is the first component that reads its
-configuration this way ([routerd](#routerd)); the others will use the same
-mechanism.
+Status: pre-alpha. This page describes the shared mechanism every component
+uses; atenia-routerd ([routerd](#routerd)) and atenia-taskd
+([taskd.toml](#taskdtoml)) read their configuration this way.
 
 ## Configuration layers
 
@@ -57,6 +57,27 @@ systemd uses for drop-in directories (`systemd.unit(5)`):
 * a missing directory is empty; names starting with `.` and names not ending
   in `.toml` are ignored; a `.toml` entry that is neither a file nor a
   symbolic link to one is an error.
+
+## taskd.toml
+
+atenia-taskd runs as the person, so it reads all three layers. Every key is
+optional; an unknown key or a value outside its range stops taskd at start-up
+with an error that names the file.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `trace_limit_bytes` | integer | `268435456` (256 MiB) | Most bytes of trace (and, with T013, context) one task may store; at least `65536`. A task that would pass it ends as `failed` with reason `trace_limit` (ADR-0015 §7, ADR-0016). |
+| `export_stall_timeout_ms` | integer | `30000` | How long `Task1.ExportTrace` waits for a reader that makes no room before it closes the descriptor; at least `1`. |
+
+```toml
+# ~/.config/atenia/taskd.toml
+trace_limit_bytes = 67108864
+```
+
+taskd keeps its store in `$XDG_STATE_HOME/atenia/tasks.sqlite` (directory
+`0700`, file `0600`). Its logs carry task and decision IDs, states and sizes,
+never a request, a title, a trace payload or a decision's arguments, at any
+level.
 
 ## Directories
 

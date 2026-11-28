@@ -2,6 +2,7 @@ amd-ucode
 atenia-capd
 atenia-common
 atenia-keyring
+atenia-taskd
 base
 intel-ucode
 linux

@@ -261,10 +261,19 @@ for desc in "${local_descs[@]}"; do
     [[ ",${validation}," == *,pgp,* ]] || not_pgp+=" ${desc#var/lib/pacman/local/}(${validation:-none})"
 done
 assert_eq "" "${not_pgp}" "packages not validated by signature"
-for pkg in atenia-common atenia-keyring atenia-capd; do
+for pkg in atenia-common atenia-keyring atenia-capd atenia-taskd; do
     grep -qE "^var/lib/pacman/local/${pkg}-[^/-]+-[^/-]+/desc$" < <(printf '%s\n' "${local_descs[@]}") ||
         fail "${pkg} is not in the image's local database"
 done
+
+t "atenia-taskd's binary, user unit and D-Bus activation files are on the live system"
+for path in /usr/bin/atenia-taskd /usr/lib/systemd/user/atenia-taskd.service \
+    /usr/share/dbus-1/services/org.atenia.Tasks1.service \
+    /usr/share/dbus-1/services/org.atenia.Decisions1.service; do
+    grep -qE " ${path}$" <<<"${LISTING}" || fail "${path} is not in the image"
+done
+assert_contains "$(root_file usr/lib/systemd/user/atenia-taskd.service)" "Type=notify" \
+    "atenia-taskd.service in the image"
 
 t "the udev rule that keeps systemd-loop@ off the boot CD-ROM is on the live system"
 assert_contains "$(root_file etc/udev/rules.d/98-atenia-live-no-cdrom-loop.rules)" \

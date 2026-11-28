@@ -342,8 +342,16 @@ impl Task1Service for TaskMock {
 
     async fn get_trace(&self, _: Caller, after_seq: u64, limit: u32) -> Result<TracePage, Error> {
         self.0.push(format!("get_trace {after_seq} {limit}"));
+        let mut event = trace_event();
+        if after_seq == OVERSIZED_AFTER {
+            // A payload over the document limit, which no service should
+            // hold (issue #43).
+            event.payload = TracePayload::Note(NoteEvent {
+                text: "x".repeat(atenia_proto::document::MAX_DOCUMENT_BYTES + 1),
+            });
+        }
         Ok(TracePage {
-            events: vec![trace_event()],
+            events: vec![event],
             next_seq: None,
         })
     }
@@ -362,6 +370,9 @@ impl Task1Service for TaskMock {
         Ok(())
     }
 }
+
+/// The `after_seq` for which [`TaskMock`] returns an oversized event.
+const OVERSIZED_AFTER: u64 = 99;
 
 fn trace_event() -> TraceEvent {
     TraceEvent {
@@ -536,6 +547,13 @@ async fn tasks1_and_task1() {
     let (events, next_seq): (Vec<WireTraceEvent>, u64) = task.get_trace(0, 50).await.unwrap();
     assert_eq!(next_seq, 0, "0 is the end of the trace");
     assert_eq!(TraceEvent::from_wire(&events[0]).unwrap(), trace_event());
+    // A value the service cannot send is the service's failure, not the
+    // caller's invalid argument (issue #43).
+    match task.get_trace(OVERSIZED_AFTER, 50).await.unwrap_err() {
+        // zbus maps the standard error name back to its fdo variant.
+        Error::ZBus(zbus::Error::FDO(e)) if matches!(*e, zbus::fdo::Error::Failed(_)) => {}
+        other => panic!("expected org.freedesktop.DBus.Error.Failed, got {other:?}"),
+    }
     let (mut mine, theirs) = fd_pair();
     task.export_trace(zbus::Fd::from(theirs)).await.unwrap();
     assert_eq!(read_exact(&mut mine, 10), "{\"seq\":1}\n");
@@ -553,6 +571,7 @@ async fn tasks1_and_task1() {
             "resume",
             "undo UndoOptions { dry_run: true }",
             "get_trace 0 50",
+            "get_trace 99 50",
             "delete"
         ]
     );

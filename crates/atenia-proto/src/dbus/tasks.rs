@@ -19,7 +19,7 @@ use super::{
 };
 use crate::capability::{Budget, Usage};
 use crate::catalog::Error;
-use crate::document::Document;
+use crate::document::{Document, DocumentError};
 use crate::id::{DecisionId, TaskId};
 use crate::routing::PrivacyMode;
 use crate::task::{Plan, Task, TaskClass, TaskState};
@@ -315,6 +315,15 @@ pub trait Tasks1 {
     fn waiting_count(&self) -> zbus::Result<u32>;
 }
 
+/// The error for a stored value the server cannot write back to the wire.
+///
+/// The service produced the value, so the failure is the server's and is
+/// answered `org.freedesktop.DBus.Error.Failed`, never `InvalidArgument`,
+/// which would blame the caller (issue #43).
+fn server_failure(e: &DocumentError) -> Error {
+    zbus::fdo::Error::Failed(format!("the service holds a value it cannot send: {e}")).into()
+}
+
 /// The options of `Task1.Undo`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct UndoOptions {
@@ -542,7 +551,7 @@ impl<S: Task1Service> Task1Server<S> {
         let events = page
             .events
             .iter()
-            .map(TraceEvent::to_wire)
+            .map(|e| e.to_wire().map_err(|err| server_failure(&err)))
             .collect::<Result<_, _>>()?;
         Ok((events, page.next_seq.unwrap_or(0)))
     }
@@ -627,7 +636,7 @@ impl<S: Task1Service> Task1Server<S> {
     #[zbus(property)]
     async fn plan(&self) -> Result<String, Error> {
         match self.service.plan().await? {
-            Some(plan) => Ok(plan.to_json()?),
+            Some(plan) => plan.to_json().map_err(|e| server_failure(&e)),
             None => Ok(String::new()),
         }
     }

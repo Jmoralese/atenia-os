@@ -1,0 +1,433 @@
+//! taskd's store: tasks, their traces and their decisions in one SQLite
+//! database (ADR-0016), `$XDG_STATE_HOME/atenia/tasks.sqlite`.
+//!
+//! The store is where the task lifecycle is enforced. Every change is one
+//! SQLite transaction that checks the state machine of `atenia_proto::task`,
+//! writes the new state and appends the matching trace event, so a crash
+//! leaves either all of a change or none of it.
+//!
+//! * **Durability.** Write-ahead log (`journal_mode = WAL`) with
+//!   `synchronous = FULL`: a change is on disk when its call returns, and a
+//!   `kill -9` at any point leaves a consistent database.
+//! * **Crash recovery** ([`Store::recover`]): when taskd starts, tasks whose
+//!   units may still have been alive are `interrupted` (ADR-0004).
+//! * **Limits** (ADR-0015 section 7): at most the configured bytes of trace
+//!   per task; a trace event over the 1 MiB document limit is replaced by a
+//!   note from taskd that says so.
+//! * **Scrubbing** (ADR-0016): `secure_delete` on every connection, and after
+//!   a task is deleted the write-ahead log is checkpointed and truncated, so
+//!   the deleted text is in neither the database file nor its `-wal`.
+//!
+//! The store is synchronous; the service runs it on blocking threads.
+
+mod decisions;
+mod tasks;
+mod trace;
+
+#[cfg(test)]
+mod tests;
+
+use std::fs::{self, OpenOptions};
+use std::io;
+use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+
+use atenia_proto::Error;
+use atenia_proto::id::{DecisionId, TaskId};
+use atenia_proto::task::{IllegalTransition, TaskState};
+use atenia_proto::trace::TraceKind;
+use rusqlite::{Connection, OpenFlags};
+
+pub use decisions::DecisionPage;
+pub use tasks::{Deleted, NewTask, TaskPage, TaskRecord};
+pub use trace::{Appended, MAX_TRACE_PAGE_BYTES};
+
+/// File name of the database in `$XDG_STATE_HOME/atenia`.
+pub const FILE_NAME: &str = "tasks.sqlite";
+
+/// `PRAGMA application_id` of taskd's database: "ATKD".
+pub const APPLICATION_ID: i32 = 0x4154_4b44;
+
+/// The migrations, in order: migration `n` (from 1) brings the schema to
+/// version `n`.
+const MIGRATIONS: &[&str] = &[include_str!("schema-1.sql")];
+
+/// The schema version this taskd writes.
+pub const SCHEMA_VERSION: usize = MIGRATIONS.len();
+
+/// Errors of the store.
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    /// SQLite failed.
+    #[error("database: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    /// A file next to the database could not be prepared or read.
+    #[error("{}: {source}", .path.display())]
+    Io {
+        /// The file.
+        path: PathBuf,
+        /// What failed.
+        #[source]
+        source: io::Error,
+    },
+    /// The database was written by a newer taskd.
+    #[error("the database has schema version {found}; this taskd knows versions up to {known}")]
+    Newer {
+        /// Its version.
+        found: i64,
+        /// Ours.
+        known: usize,
+    },
+    /// The file is a SQLite database, but not taskd's.
+    #[error("the database's application_id is {0:#x}, not taskd's")]
+    NotOurs(i32),
+    /// A setting did not take effect.
+    #[error("PRAGMA {pragma} answered {found:?}")]
+    Pragma {
+        /// The pragma.
+        pragma: &'static str,
+        /// What SQLite answered.
+        found: String,
+    },
+    /// A stored value does not parse: the database was changed outside
+    /// taskd, or a bug wrote it.
+    #[error("the database holds an invalid {what}: {message}")]
+    Corrupt {
+        /// What was being read.
+        what: &'static str,
+        /// Why it is invalid.
+        message: String,
+    },
+    /// No task with this ID.
+    #[error("no task {0}")]
+    TaskNotFound(TaskId),
+    /// No decision with this ID.
+    #[error("no decision {0}")]
+    DecisionNotFound(DecisionId),
+    /// The state machine does not allow it.
+    #[error(transparent)]
+    IllegalTransition(#[from] IllegalTransition),
+    /// The operation needs a final task (`Delete`, `Undo`, `GetResult`).
+    #[error("the task is {0}, not in a final state")]
+    NotFinal(TaskState),
+    /// A change the store refuses for what it asks, not for the task's
+    /// state (for example a decision that does not validate).
+    #[error("{0}")]
+    Invalid(String),
+    /// The task's trace is at its limit; the task failed with `trace_limit`.
+    #[error("the task's trace reached its limit of {limit} bytes")]
+    TraceLimit {
+        /// The limit.
+        limit: u64,
+    },
+    /// Rows were deleted, but the write-ahead log could not be truncated, so
+    /// it may still hold their content (ADR-0016). taskd checkpoints again
+    /// at its next start.
+    #[error(
+        "deleted, but the write-ahead log is not yet scrubbed (checkpoint busy {busy}, {wal_bytes} bytes left)"
+    )]
+    ScrubIncomplete {
+        /// The checkpoint's `busy` result.
+        busy: i64,
+        /// Size of the `-wal` file afterwards.
+        wal_bytes: u64,
+    },
+}
+
+impl StoreError {
+    pub(crate) fn corrupt(what: &'static str, message: &impl ToString) -> Self {
+        Self::Corrupt {
+            what,
+            message: message.to_string(),
+        }
+    }
+}
+
+impl From<StoreError> for Error {
+    /// The D-Bus error for a store error. Failures that are not the
+    /// caller's are `org.freedesktop.DBus.Error.Failed`, with a message that
+    /// names no content.
+    fn from(e: StoreError) -> Self {
+        match e {
+            StoreError::TaskNotFound(id) => Self::NotFound(format!("no task {id}")),
+            StoreError::DecisionNotFound(id) => Self::NotFound(format!("no decision {id}")),
+            StoreError::IllegalTransition(t) => t.into(),
+            e @ (StoreError::NotFinal(_) | StoreError::TraceLimit { .. }) => {
+                Self::IllegalTransition(e.to_string())
+            }
+            StoreError::Invalid(m) => Self::InvalidArgument(m),
+            other => zbus::fdo::Error::Failed(other.to_string()).into(),
+        }
+    }
+}
+
+/// A change to one task, as the service publishes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Transition {
+    /// The task.
+    pub task: TaskId,
+    /// The state before.
+    pub from: TaskState,
+    /// The state after.
+    pub to: TaskState,
+    /// The decisions withdrawn by it.
+    pub withdrawn: Vec<DecisionId>,
+    /// The trace events it appended, in order.
+    pub events: Vec<(u64, TraceKind)>,
+}
+
+/// The task store.
+#[derive(Debug)]
+pub struct Store {
+    conn: Connection,
+    path: PathBuf,
+    trace_limit: u64,
+    /// A `Delete` whose scrub did not complete; repeated before the next
+    /// operation.
+    scrub_pending: bool,
+}
+
+impl Store {
+    /// Opens (or creates) the database at `path`, applies the settings and
+    /// the migrations, and checkpoints the write-ahead log, which finishes a
+    /// scrub that a crash interrupted.
+    ///
+    /// The file is created with mode `0600`, and an existing one is set to
+    /// it; the path must not be a symbolic link. `trace_limit` is the most
+    /// bytes of trace stored per task.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] if the file cannot be opened, is not taskd's,
+    /// was written by a newer taskd, or a setting does not take effect.
+    pub fn open(path: &Path, trace_limit: u64) -> Result<Self, StoreError> {
+        let io = |source| StoreError::Io {
+            path: path.to_owned(),
+            source,
+        };
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .mode(0o600)
+            .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
+            .open(path)
+            .map_err(io)?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(io)?;
+        drop(file);
+
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        let mut store = Self {
+            conn,
+            path: path.to_owned(),
+            trace_limit,
+            scrub_pending: false,
+        };
+        store.configure()?;
+        store.migrate()?;
+        // A crash between a delete's commit and its checkpoint left the
+        // deleted content in the log; this removes it.
+        store.checkpoint()?;
+        Ok(store)
+    }
+
+    /// The database file.
+    #[must_use]
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The path of the write-ahead log.
+    #[must_use]
+    pub fn wal_path(&self) -> PathBuf {
+        let mut name = self.path.clone().into_os_string();
+        name.push("-wal");
+        PathBuf::from(name)
+    }
+
+    /// The per-task trace limit in bytes.
+    #[must_use]
+    pub const fn trace_limit(&self) -> u64 {
+        self.trace_limit
+    }
+
+    /// The settings of every connection (ADR-0016).
+    fn configure(&self) -> Result<(), StoreError> {
+        // secure_delete before anything is written, so no deleted content
+        // is ever left in database pages.
+        self.expect_pragma("secure_delete", "ON", "1")?;
+        self.expect_pragma("journal_mode", "WAL", "wal")?;
+        self.expect_pragma("synchronous", "FULL", "2")?;
+        self.expect_pragma("foreign_keys", "ON", "1")?;
+        // Sorts and temporary tables stay in memory, so no content reaches
+        // a temporary file outside the scrubbed set.
+        self.expect_pragma("temp_store", "MEMORY", "2")?;
+        self.expect_pragma("trusted_schema", "OFF", "0")?;
+        Ok(())
+    }
+
+    /// Sets `pragma` to `value` and checks that reading it back gives
+    /// `expected`.
+    fn expect_pragma(
+        &self,
+        pragma: &'static str,
+        value: &str,
+        expected: &str,
+    ) -> Result<(), StoreError> {
+        self.conn.pragma_update(None, pragma, value)?;
+        let found: String = self
+            .conn
+            .query_row(&format!("PRAGMA {pragma}"), [], |r| {
+                r.get::<_, rusqlite::types::Value>(0)
+            })
+            .map(|v| match v {
+                rusqlite::types::Value::Integer(i) => i.to_string(),
+                rusqlite::types::Value::Text(t) => t.to_lowercase(),
+                other => format!("{other:?}"),
+            })?;
+        if found == expected {
+            Ok(())
+        } else {
+            Err(StoreError::Pragma { pragma, found })
+        }
+    }
+
+    /// Brings the schema to [`SCHEMA_VERSION`], one transaction per step.
+    fn migrate(&mut self) -> Result<(), StoreError> {
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))?;
+        let id: i32 = self
+            .conn
+            .pragma_query_value(None, "application_id", |r| r.get(0))?;
+        if version > 0 && id != APPLICATION_ID {
+            return Err(StoreError::NotOurs(id));
+        }
+        let applied = usize::try_from(version).map_err(|_| StoreError::Newer {
+            found: version,
+            known: SCHEMA_VERSION,
+        })?;
+        if applied > SCHEMA_VERSION {
+            return Err(StoreError::Newer {
+                found: version,
+                known: SCHEMA_VERSION,
+            });
+        }
+        for (index, sql) in MIGRATIONS.iter().enumerate().skip(applied) {
+            let tx = self.conn.transaction()?;
+            tx.execute_batch(sql)?;
+            tx.pragma_update(None, "application_id", APPLICATION_ID)?;
+            let version =
+                i64::try_from(index + 1).map_err(|e| StoreError::corrupt("schema version", &e))?;
+            tx.pragma_update(None, "user_version", version)?;
+            tx.commit()?;
+            tracing::info!(schema_version = index + 1, "migrated the task store");
+        }
+        Ok(())
+    }
+
+    /// The schema version of the open database.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Sqlite`] if it cannot be read.
+    pub fn schema_version(&self) -> Result<i64, StoreError> {
+        Ok(self
+            .conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))?)
+    }
+
+    /// `PRAGMA integrity_check`: `"ok"` for a sound database.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::Sqlite`] if the check cannot run.
+    pub fn integrity_check(&self) -> Result<String, StoreError> {
+        let mut stmt = self.conn.prepare("PRAGMA integrity_check")?;
+        let lines = stmt
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(lines.join("\n"))
+    }
+
+    /// Whether a deleted task still waits for its scrub.
+    #[must_use]
+    pub const fn scrub_pending(&self) -> bool {
+        self.scrub_pending
+    }
+
+    /// Repeats the scrub of an earlier `Delete` that did not complete.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::checkpoint`]; the scrub stays pending.
+    pub fn retry_scrub(&mut self) -> Result<(), StoreError> {
+        if self.scrub_pending {
+            self.checkpoint()?;
+            self.scrub_pending = false;
+        }
+        Ok(())
+    }
+
+    /// Checkpoints the write-ahead log and truncates it to zero bytes
+    /// (ADR-0016).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError::ScrubIncomplete`] if the checkpoint was blocked
+    /// or the log is not empty afterwards.
+    pub fn checkpoint(&self) -> Result<(), StoreError> {
+        let busy: i64 = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+        let wal = self.wal_path();
+        let wal_bytes = match fs::metadata(&wal) {
+            Ok(m) => m.len(),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
+            Err(source) => return Err(StoreError::Io { path: wal, source }),
+        };
+        if busy == 0 && wal_bytes == 0 {
+            Ok(())
+        } else {
+            Err(StoreError::ScrubIncomplete { busy, wal_bytes })
+        }
+    }
+}
+
+/// A timestamp as SQLite stores it.
+pub(crate) fn sql_time(t: atenia_proto::time::Timestamp) -> Result<i64, StoreError> {
+    i64::try_from(t.as_micros()).map_err(|e| StoreError::corrupt("timestamp", &e))
+}
+
+/// A stored timestamp.
+pub(crate) fn read_time(micros: i64) -> Result<atenia_proto::time::Timestamp, StoreError> {
+    u64::try_from(micros)
+        .ok()
+        .and_then(|m| atenia_proto::time::Timestamp::from_micros(m).ok())
+        .ok_or_else(|| StoreError::corrupt("timestamp", &micros))
+}
+
+/// A stored count.
+pub(crate) fn read_count(n: i64, what: &'static str) -> Result<u64, StoreError> {
+    u64::try_from(n).map_err(|e| StoreError::corrupt(what, &e))
+}
+
+/// A count as SQLite stores it.
+pub(crate) fn sql_count(n: u64, what: &'static str) -> Result<i64, StoreError> {
+    i64::try_from(n).map_err(|e| StoreError::corrupt(what, &e))
+}
+
+/// Parses a stored enumeration or identifier.
+pub(crate) fn parse_stored<T>(what: &'static str, s: &str) -> Result<T, StoreError>
+where
+    T: std::str::FromStr,
+    T::Err: std::fmt::Display,
+{
+    s.parse().map_err(|e| StoreError::corrupt(what, &e))
+}

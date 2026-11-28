@@ -97,7 +97,7 @@ drafts:
 | `BudgetExhausted` | A budget dimension is used up. |
 | `Unavailable` | A dependency (local model, provider, snapper) is not available. |
 | `PolicyDenied` | The person's policy (for example `local-only`) forbids it. |
-| `ScrubPending` | `Memory1.Forget` deleted the facts but has not yet scrubbed memd's store (ADR-0015 §8). |
+| `ScrubPending` | `Memory1.Forget` deleted the facts, or `Task1.Delete` the task, but the service has not yet scrubbed its store (ADR-0015 §8, ADR-0016). |
 
 The catalog is `atenia_proto::catalog::Code`. Each code has a snake-case name
 (`illegal_transition`, used in `StateReason` and in capd's `reason`), a D-Bus
@@ -132,7 +132,10 @@ T010 ships the introspection XML only. Each service's task ships its
 activation and policy files together with the unit they name:
 
 * Session services: `/usr/share/dbus-1/services/org.atenia.<Name>1.service` with
-  `SystemdService=atenia-<name>.service`.
+  `SystemdService=atenia-<name>.service`. taskd's two
+  (`org.atenia.Tasks1.service`, `org.atenia.Decisions1.service`, both naming
+  `atenia-taskd.service`) are in `data/dbus/services/`, its user unit in
+  `data/systemd/user/`.
 * capd: `/usr/share/dbus-1/system-services/org.atenia.Capabilities1.service`
   (`User=atenia-capd`, `SystemdService=atenia-capd.service`) and the policy file
   `/usr/share/dbus-1/system.d/org.atenia.Capabilities1.conf`.
