@@ -1,0 +1,3 @@
+# Recorded serial logs are byte-for-byte guest output (CR LF line ends,
+# escape sequences): never convert their line endings.
+*.log -text

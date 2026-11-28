@@ -1,0 +1,72 @@
+# The first VM scenario (T007): the live ISO boots with UEFI to multi-user,
+# says it is AtenIA OS, and no unit failed. Run it with
+#   scripts/dev.sh vm tests/vm/scenarios/boot-smoke.toml
+# after building the ISO with scripts/dev.sh iso. See tests/vm/README.md.
+schema = 1
+name = "boot-smoke"
+description = "The live ISO boots with UEFI to multi-user, reports AtenIA OS and has no failed units."
+
+[vm]
+image = "out/atenia-*.iso"
+firmware = "uefi"
+memory_mib = 2048
+cpus = 2
+
+# agetty prints "atenia login: root (automatic login)" on ttyS0.
+[[step]]
+name = "reach login"
+wait_for = "login:"
+timeout_s = 180
+
+# --wait blocks until start-up has finished; "running" means it finished and
+# nothing failed ("degraded" would exit 1).
+[[step]]
+name = "boot finished"
+run = "systemctl is-system-running --wait"
+expect_stdout = "^running$"
+timeout_s = 180
+
+[[step]]
+name = "multi-user reached"
+run = "systemctl is-active multi-user.target"
+expect_stdout = "^active$"
+
+# The list itself, not a count, so a failure shows which units failed.
+[[step]]
+name = "no failed units"
+run = "systemctl list-units --failed --no-legend --plain"
+expect_stdout = "^$"
+
+[[step]]
+name = "os-release"
+run = ". /etc/os-release; printf '%s|%s|%s\\n' \"$NAME\" \"$ID\" \"$ID_LIKE\""
+expect_stdout = '^AtenIA OS\|atenia\|arch$'
+
+[[step]]
+name = "booted with UEFI"
+run = "test -d /sys/firmware/efi"
+
+# The serial console is a root shell on the live medium (ADR-0014), and the
+# root password stays locked: nobody can log in as root with a password.
+[[step]]
+name = "serial shell is root"
+run = "id -un"
+expect_stdout = "^root$"
+
+[[step]]
+name = "root password locked"
+run = "passwd --status root | cut -d' ' -f2"
+expect_stdout = "^L$"
+
+[[step]]
+name = "screen"
+screenshot = "console"
+
+[[step]]
+name = "copy os-release"
+copy_out = "/etc/os-release"
+
+[[step]]
+name = "power off"
+poweroff = true
+timeout_s = 60

@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+# tests/vm/harness is the VM test harness (ADR-0013): a workspace member so it
+# goes through the same gates as the product crates.
+members = ["crates/*", "tests/vm/harness"]
 
 # Metadata every member inherits with `<field>.workspace = true`.
 [workspace.package]
@@ -17,7 +19,10 @@ publish = false
 # An entry is added together with its first user (cargo warns about unused
 # entries, and the gates allow no warnings).
 [workspace.dependencies]
+base64 = { version = "0.22.1", default-features = false, features = ["std"] }
+regex = { version = "1.13.2", default-features = false, features = ["std", "perf", "unicode"] }
 serde = { version = "1.0.229", default-features = false, features = ["std"] }
+serde_json = { version = "1.0.154", default-features = false, features = ["std"] }
 serde_path_to_error = "0.1.20"
 tempfile = "3.27.0"
 thiserror = "2.0.21"
