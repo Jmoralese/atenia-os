@@ -1,0 +1,6 @@
+NAME="AtenIA OS"
+PRETTY_NAME="AtenIA OS (pre-alpha)"
+ID=atenia
+ID_LIKE=arch
+HOME_URL="https://github.com/Jmoralese/atenia-os"
+BUG_REPORT_URL="https://github.com/Jmoralese/atenia-os/issues"

@@ -54,7 +54,7 @@ dev() {
     local fixture="$1"
     shift
     LOG="$(mktemp -d "${WORK}/log.XXXXXX")"
-    run env -u ATENIA_DEV_CONTAINER -u ATENIA_DEV_REBUILD \
+    run env -u ATENIA_DEV_CONTAINER -u ATENIA_DEV_REBUILD -u SOURCE_DATE_EPOCH \
         FAKE_DOCKER_LOG="${LOG}" PATH="${FAKE_BIN}:${PATH}" \
         ${EXTRA_ENV[@]+"${EXTRA_ENV[@]}"} \
         bash -c 'cd / && exec bash "$0" "$@"' "${fixture}/scripts/dev.sh" "$@"
@@ -301,6 +301,34 @@ assert_eq 4 "$(grep -c -x -- '--volume' "${runcall}")" "volumes in the run call 
 assert_not_contains "${args}" "--user " "run call"
 assert_eq "bash|/src/scripts/dev.sh|iso|--flag|" \
     "$(command_after_image "${runcall}" "${IMAGE}" | tr '\n' '|')" "command in the container"
+# The fixture is not a Git checkout: no commit time to pass on.
+assert_not_contains "${args}" "SOURCE_DATE_EPOCH" "run call outside a Git checkout"
+
+t "iso: SOURCE_DATE_EPOCH is the commit time of HEAD (ADR-0011)"
+GIT_FIX="${WORK}/git-checkout"
+make_fixture "${GIT_FIX}"
+git -C "${GIT_FIX}" init -q
+git -C "${GIT_FIX}" add -A
+GIT_AUTHOR_DATE="@1700000000 +0000" GIT_COMMITTER_DATE="@1700000000 +0000" \
+    git -C "${GIT_FIX}" -c user.name=test -c user.email=test@example.invalid \
+    commit -q -m fixture
+EXTRA_ENV=(FAKE_IMAGE_EXISTS=1)
+dev "${GIT_FIX}" iso
+EXTRA_ENV=()
+assert_eq 0 "${RUN_STATUS}" "exit status"
+assert_contains "$(joined "$(call_of run)")" "--env SOURCE_DATE_EPOCH=1700000000 " "run call"
+
+t "iso: a SOURCE_DATE_EPOCH set by the caller wins over the commit time"
+EXTRA_ENV=(FAKE_IMAGE_EXISTS=1 SOURCE_DATE_EPOCH=1234567890)
+dev "${GIT_FIX}" iso
+EXTRA_ENV=()
+assert_contains "$(joined "$(call_of run)")" "--env SOURCE_DATE_EPOCH=1234567890 " "run call"
+
+t "SOURCE_DATE_EPOCH reaches only the privileged iso container"
+EXTRA_ENV=(FAKE_IMAGE_EXISTS=1 SOURCE_DATE_EPOCH=1234567890)
+dev "${GIT_FIX}" check
+EXTRA_ENV=()
+assert_not_contains "$(joined "$(call_of run)")" "SOURCE_DATE_EPOCH" "check run call"
 
 t "cargo home and build output volumes are keyed by the user id the container runs as"
 # A fake id(1), so this does not depend on who runs the tests.

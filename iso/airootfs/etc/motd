@@ -1,0 +1,7 @@
+AtenIA OS live medium (pre-alpha).
+
+This is a development build. It boots a minimal live system; it has no agent
+services and no installer yet. AtenIA OS is based on Arch Linux but is not an
+Arch Linux product: report problems at
+https://github.com/Jmoralese/atenia-os/issues, never to Arch Linux.
+

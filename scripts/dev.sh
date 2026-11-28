@@ -33,6 +33,8 @@ Commands:
 
 Environment:
   ATENIA_DEV_REBUILD=1   Rebuild the image from scratch (no layer cache).
+  SOURCE_DATE_EPOCH      Timestamps of the ISO (iso); default: the commit
+                         time of HEAD.
 EOF
 }
 
@@ -125,6 +127,9 @@ container_run() {
         privileged)
             uid=0
             mode_args+=(--privileged --volume "atenia-work-${worktree_id}:/work")
+            if [[ -n "${SOURCE_DATE_EPOCH:-}" ]]; then
+                mode_args+=(--env "SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}")
+            fi
             ;;
         *)
             die "internal error: unknown container mode '${mode}'"
@@ -280,6 +285,13 @@ main() {
             container_run user bash -l
             ;;
         iso)
+            # ISO timestamps come from the commit time of HEAD (ADR-0011),
+            # read here because the container cannot always read the Git
+            # metadata (a worktree's .git may point to a host path).
+            if [[ -z "${SOURCE_DATE_EPOCH:-}" ]]; then
+                SOURCE_DATE_EPOCH="$(git -C "$(repo_root)" log -1 --format=%ct 2>/dev/null)" ||
+                    SOURCE_DATE_EPOCH=""
+            fi
             container_run privileged bash /src/scripts/dev.sh iso "$@"
             ;;
         *)

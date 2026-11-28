@@ -1,0 +1,134 @@
+# The AtenIA OS live ISO
+
+`iso/` is the [archiso](https://gitlab.archlinux.org/archlinux/archiso) profile
+of the AtenIA OS live medium. It is derived from archiso's `releng` profile
+(archiso 92, the version in the dev container) and trimmed to what F0 needs: it
+boots with BIOS and UEFI to a root shell, on screen and on the serial console.
+It has no agent services, no desktop and no installer yet. It is pre-alpha.
+
+## Build
+
+```sh
+scripts/dev.sh iso
+```
+
+From Windows, run it in WSL as the other `dev.sh` commands
+(see [tools/dev-container/README.md](../tools/dev-container/README.md)).
+The result is `out/atenia-<version>-x86_64.iso` and its `.sha256` file;
+`out/` is ignored by Git. `<version>` is the date of `SOURCE_DATE_EPOCH`.
+
+`scripts/build-iso.sh` does the work, as root in a privileged dev container
+(mkarchiso mounts file systems):
+
+1. It reads the Arch Linux Archive date from `ARG ARCHIVE_DATE=` in
+   `tools/dev-container/Dockerfile`, the one place it is pinned (ADR-0011),
+   and copies this profile to `/work/profile`, writing the date into
+   `pacman.conf` (used for the build) and `airootfs/etc/pacman.d/mirrorlist`
+   (used by the live system). Both point only at
+   `https://archive.archlinux.org/repos/<date>/$repo/os/$arch`.
+2. It downloads the packages into `/work/pkg/<date>`, retrying, because the
+   Archive throttles parallel downloads and sometimes stalls. Caches of other
+   dates are deleted. `/work` is the Docker volume `atenia-work-<id>`, so
+   later builds of the same date download nothing.
+3. It runs `mkarchiso` in an empty work directory.
+
+`SOURCE_DATE_EPOCH` sets the timestamps, the version and the volume label.
+`scripts/dev.sh iso` sets it to the commit time of `HEAD` (ADR-0011). Where
+Git cannot read the checkout (a Git worktree made on Windows has a `.git`
+file pointing to a Windows path, which WSL cannot follow), set it yourself,
+for example from Git for Windows:
+
+```sh
+SOURCE_DATE_EPOCH=<output of: git log -1 --format=%ct> scripts/dev.sh iso
+```
+
+Without it the build warns that it uses the current time and cannot be
+rebuilt identically. What is promised about rebuilding is in ADR-0011: the
+same pinned inputs (level 1); bit-for-bit identical ISOs are a goal, not yet
+a claim.
+
+## Boot it
+
+In the dev container (`scripts/dev.sh shell`), with the serial console on the
+terminal:
+
+```sh
+# UEFI
+cp /usr/share/edk2/x64/OVMF_VARS.4m.fd /tmp/vars.fd
+qemu-system-x86_64 -machine q35 -accel kvm -m 2048 -nographic \
+  -drive if=pflash,format=raw,readonly=on,file=/usr/share/edk2/x64/OVMF_CODE.4m.fd \
+  -drive if=pflash,format=raw,file=/tmp/vars.fd \
+  -cdrom out/atenia-*.iso
+
+# BIOS (SeaBIOS)
+qemu-system-x86_64 -machine q35 -accel kvm -m 2048 -nographic -cdrom out/atenia-*.iso
+```
+
+Use `-accel tcg` where `/dev/kvm` is missing. The VM test harness
+(`scripts/dev.sh vm`, ADR-0013) boots it the same way.
+
+## What is in the profile
+
+| Part | What it does |
+|---|---|
+| `profiledef.sh` | Name `atenia`, label `ATENIA_<yyyymm>`, version `<yyyy.mm.dd>`, boot modes `bios.syslinux` and `uefi.systemd-boot`, squashfs with xz. |
+| `packages.x86_64` | `base`, `linux`, CPU microcode, the archiso initramfs, `syslinux`, and the VM guest tools. No firmware blobs (`linux-firmware`), no network tools beyond systemd, no accessibility tools yet. |
+| `syslinux/`, `efiboot/` | One boot entry each, named AtenIA OS, five-second timeout, text menus that also show on the serial port. No artwork: the releng splash is the Arch Linux logo, which we may not use (ADR-0001). |
+| `airootfs/etc/os-release` | `NAME="AtenIA OS"`, `ID=atenia`, `ID_LIKE=arch`; mkarchiso appends `IMAGE_ID` and `IMAGE_VERSION`. It is a file in `/etc` because `/usr/lib/os-release` belongs to Arch's `filesystem` package; `/etc/os-release` takes precedence (os-release(5)). |
+| `airootfs/etc/issue`, `motd`, `hostname` | AtenIA OS branding text; the motd says where to report problems (our tracker, never Arch's). |
+| Serial console | The kernel command line has `console=ttyS0,115200 console=tty0`: kernel messages go to both, the screen stays `/dev/console`, and systemd starts a getty on `ttyS0`. |
+| Root shell | `getty@tty1` and `serial-getty@ttyS0` log root in automatically, as releng does on tty1. Live medium only; the root password stays locked. |
+| Network | `systemd-networkd` with DHCP on wired interfaces, `systemd-resolved` (no multicast DNS), `systemd-timesyncd`. |
+| pacman | The keyring is created at boot on a tmpfs (`pacman-init.service`, from releng); the mirror list is the pinned snapshot. |
+| `systemd.gpt_auto=0` | The live system does not mount partitions it finds on disks (releng masks the generator instead). |
+| `airootfs/etc/udev/rules.d/98-atenia-live-no-cdrom-loop.rules` | systemd 262's `99-systemd.rules` starts `systemd-loop@.service` on the optical drive systemd-boot booted from, to expose GPT partitions the kernel cannot read there; the medium has none `systemd-dissect` accepts, so the unit failed on every UEFI boot. The rule clears that request on the live system, which does not use GPT auto-discovery. |
+| `systemd.firstboot=off` | Every live boot is a first boot (`/etc/machine-id` is `uninitialized`), and without this systemd-firstboot stops at a time zone question on the screen, so no getty starts. The live system runs in UTC with the default keymap (releng gets there with an `/etc/localtime` symlink, which this profile cannot hold). |
+
+### Services are enabled by a build hook, not by symlinks
+
+A Windows checkout turns symbolic links into text files, so the profile holds
+none, and `scripts/build-iso.sh` refuses to build one that does.
+`airootfs/etc/pacman.d/hooks/zz-atenia-enable-units.hook` runs
+`systemctl enable` for the live services once, while mkarchiso installs the
+packages, so systemd creates the usual `.wants` links from each unit's
+`[Install]` section. releng's `zzzz99` hook then deletes the build hooks, so
+they never run on the live system. `/etc/resolv.conf` becomes the
+systemd-resolved stub link at boot through `airootfs/etc/tmpfiles.d/`.
+
+### VM guest support
+
+| Package | Units | Runs when |
+|---|---|---|
+| `qemu-guest-agent` | `qemu-guest-agent.service` | udev sees the `org.qemu.guest_agent.0` virtio port, under QEMU or KVM |
+| `spice-vdagent` | `spice-vdagentd.socket`, `.service` | udev sees the SPICE virtio port, under QEMU or KVM |
+| `virtualbox-guest-utils` | `vboxservice.service` (enabled) | under VirtualBox |
+| `open-vm-tools` | `vmtoolsd.service`, `vmware-vmblock-fuse.service` (enabled) | under VMware |
+
+Each unit has a drop-in `/etc/systemd/system/<unit>.d/10-atenia-virt.conf`
+with `ConditionVirtualization=`, which systemd evaluates with the same
+detection as `systemd-detect-virt` (systemd.unit(5)). On bare metal, or in
+another hypervisor, these units are skipped, which is not a failure. The
+SPICE and VirtualBox clipboard and display helpers need a graphical session;
+the live system has none yet, so for now these packages give time sync,
+clean shutdown and guest information, not display integration.
+
+## Tests
+
+| Command | What it checks |
+|---|---|
+| `bash tests/iso/profile.test.sh` | The profile and `build-iso.sh` without building: one archive date, staged correctly, rejected when malformed; `SOURCE_DATE_EPOCH`; branding; serial console on every boot entry; VM conditions; no symlinks; LF endings. |
+| `scripts/dev.sh run bash tests/iso/image.test.sh` | A built `out/atenia-*.iso`: checksum, label, BIOS and UEFI El Torito images, boot menus, `/etc/os-release`, the pinned mirror list, enabled services, no leftover hooks. |
+| `scripts/dev.sh vm tests/vm/scenarios/boot-smoke.toml` | Booting it (T007). |
+
+## Known limits
+
+* No `linux-firmware`: most Wi-Fi cards and some GPUs do not work on real
+  hardware yet. It is left out to keep the medium small while it only has to
+  boot in VMs; the installer task adds what real hardware needs.
+* `/usr/lib/os-release` is still Arch's (it belongs to the `filesystem`
+  package); a tool that reads only that file, and not `/etc/os-release` as
+  os-release(5) asks, sees Arch Linux. A proper `atenia-release` package
+  belongs with the packaging work (T008).
+* The early-boot rescue shell of the initramfs and systemd's status lines go
+  to the screen, not to the serial port; the serial port gets kernel messages
+  and the login shell.

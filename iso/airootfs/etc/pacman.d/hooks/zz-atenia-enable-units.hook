@@ -1,0 +1,23 @@
+# remove from airootfs!
+# Enables the services of the AtenIA OS live system once, while mkarchiso
+# installs its packages. `systemctl enable` creates the usual .wants symlinks
+# from each unit's [Install] section, so the profile in Git holds no symlinks.
+# The zzzz99 hook then deletes this file, so it never runs on the live system.
+#
+# The VM guest services start only in their own hypervisor: their units, and
+# the drop-ins in /etc/systemd/system/*.d/10-atenia-virt.conf, carry a
+# ConditionVirtualization= that systemd evaluates with the same detection as
+# systemd-detect-virt. qemu-guest-agent and spice-vdagentd have no [Install]
+# section; udev starts them when their virtio port appears.
+
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = *
+
+[Action]
+Description = Enabling the services of the AtenIA OS live system...
+When = PostTransaction
+Depends = systemd
+Exec = /usr/bin/systemctl enable pacman-init.service systemd-networkd.service systemd-resolved.service systemd-timesyncd.service vboxservice.service vmtoolsd.service vmware-vmblock-fuse.service
