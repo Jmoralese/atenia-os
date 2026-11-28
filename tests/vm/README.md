@@ -170,4 +170,7 @@ scripts/dev.sh vm tests/vm/fixtures/boot-smoke-broken.toml   # exits 1
 * Kernel messages are off on the console after the first command; read them
   in the journal.
 * `scripts/dev.sh check` does not boot a VM (it has no ISO). CI on `main`
-  builds the ISO and runs the scenarios (T009).
+  (`.github/workflows/main.yml`) builds the ISO and runs every scenario with
+  KVM on each push to `main` and every night; a failing scenario fails the
+  run, and the results above are uploaded as an artifact kept 3 days (see
+  [tools/dev-container/README.md](../../tools/dev-container/README.md#in-ci)).
