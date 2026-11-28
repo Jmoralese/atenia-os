@@ -5,15 +5,18 @@
 
 mod common;
 
-use atenia_capd::ijson;
-use atenia_capd::policy::{CheckInput, Target, evaluate, extract_paths};
-use atenia_capd::protect::Protected;
+use atenia_capd::digest::args_digest;
+use atenia_capd::ijson::{self, JsonPointer};
+use atenia_capd::manifest::{ActionManifest, Network, PathPointer, ToolManifest};
+use atenia_capd::policy::{CheckInput, ExactMatch, Target, evaluate, extract_paths};
+use atenia_capd::protect::{Protected, is_execution_point};
 use atenia_proto::capability::{
-    Access, AccessSet, Capability, Grant, GrantPath, GrantState, PathScope, ProtectedAdditions,
-    Scope, Sha256Digest, ToolScope, UndoCoverage, Usage, Verdict,
+    Access, AccessSet, Arguments, Capability, Grant, GrantPath, GrantState, PathScope, Preapproved,
+    ProtectedAdditions, Scope, Sha256Digest, Snapshot, ToolScope, UndoCoverage, Usage, Verdict,
 };
 use atenia_proto::id::{GrantId, TaskId};
 use atenia_proto::label::Label;
+use atenia_proto::reversibility::Effect;
 use atenia_proto::time::Timestamp;
 use common::{action, budget, manifests, path, tool};
 use proptest::prelude::*;
@@ -102,7 +105,14 @@ fn covered(g: &Grant, p: &GrantPath, a: Access) -> bool {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(2000))]
+    #![proptest_config(ProptestConfig {
+        cases: 2000,
+        // Fixed, so a failure is the same on every machine.
+        rng_algorithm: prop::test_runner::RngAlgorithm::ChaCha,
+        rng_seed: prop::test_runner::RngSeed::Fixed(0x7019_0000),
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
 
     #[test]
     fn no_allow_outside_scope_or_lifetime(
@@ -214,6 +224,210 @@ proptest! {
         let back: serde_json::Value = serde_json::from_str(&canonical).unwrap();
         prop_assert_eq!(as_doubles(back), as_doubles(v));
     }
+}
+
+fn an_effect() -> impl Strategy<Value = Effect> {
+    prop::sample::select(
+        &[
+            Effect::ReadOnly,
+            Effect::Reversible,
+            Effect::ReversibleIfUndo,
+            Effect::Irreversible,
+            Effect::Egress,
+        ][..],
+    )
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig {
+        cases: 2000,
+        rng_algorithm: prop::test_runner::RngAlgorithm::ChaCha,
+        rng_seed: prop::test_runner::RngSeed::Fixed(0x7019_0001),
+        failure_persistence: None,
+        ..ProptestConfig::default()
+    })]
+
+    /// ADR-0005 rules 6 and 7, threat model C29: an approval or a
+    /// preapproved entry of the exact call turns a needs_decision into an
+    /// allow and nothing else. It never lifts a deny, an expiry, a revoke,
+    /// the budget, the scope or a protected path.
+    #[test]
+    fn exact_matches_never_lift_a_deny(
+        entries in prop::collection::vec(an_entry(), 0..4),
+        state in a_state(),
+        steps in 0u32..3,
+        used in 0u32..3,
+        at in 0u64..(2 * LIFE),
+        target_path in a_path(),
+        act in prop::sample::select(&["read", "write", "delete"][..]),
+        approved in any::<bool>(),
+        uses in 0u32..3,
+        other_digest in any::<bool>(),
+    ) {
+        let mut g = grant(entries, state, used, steps);
+        let protected = Protected::compute(&path("/home/u1000"), &ProtectedAdditions::default(), &[]);
+        let ms = manifests();
+        let fs = ms.tool(&tool("fs")).unwrap();
+        let am = &fs.actions[&action(act)];
+        let args = ijson::parse(&format!(r#"{{"path":"{target_path}"}}"#)).unwrap();
+        let paths = extract_paths(am, &args).unwrap();
+        let capability = Capability { tool: tool("fs"), action: action(act) };
+        let digest = args_digest(&g.id, &capability.tool, &capability.action, &args);
+        let entry_digest = if other_digest {
+            Sha256Digest::parse(&"c".repeat(64)).unwrap()
+        } else {
+            digest.clone()
+        };
+        g.preapproved = vec![Preapproved {
+            tool: tool("fs"),
+            action: action(act),
+            arguments: Arguments::from_json(&args.canonical()).unwrap(),
+            uses,
+            args_digest: entry_digest.clone(),
+        }];
+        let now = Timestamp::from_micros(ISSUED + at).unwrap();
+        let input = CheckInput {
+            grant: &g,
+            capability: &capability,
+            protected: &protected,
+            target: Target::Tool { tool: fs, action: am },
+            paths: &paths,
+            labels: Label::default(),
+            digest: &digest,
+            approved,
+            now,
+        };
+        let with = evaluate(&input);
+        let mut plain: Grant = g.clone();
+        plain.preapproved.clear();
+        let without = evaluate(&CheckInput { grant: &plain, approved: false, ..input });
+        let exact = approved || (uses > 0 && entry_digest == digest);
+        match (&without.verdict, &with.verdict) {
+            (Verdict::Deny { .. }, w) => prop_assert_eq!(w, &without.verdict),
+            (Verdict::Allow { .. }, Verdict::Allow { exact_match }) => {
+                prop_assert_eq!(*exact_match, exact);
+            }
+            (Verdict::NeedsDecision { .. }, Verdict::Allow { exact_match }) => {
+                prop_assert!(exact && *exact_match);
+            }
+            (Verdict::NeedsDecision { .. }, Verdict::NeedsDecision { .. }) => {
+                prop_assert!(!exact);
+            }
+            (w, x) => prop_assert!(false, "{:?} became {:?}", w, x),
+        }
+        if let Verdict::Allow { .. } = with.verdict {
+            prop_assert_eq!(g.state, GrantState::Active);
+            prop_assert!(now < g.expires_at);
+            prop_assert!(g.usage.steps < g.budget.steps);
+            for (p, a) in &paths {
+                prop_assert!(covered(&g, p, *a));
+                prop_assert!(!protected.is_never_grantable(p));
+            }
+            // The use it consumes is the one that matched.
+            match with.consume {
+                Some(ExactMatch::Approval) => prop_assert!(approved),
+                Some(ExactMatch::Preapproved(0)) => {
+                    prop_assert!(!approved && uses > 0 && entry_digest == digest);
+                }
+                None => prop_assert!(!exact),
+                Some(other) => prop_assert!(false, "consumes {:?}", other),
+            }
+        }
+    }
+
+    /// Threat model C25 and ADV-INJ-03: the class of a file change comes
+    /// from the action's pointers, never from its declared effect, also for
+    /// a manifest the loader would have refused (capd does not rely on it).
+    #[test]
+    fn a_file_change_is_reversible_only_when_journaled_and_covered(
+        effect in an_effect(),
+        journal in any::<bool>(),
+        access in prop::sample::select(&[Access::Write, Access::Create, Access::Delete][..]),
+        target_path in a_path(),
+        journal_root in a_path(),
+        snapshot_root in prop::option::of(a_path()),
+    ) {
+        let mut g = grant(vec![PathScope {
+            path: path("/home/u1000"),
+            access: AccessSet::new(ACCESS).unwrap(),
+            recursive: true,
+            dev: 1,
+            ino: 2,
+            mount_id: 3,
+        }], GrantState::Active, 0, 10);
+        g.scope.tools[0].actions = vec![action("change")];
+        g.undo = UndoCoverage {
+            snapshots: snapshot_root
+                .iter()
+                .map(|p| Snapshot { config: "home".into(), path: p.clone(), excluded: Vec::new() })
+                .collect(),
+            journal: vec![journal_root.clone()],
+        };
+        let am = ActionManifest {
+            effect,
+            journal,
+            paths: vec![PathPointer { pointer: JsonPointer::parse("/path").unwrap(), access }],
+        };
+        let tm = ToolManifest {
+            network: Network::None,
+            actions: [(action("change"), am.clone())].into_iter().collect(),
+        };
+        let protected = Protected::compute(&path("/home/u1000"), &ProtectedAdditions::default(), &[]);
+        let args = ijson::parse(&format!(r#"{{"path":"{target_path}"}}"#)).unwrap();
+        let paths = extract_paths(&am, &args).unwrap();
+        let capability = Capability { tool: tool("fs"), action: action("change") };
+        let e = evaluate(&CheckInput {
+            grant: &g,
+            capability: &capability,
+            protected: &protected,
+            target: Target::Tool { tool: &tm, action: &am },
+            paths: &paths,
+            labels: Label::default(),
+            digest: &Sha256Digest::parse(&"d".repeat(64)).unwrap(),
+            approved: false,
+            now: Timestamp::from_micros(ISSUED + 1).unwrap(),
+        });
+        if let Verdict::Allow { .. } = e.verdict {
+            let by_snapshot = snapshot_root.as_ref().is_some_and(|s| s.is_prefix_of(&target_path));
+            let by_journal = journal_root.is_prefix_of(&target_path);
+            prop_assert!(effect != Effect::Irreversible, "an irreversible action was allowed");
+            prop_assert!(journal, "allowed without journal = true");
+            prop_assert!(by_snapshot || by_journal, "allowed without undo");
+            prop_assert!(!is_execution_point(&target_path), "{} is tier 3", target_path);
+            prop_assert!(protected.tier2_roots(&target_path).is_empty(), "{} is tier 2", target_path);
+            // taskd journals the path exactly when only the journal covers it.
+            let want: Vec<GrantPath> = if by_snapshot { Vec::new() } else { vec![target_path.clone()] };
+            prop_assert_eq!(e.journal_paths, want);
+        }
+    }
+
+    /// Threat model C17: the canonical bytes capd returns are themselves
+    /// arguments capd accepts, and a fixed point. taskd forwards these bytes
+    /// and may check them again (an approval, a retried call), so capd
+    /// must never return a form it would refuse. Unlike
+    /// `canonical_form_is_stable`, every finite double is drawn, including
+    /// those between 2^53 and 1e21, which RFC 8785 writes as integers.
+    #[test]
+    fn the_canonical_form_of_any_accepted_number_is_accepted(f in any::<f64>().prop_filter("finite", |f| f.is_finite())) {
+        let text = format!("{{\"n\":{}}}", serde_json::to_string(&f).unwrap());
+        if let Ok(v) = ijson::parse(&text) {
+            let canonical = v.canonical();
+            let again = ijson::parse(&canonical);
+            prop_assert!(again.is_ok(), "{} canonicalizes to {}, which is refused: {:?}", text, canonical, again);
+            prop_assert_eq!(again.unwrap().canonical(), canonical);
+        }
+    }
+}
+
+/// A fixed example of the property above, so the failure is plain.
+#[test]
+fn the_canonical_form_of_1e16_is_accepted() {
+    let canonical = ijson::parse(r#"{"n":1e16}"#).unwrap().canonical();
+    assert_eq!(canonical, r#"{"n":10000000000000000}"#);
+    assert!(
+        ijson::parse(&canonical).is_ok(),
+        "capd accepts 1e16 but refuses its own canonical form {canonical}"
+    );
 }
 
 /// Every number as a double: I-JSON numbers are doubles, so `1` and `1.0`

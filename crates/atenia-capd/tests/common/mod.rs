@@ -91,10 +91,81 @@ pub fn task() -> TaskId {
     TaskId::parse("01jdq3v6m8x9k2c4t7w0yzab5e").unwrap()
 }
 
+/// A tool whose sandbox reaches the egress proxy: every action is
+/// egress-capable, whatever it declares (ADR-0005 rule 5).
+pub const NET: &str = r#"
+schema = 1
+id = "net"
+name = "Network"
+exec = "/usr/lib/atenia/tools/atenia-tool-net"
+protocol = ["2026-07-28"]
+
+[sandbox]
+network = "proxy"
+
+[[action]]
+name = "fetch"
+effect = "read_only"
+paths = []
+
+[[action]]
+name = "upload"
+effect = "read_only"
+paths = [{ pointer = "/path", access = "read" }]
+"#;
+
+/// A tool that writes without declaring `journal = true`, so capd cannot
+/// know every path it changes (ADR-0005 rule 5, threat model C25).
+pub const RAW: &str = r#"
+schema = 1
+id = "raw"
+name = "Raw writer"
+exec = "/usr/lib/atenia/tools/atenia-tool-raw"
+protocol = ["2026-07-28"]
+
+[sandbox]
+network = "none"
+
+[[action]]
+name = "write"
+effect = "reversible_if_undo"
+paths = [{ pointer = "/path", access = "write" }]
+
+[[action]]
+name = "copy"
+effect = "reversible_if_undo"
+journal = true
+paths = [{ pointer = "/from", access = "read" }, { pointer = "/to", access = "create" }]
+"#;
+
 pub fn manifests() -> Manifests {
     let (m, errors) = Manifests::from_tools(vec![parse_manifest(FS).unwrap()]);
     assert!(errors.is_empty());
     m
+}
+
+/// `fs`, `net` and `raw`.
+pub fn all_manifests() -> Manifests {
+    let (m, errors) = Manifests::from_tools(vec![
+        parse_manifest(FS).unwrap(),
+        parse_manifest(NET).unwrap(),
+        parse_manifest(RAW).unwrap(),
+    ]);
+    assert!(errors.is_empty());
+    m
+}
+
+/// A configuration whose call rate never limits a test: the rate limiter
+/// counts wall-clock time, so a test that makes many calls must not depend
+/// on how fast the machine is.
+pub fn unlimited_rate() -> Config {
+    Config {
+        limits: atenia_capd::config::Limits {
+            max_calls_per_second: u32::MAX,
+            ..atenia_capd::config::Limits::default()
+        },
+        ..Config::default()
+    }
 }
 
 pub fn entry(p: &str, access: &[Access], recursive: bool) -> PathScope {
@@ -247,6 +318,12 @@ impl Env {
     }
 
     pub fn with_config(config: Config) -> Self {
+        Self::build(config, Store::open_in_memory().unwrap(), manifests(), T0)
+    }
+
+    /// A service with every part chosen by the test, its clock at `now`
+    /// (microseconds since the epoch).
+    pub fn build(config: Config, store: Store, manifests: Manifests, now: u64) -> Self {
         let callers = Callers::default();
         callers.set(TASKD, UID, Some(Unit::Taskd));
         callers.set(ROUTERD, UID, Some(Unit::Routerd));
@@ -256,13 +333,13 @@ impl Env {
         callers.set(NO_PIDFD, UID, None);
         callers.set(ROOT, 0, Some(Unit::Other));
         let polkit = FakePolkit::default();
-        let now = Arc::new(AtomicU64::new(T0));
+        let now = Arc::new(AtomicU64::new(now));
         let clock_now = now.clone();
         let capd = Capd::new(
             config,
             Parts {
-                store: Store::open_in_memory().unwrap(),
-                manifests: manifests(),
+                store,
+                manifests,
                 identify: callers.clone(),
                 authorize: polkit.clone(),
                 home_of: Arc::new(|uid| GrantPath::parse(&format!("/home/u{uid}")).ok()),
@@ -301,6 +378,28 @@ impl Env {
         action_: &str,
         arguments: &str,
     ) -> Result<CheckResponse, Error> {
+        self.check_labelled(
+            sender,
+            grant,
+            (tool_, action_),
+            arguments,
+            Label {
+                integrity: Integrity::Untrusted,
+                confidentiality: Confidentiality::Private,
+            },
+        )
+        .await
+    }
+
+    /// A check with the labels the test gives.
+    pub async fn check_labelled(
+        &self,
+        sender: &str,
+        grant: &GrantId,
+        (tool_, action_): (&str, &str),
+        arguments: &str,
+        labels: Label,
+    ) -> Result<CheckResponse, Error> {
         self.capd
             .check(
                 caller(sender),
@@ -311,10 +410,7 @@ impl Env {
                         action: action(action_),
                     },
                     arguments_json: arguments.to_owned(),
-                    labels: Label {
-                        integrity: Integrity::Untrusted,
-                        confidentiality: Confidentiality::Private,
-                    },
+                    labels,
                 },
             )
             .await

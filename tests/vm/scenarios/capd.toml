@@ -201,6 +201,59 @@ run = "systemctl reload atenia-capd.service && sleep 1 && journalctl _SYSTEMD_UN
 expect_stdout = "^2$"
 timeout_s = 30
 
+# ADV-LOC-02 (threat model C23): another uid, with a shell of its own, can
+# neither read, check nor revoke the person's grant, and lists none of it.
+[[step]]
+name = "another uid cannot read, check, revoke or list the person's grants"
+run = '''g=$(sed -n 's/^s "\(.*\)"$/\1/p' /run/capd-grant)
+id -u other >/dev/null 2>&1 || useradd -m -u 1001 other
+call() { runuser -u other -- busctl --system call org.atenia.Capabilities1 /org/atenia/Capabilities1 org.atenia.Capabilities1 "$@" 2>&1; }
+call Get s "$g" | grep -o 'the grant belongs to another user' || echo "get: not refused"
+call Check "ssss(ss)" "$g" fs read '{"path":"/home/tester/src/app/README"}' untrusted private | grep -o 'the grant belongs to another user' || echo "check: not refused"
+call Revoke ss "$g" "" | grep -o 'the grant belongs to another user' || echo "revoke: not refused"
+call List su "" 0'''
+expect_stdout = '^the grant belongs to another user\nthe grant belongs to another user\nthe grant belongs to another user\na\(ssstt\)s 0 ""$'
+timeout_s = 60
+
+# A second grant for the steps below: a write to a repository execution
+# point (tier 3, threat model C27) needs the person, and the needs_decision
+# is in the journal like every other check.
+[[step]]
+name = "a write to .git/config needs the person, and the check is audited"
+run = '''set -e
+as-unit atenia-taskd app.slice sh -c 'capd-call Issue "ssa{sv}" 01jdq3v6m8x9k2c4t7w0yzab5g "$(cat /run/capd-request.json)" 0' >/run/capd-grant2
+g=$(sed -n 's/^s "\(.*\)"$/\1/p' /run/capd-grant2); u=$(id -u atenia-capd)
+as-unit atenia-taskd app.slice capd-call Check "ssss(ss)" "$g" fs write '{"path":"/home/tester/src/app/.git/config"}' untrusted private | cut -d' ' -f2-5
+as-unit atenia-taskd app.slice capd-call Check "ssss(ss)" "$g" fs read '{"path":"/home/tester/src/app/README"}' untrusted private | cut -d' ' -f2
+sleep 1
+journalctl _SYSTEMD_UNIT=atenia-capd.service _UID="$u" ATENIA_GRANT="$g" ATENIA_OPERATION=check -o verbose --output-fields=ATENIA_RESULT,ATENIA_REASON | awk '/^ +ATENIA_/ { sub(/^ +/, ""); print }' | LC_ALL=C sort | paste -sd' ' '''
+expect_stdout = '^"needs_decision" "" 1 "irreversible"\n"allow"\nATENIA_REASON=irreversible ATENIA_RESULT=allow ATENIA_RESULT=needs_decision$'
+timeout_s = 60
+
+# A restart of capd (the store is its only state): the grants, their state
+# and their usage are what they were, and the grant still works.
+[[step]]
+name = "a restart of capd keeps every grant, its state and its usage"
+run = '''set -e
+g=$(sed -n 's/^s "\(.*\)"$/\1/p' /run/capd-grant); g2=$(sed -n 's/^s "\(.*\)"$/\1/p' /run/capd-grant2)
+before=$(systemctl show -P MainPID atenia-capd.service)
+systemctl restart atenia-capd.service
+after=$(systemctl show -P MainPID atenia-capd.service)
+test "$before" != "$after" && echo restarted
+get() { runuser -u tester -- busctl --system call org.atenia.Capabilities1 /org/atenia/Capabilities1 org.atenia.Capabilities1 Get s "$1"; }
+get "$g" | grep -oE 'state[^a-z]+[a-z]+' | head -1 | sed -E 's/[^a-z]+/=/'
+get "$g2" | grep -oE 'state[^a-z]+[a-z]+' | head -1 | sed -E 's/[^a-z]+/=/'
+get "$g2" | grep -oE 'usage[^}]*' | grep -oE 'steps[^0-9]+[0-9]+' | sed -E 's/[^a-z0-9]+/=/'
+as-unit atenia-taskd app.slice capd-call Check "ssss(ss)" "$g2" fs read '{"path":"/home/tester/src/app/README"}' untrusted private | cut -d' ' -f2
+get "$g2" | grep -oE 'usage[^}]*' | grep -oE 'steps[^0-9]+[0-9]+' | sed -E 's/[^a-z0-9]+/=/' '''
+expect_stdout = '^restarted\nstate=revoked\nstate=active\nsteps=1\n"allow"\nsteps=2$'
+timeout_s = 90
+
+[[step]]
+name = "no arguments of the later checks are logged either"
+run = "journalctl -b _SYSTEMD_UNIT=atenia-capd.service -o export | grep -c -e '/home/tester/src/app/.git/config' -e '/home/tester/src/app/README' || true"
+expect_stdout = "^0$"
+
 # Recorded for the pull request (ADR-0005 "capd's own unit").
 [[step]]
 name = "systemd-analyze security"
