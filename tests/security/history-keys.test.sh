@@ -193,6 +193,55 @@ scan "${repo}"
 assert_eq 1 "${RUN_STATUS}" "exit status"
 assert_eq "$(printf '%s\n' "${a} a.txt" "${b} b.txt" | sort)" "${RUN_OUT}" "findings"
 
+t "every PEM private key header form is found"
+for kind in "" "RSA " "EC " "DSA " "ENCRYPTED "; do
+    repo="$(new_repo "pem-${kind// /}")"
+    sha="$(commit_file "${repo}" key.pem "$(printf -- '-----BEGIN %sPRIVATE'' KEY-----\nAAAA\n' "${kind}")")"
+    scan "${repo}"
+    assert_eq 1 "${RUN_STATUS}" "exit status for '${kind}PRIVATE KEY'"
+    assert_eq "${sha} key.pem" "${RUN_OUT}" "findings for '${kind}PRIVATE KEY'"
+done
+
+t "a key with Windows line endings is found"
+repo="$(new_repo crlf)"
+printf '%s\r\nAAAA\r\n' "${PEM}" >"${repo}/key.txt"
+git -C "${repo}" add key.txt
+git -C "${repo}" commit -q -m "crlf"
+sha="$(git -C "${repo}" rev-parse HEAD)"
+scan "${repo}"
+assert_eq 1 "${RUN_STATUS}" "exit status"
+assert_eq "${sha} key.txt" "${RUN_OUT}" "findings"
+
+t "a key renamed and then deleted is found under both of its names"
+# Renames are not followed (--no-renames), so the move reads as a new file.
+repo="$(new_repo renamed)"
+sha="$(commit_file "${repo}" a/key.txt "${ARMOR}")"
+mkdir -p "${repo}/b"
+git -C "${repo}" mv a/key.txt b/moved.txt
+git -C "${repo}" commit -q -m "move"
+moved="$(git -C "${repo}" rev-parse HEAD)"
+remove_file "${repo}" b/moved.txt
+scan "${repo}"
+assert_eq 1 "${RUN_STATUS}" "exit status"
+assert_eq "$(printf '%s\n' "${sha} a/key.txt" "${moved} b/moved.txt" | sort)" "${RUN_OUT}" "findings"
+
+# A commit or tag message is part of the history GitHub serves and publishes
+# with the repository, like the files: a key pasted into one (an error message
+# copied whole, say) is as public as a committed file.
+t "a key pasted into a commit message is found"
+repo="$(new_repo commit-message)"
+printf 'more\n' >>"${repo}/README.md"
+git -C "${repo}" commit -q -a -m "fix signing" -m "$(printf '%s\nAAAA\n' "${PEM}")"
+scan "${repo}"
+assert_eq 1 "${RUN_STATUS}" "exit status (stdout: ${RUN_OUT})"
+assert_contains "${RUN_OUT}" "$(git -C "${repo}" rev-parse HEAD)" "findings"
+
+t "a key pasted into an annotated tag's message is found"
+repo="$(new_repo tag-message)"
+git -C "${repo}" tag -a v1 -m "release" -m "${ARMOR}"
+scan "${repo}"
+assert_eq 1 "${RUN_STATUS}" "exit status (stdout: ${RUN_OUT})"
+
 # --- names -----------------------------------------------------------------------
 
 t "GnuPG homes and key files are found by name, also after they were deleted"

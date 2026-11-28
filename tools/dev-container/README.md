@@ -109,7 +109,11 @@ run ...` (a container as root, not privileged).
 
 `tests/dev/main-ci.test.sh` tests the workflow without GitHub;
 `tests/dev/main-ci-remote.test.sh`, on a commit of `main`, checks that its
-run passed.
+run passed, that every build, check, VM and upload step ran, that both
+artifacts are kept 3 days, and, from the uploaded VM logs, that every
+scenario passed under KVM and the broken fixture failed at its broken step.
+`MAIN_CI_RUN_ID=<run id>` points it at another run, such as one on a task
+branch; that is not the check on `main`, and the test says so.
 
 ## Pinned inputs
 

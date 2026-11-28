@@ -298,6 +298,102 @@ assert_contains "$(cat "${DEV_SH}")" '--volume "atenia-work-${worktree_id}:/work
 assert_contains "$(q step "${JOB}" pkg run 2>&1)" 'volume="atenia-work-$(printf '"'%s'"' "${root}" | sha256sum | cut -c1-12)"' \
     "the step that names the volume"
 
+t "every run step runs in GitHub's bash, which stops at the first failing command"
+# shell: bash is `bash --noprofile --norc -eo pipefail {0}`: a command that
+# fails anywhere in a multi-line step, or in a pipe, fails the step. sh or a
+# custom shell would let a failing scenario pass unseen.
+assert_eq '{"run":{"shell":"bash"}}' "$(q get defaults 2>&1)" "workflow defaults"
+assert_eq "" "$(q find shell 2>&1 | grep -vxF '"bash"' || true)" "a shell other than the default"
+assert_eq 1 "$(q find shell | wc -l)" "shell settings (only the default)"
+assert_eq "" "$(q find working-directory 2>&1)" "working-directory (the steps run at the top of the checkout)"
+
+t "no job is skipped by a condition, waits on another or runs as a matrix"
+# A job-level if, needs or strategy could leave the build and boot job out of
+# a run that is still green.
+for job in build-and-boot history; do
+    assert_eq "$(printf '%s\n' name runs-on steps timeout-minutes)" "$(q keys "jobs.${job}" 2>&1)" \
+        "keys of job ${job}"
+done
+
+t "the VM step names no scenario, so the harness runs every file in tests/vm/scenarios/"
+# tests/vm/run.sh with no scenario argument takes tests/vm/scenarios/*.toml
+# and fails when there is none.
+VM_RUN="$(cat "${REPO_ROOT}/tests/vm/run.sh")"
+assert_contains "${VM_RUN}" 'all=(tests/vm/scenarios/*.toml)' "tests/vm/run.sh"
+assert_contains "${VM_RUN}" '((${#all[@]} > 0)) || die "no scenarios in tests/vm/scenarios"' "tests/vm/run.sh"
+assert_contains "$(cat "${DEV_SH}")" 'tests/vm/run.sh' "scripts/dev.sh"
+shopt -s nullglob
+scenario_files=("${REPO_ROOT}"/tests/vm/scenarios/*.toml)
+shopt -u nullglob
+((${#scenario_files[@]} >= 1)) || fail "tests/vm/scenarios/ has no scenario"
+for toml in "${scenario_files[@]}"; do
+    # A scenario meant to fail belongs in tests/vm/fixtures/: here it would
+    # turn every run red.
+    assert_not_contains "$(cat "${toml}")" "Must FAIL" "${toml#"${REPO_ROOT}"/}"
+done
+[[ ! -e "${REPO_ROOT}/tests/vm/scenarios/boot-smoke-broken.toml" ]] ||
+    fail "boot-smoke-broken.toml is in tests/vm/scenarios/, so the VM step would always fail"
+
+t "the broken fixture fails at step 2, \"os-release\", and the check reads the harness's own result line"
+FIXTURE="${REPO_ROOT}/tests/vm/fixtures/boot-smoke-broken.toml"
+# The step names of the fixture in order: its second step is the broken one.
+mapfile -t fixture_steps < <(awk '/^\[\[step\]\]$/ { s = 1; next } s && /^name = / { sub(/^name = "/, ""); sub(/"$/, ""); print; s = 0 }' "${FIXTURE}")
+assert_eq "os-release" "${fixture_steps[1]:-}" "step 2 of the fixture"
+assert_contains "$(cat "${FIXTURE}")" 'name = "boot-smoke-broken"' "the fixture"
+# The fixture expects a name the image does not have; boot-smoke expects the
+# one it has. So the fixture can only fail at that step, and for that reason.
+os_name="$(sed -n 's/^NAME="\(.*\)"$/\1/p' "${REPO_ROOT}/iso/airootfs/etc/os-release")"
+assert_eq "AtenIA OS" "${os_name}" "NAME in iso/airootfs/etc/os-release"
+assert_contains "$(cat "${FIXTURE}")" 'expect_stdout = "^Arch Linux$"' "the fixture"
+assert_contains "$(cat "${REPO_ROOT}/tests/vm/scenarios/boot-smoke.toml")" "expect_stdout = '^${os_name}\\|" \
+    "boot-smoke.toml"
+# The first line of result.txt is the harness's Display of a step failure,
+# with a 1-based step number and the step name in Rust's {:?} quoting.
+HARNESS_LIB="$(cat "${REPO_ROOT}/tests/vm/harness/src/lib.rs")"
+assert_contains "${HARNESS_LIB}" '"FAILED {}, step {} {:?} ({}): {}",' "tests/vm/harness/src/lib.rs"
+assert_contains "${HARNESS_LIB}" 'File::create(results.join("result.txt"))' "tests/vm/harness/src/lib.rs"
+broken_run="$(q step "${JOB}" "#${BROKEN}" run 2>&1)" || true
+assert_contains "${broken_run}" "grep -qE '^FAILED boot-smoke-broken, step [0-9]+ \"os-release\"' out/vm/boot-smoke-broken/result.txt" \
+    "the broken-scenario step"
+
+t "the post-merge check requires every step that has no condition, and names only steps of main.yml"
+# tests/dev/main-ci-remote.test.sh lists in REQUIRED_STEPS the steps a
+# passing run must show as succeeded; a renamed step there would make the
+# check fail on main, a step missing there would let a skipped one pass.
+REMOTE="${REPO_ROOT}/tests/dev/main-ci-remote.test.sh"
+mapfile -t required < <(sed -n '/^REQUIRED_STEPS=($/,/^)$/{s/^    "\(.*\)"$/\1/p}' "${REMOTE}")
+((${#required[@]} > 0)) || fail "no REQUIRED_STEPS in ${REMOTE}"
+mapfile -t wf_steps < <(python3 -c '
+import sys, yaml
+doc = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))
+for job in doc["jobs"].values():
+    for step in job["steps"]:
+        name = step.get("name", "")
+        cond = step.get("if")
+        always = cond is not None and "always()" in str(cond)
+        print("%s|%s|%s" % (job["name"], name, "if" if cond is not None and not always else "-"))
+' "${WF}")
+declare -A wf_has=()
+for line in "${wf_steps[@]}"; do
+    wf_has["${line%|*}"]=1
+done
+declare -A req_has=()
+for step in "${required[@]}"; do
+    req_has["${step}"]=1
+    [[ -n "${wf_has[${step}]:-}" ]] || fail "REQUIRED_STEPS names '${step}', which is not a step of main.yml"
+done
+for line in "${wf_steps[@]}"; do
+    step="${line%|*}"
+    if [[ "${line##*|}" == "-" && "${step}" != *"|Report disk space" ]]; then
+        [[ -n "${req_has[${step}]:-}" ]] || fail "'${step}' has no condition but is not in REQUIRED_STEPS"
+    fi
+done
+for step in "Upload the ISO" "Upload the VM logs"; do
+    [[ -n "${req_has[packages, ISO and VM scenarios|${step}]:-}" ]] || fail "'${step}' is not in REQUIRED_STEPS"
+done
+assert_contains "$(cat "${REMOTE}")" "jobs of run" "the post-merge check"
+assert_contains "$(cat "${REMOTE}")" "-accel kvm" "the post-merge check"
+
 t "the docs describe this workflow"
 assert_contains "$(cat "${REPO_ROOT}/tools/dev-container/README.md")" ".github/workflows/main.yml" "tools/dev-container/README.md"
 assert_contains "$(cat "${REPO_ROOT}/tests/vm/README.md")" ".github/workflows/main.yml" "tests/vm/README.md"
