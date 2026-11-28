@@ -253,6 +253,22 @@ else
     skip "the host has no /dev/kvm"
 fi
 
+t "e2e: the shared cargo home stays usable after root wrote to it (as iso does)"
+# `dev.sh iso` runs as root with the same cargo home volume; anything it
+# creates there must not lock out the unprivileged commands that follow.
+if (($(id -u) == 0)); then
+    skip "running as root, which can write anywhere; run as an unprivileged user"
+else
+    probe=".atenia-test-root-$$"
+    run docker run --rm --network none --user 0:0 --volume atenia-cargo-home:/cargo \
+        "${IMAGE}" mkdir -p "/cargo/${probe}"
+    assert_eq 0 "${RUN_STATUS}" "creating the probe as root (stderr: ${RUN_ERR})"
+    e2e touch "/cargo/${probe}/written-by-user"
+    assert_eq 0 "${RUN_STATUS}" "exit status of writing as uid $(id -u) (stderr: ${RUN_ERR})"
+    docker run --rm --network none --user 0:0 --volume atenia-cargo-home:/cargo \
+        "${IMAGE}" rm -rf "/cargo/${probe}" >/dev/null 2>&1 || true
+fi
+
 t "e2e: the exit status of the command reaches the host"
 e2e sh -c 'exit 42'
 assert_eq 42 "${RUN_STATUS}" "exit status"
