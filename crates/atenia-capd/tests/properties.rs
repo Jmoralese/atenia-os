@@ -406,28 +406,56 @@ proptest! {
     /// and may check them again (an approval, a retried call), so capd
     /// must never return a form it would refuse. Unlike
     /// `canonical_form_is_stable`, every finite double is drawn, including
-    /// those between 2^53 and 1e21, which RFC 8785 writes as integers.
+    /// those between 2^53 and 1e21, which RFC 8785 writes as integers. A
+    /// number is accepted exactly when its magnitude is at most 2^53-1
+    /// (ADR-0005: every double beyond is an integer outside the range), in
+    /// the spelling serde_json writes and in the one RFC 8785 writes.
     #[test]
     fn the_canonical_form_of_any_accepted_number_is_accepted(f in any::<f64>().prop_filter("finite", |f| f.is_finite())) {
-        let text = format!("{{\"n\":{}}}", serde_json::to_string(&f).unwrap());
-        if let Ok(v) = ijson::parse(&text) {
-            let canonical = v.canonical();
-            let again = ijson::parse(&canonical);
-            prop_assert!(again.is_ok(), "{} canonicalizes to {}, which is refused: {:?}", text, canonical, again);
-            prop_assert_eq!(again.unwrap().canonical(), canonical);
+        let in_range = f.abs() <= ijson::MAX_SAFE_INTEGER;
+        for text in [
+            format!("{{\"n\":{}}}", serde_json::to_string(&f).unwrap()),
+            format!("{{\"n\":{}}}", ijson::format_number(f)),
+        ] {
+            match ijson::parse(&text) {
+                Ok(v) => {
+                    prop_assert!(in_range, "{} is accepted beyond ±(2^53-1)", text);
+                    let canonical = v.canonical();
+                    let again = ijson::parse(&canonical);
+                    prop_assert!(again.is_ok(), "{} canonicalizes to {}, which is refused: {:?}", text, canonical, again);
+                    prop_assert_eq!(again.unwrap().canonical(), canonical);
+                }
+                Err(e) => {
+                    prop_assert!(!in_range, "{} is refused within ±(2^53-1): {:?}", text, e);
+                    prop_assert_eq!(e.kind, ijson::JsonErrorKind::IntegerOutOfRange);
+                }
+            }
         }
     }
 }
 
-/// A fixed example of the property above, so the failure is plain.
+/// A fixed example of the property above, so the failure is plain: `1e16`
+/// is an integer beyond ±(2^53-1) whatever its spelling, so capd refuses it
+/// and never has to accept its canonical form `10000000000000000`.
 #[test]
-fn the_canonical_form_of_1e16_is_accepted() {
-    let canonical = ijson::parse(r#"{"n":1e16}"#).unwrap().canonical();
-    assert_eq!(canonical, r#"{"n":10000000000000000}"#);
-    assert!(
-        ijson::parse(&canonical).is_ok(),
-        "capd accepts 1e16 but refuses its own canonical form {canonical}"
-    );
+fn integers_beyond_the_safe_range_are_refused_in_every_spelling() {
+    for spelling in [
+        "1e16",
+        "10000000000000000",
+        "1E16",
+        "1.0e16",
+        "10000000000000000.0",
+    ] {
+        let err = ijson::parse(&format!("{{\"n\":{spelling}}}")).unwrap_err();
+        assert_eq!(
+            err.kind,
+            ijson::JsonErrorKind::IntegerOutOfRange,
+            "{spelling}"
+        );
+    }
+    let canonical = ijson::parse(r#"{"n":1e15}"#).unwrap().canonical();
+    assert_eq!(canonical, r#"{"n":1000000000000000}"#);
+    assert!(ijson::parse(&canonical).is_ok());
 }
 
 /// Every number as a double: I-JSON numbers are doubles, so `1` and `1.0`

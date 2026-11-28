@@ -1480,6 +1480,12 @@ async fn host_literals_are_canonical_and_classified() {
         "64:ff9b::7f00:1",
         "::ffff:169.254.169.254",
         "0.1.2.3",
+        // RFC 8215 local-use NAT64: 127.0.0.1 under the /48 layout although
+        // the low 32 bits read 8.8.8.8, and 0.0.0.0 under the /48 layout
+        // although the low 32 bits read 8.8.8.8 (hosts.rs).
+        "64:ff9b:1:7f00:0:100:808:808",
+        "64:ff9b:1::808:808",
+        "64:ff9b:1::a9fe:a9fe",
     ] {
         assert_code(issue_with(host(h).unwrap()).await, Code::PolicyDenied);
     }
@@ -1493,6 +1499,10 @@ async fn host_literals_are_canonical_and_classified() {
         "::ffff:10.0.0.1",
         "2001:db8::1",
         "198.18.0.1",
+        // RFC 8215 local-use NAT64 is never global: 192.168.1.1 under the /48
+        // layout, 8.8.8.8 in the low 32 bits; and 8.8.8.8 under every layout.
+        "64:ff9b:1:c0a8:1:100:808:808",
+        "64:ff9b:1:808:8:808:808:808",
     ] {
         env.polkit.answer.store(false, Ordering::SeqCst);
         assert_code(issue_with(host(h).unwrap()).await, Code::AccessDenied);
@@ -1564,9 +1574,13 @@ async fn check_refuses_arguments_beyond_the_limits() {
         r#"{"to":"\ud800"}"#,
         r#"{"to":"\udfff\ud800"}"#,
         r#"{"to":"￾"}"#,
-        // Beyond -(2^53-1), and rewritten by canonicalization (to
-        // -9007199254740992), so refused.
+        // Integers beyond ±(2^53-1), whatever the spelling, including the
+        // RFC 8785 form of such a double (ADR-0005).
         r#"{"to":"x","n":-9007199254740993}"#,
+        r#"{"to":"x","n":9007199254740992}"#,
+        r#"{"to":"x","n":10000000000000000}"#,
+        r#"{"to":"x","n":1e16}"#,
+        r#"{"to":"x","n":2090024450918505000}"#,
         r#"{"to":"x","n":12345678901234567890}"#,
         r#"{"to":"x","n":1e309}"#,
         r#"{"to":"x","n":NaN}"#,

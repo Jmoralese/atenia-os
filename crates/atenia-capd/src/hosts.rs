@@ -12,9 +12,14 @@
 //!   ranges, and IPv6 unique-local addresses;
 //! * **ordinary**: global unicast addresses.
 //!
-//! An IPv4-mapped (`::ffff:a.b.c.d`), IPv4-compatible (`::a.b.c.d`) or NAT64
-//! (`64:ff9b::/96`, `64:ff9b:1::/48`) address is classified by the IPv4
-//! address it embeds.
+//! An IPv4-mapped (`::ffff:a.b.c.d`), IPv4-compatible (`::a.b.c.d`) or
+//! well-known-prefix NAT64 (`64:ff9b::/96`) address is classified by the
+//! IPv4 address in its low 32 bits, the only place those forms put it. An
+//! address in the local-use NAT64 prefix `64:ff9b:1::/48` (RFC 8215) can
+//! embed its IPv4 address at any RFC 6052 offset and may map to private
+//! addresses, so it is never global: it is refused when the IPv4 address it
+//! would embed under any layout that fits the prefix (/48, /56, /64, /96) is
+//! refused, and privileged otherwise.
 //!
 //! The ranges are those of the IANA special-purpose address registries
 //! (RFC 6890 and its updates). Where the registry marks a range as globally
@@ -95,15 +100,60 @@ fn in_v6(addr: Ipv6Addr, net: Ipv6Addr, prefix: u32) -> bool {
     (u128::from(addr) & mask) == (u128::from(net) & mask)
 }
 
-/// The IPv4 address an IPv6 address embeds, for the forms ADR-0015 names.
+/// The IPv4 address in the low 32 bits of an IPv4-mapped, IPv4-compatible
+/// or well-known-prefix NAT64 (`64:ff9b::/96`) address. Each of these forms
+/// has one layout only, so the address it embeds is known.
 fn embedded_v4(a: Ipv6Addr) -> Option<Ipv4Addr> {
-    let low = Ipv4Addr::from(u32::try_from(u128::from(a) & 0xffff_ffff).unwrap_or(0));
     let seg = a.segments();
     let mapped = seg[..5] == [0; 5] && seg[5] == 0xffff;
     let compatible = seg[..6] == [0; 6];
-    let nat64 = in_v6(a, Ipv6Addr::new(0x64, 0xff9b, 0, 0, 0, 0, 0, 0), 96)
-        || in_v6(a, Ipv6Addr::new(0x64, 0xff9b, 1, 0, 0, 0, 0, 0), 48);
-    (mapped || compatible || nat64).then_some(low)
+    let nat64 = in_v6(a, NAT64_WELL_KNOWN, 96);
+    (mapped || compatible || nat64).then(|| v4_at(a.octets(), [12, 13, 14, 15]))
+}
+
+/// The well-known NAT64 prefix `64:ff9b::/96` (RFC 6052 section 2.1).
+const NAT64_WELL_KNOWN: Ipv6Addr = Ipv6Addr::new(0x64, 0xff9b, 0, 0, 0, 0, 0, 0);
+
+/// The local-use NAT64 prefix `64:ff9b:1::/48` (RFC 8215).
+const NAT64_LOCAL_USE: Ipv6Addr = Ipv6Addr::new(0x64, 0xff9b, 1, 0, 0, 0, 0, 0);
+
+/// Where the four octets of the IPv4 address sit, for each RFC 6052
+/// section 2.2 layout whose prefix fits inside `64:ff9b:1::/48`: /48, /56,
+/// /64 and /96. Octet 8 (bits 64 to 71, "u") is never part of the address.
+/// The /32 and /40 layouts need a prefix shorter than the /48, which cannot
+/// be allocated from it.
+const LOCAL_USE_LAYOUTS: [[usize; 4]; 4] = [
+    [6, 7, 9, 10],    // /48
+    [7, 9, 10, 11],   // /56
+    [9, 10, 11, 12],  // /64
+    [12, 13, 14, 15], // /96
+];
+
+fn v4_at(octets: [u8; 16], at: [usize; 4]) -> Ipv4Addr {
+    Ipv4Addr::new(octets[at[0]], octets[at[1]], octets[at[2]], octets[at[3]])
+}
+
+/// The class of an address in the local-use NAT64 prefix `64:ff9b:1::/48`.
+///
+/// RFC 8215 lets an operator carve a NAT64 prefix of any RFC 6052 length out
+/// of it, and lets that prefix map to non-global IPv4 addresses (it lifts the
+/// RFC 6052 section 3.1 restriction); IANA marks the range not globally
+/// reachable. capd cannot know the layout a translator on the person's
+/// network uses, and a translator ignores the bits after the IPv4 address,
+/// so the low 32 bits alone prove nothing: `64:ff9b:1:c0a8:1:100:808:808`
+/// is `8.8.8.8` under /96 and `192.168.1.1` under /48. So an address here is
+/// never global: it is refused when the IPv4 address it embeds under any of
+/// the layouts is refused, and privileged otherwise.
+fn classify_local_use_nat64(a: Ipv6Addr) -> AddressClass {
+    let octets = a.octets();
+    if LOCAL_USE_LAYOUTS
+        .iter()
+        .any(|&at| classify_v4(v4_at(octets, at)) == AddressClass::Refused)
+    {
+        AddressClass::Refused
+    } else {
+        AddressClass::Privileged
+    }
 }
 
 fn classify_v6(a: Ipv6Addr) -> AddressClass {
@@ -115,6 +165,9 @@ fn classify_v6(a: Ipv6Addr) -> AddressClass {
     }
     if let Some(v4) = embedded_v4(a) {
         return classify_v4(v4);
+    }
+    if in_v6(a, NAT64_LOCAL_USE, 48) {
+        return classify_local_use_nat64(a);
     }
     // Global unicast is 2000::/3, without the special ranges inside it.
     let not_global_in_2000: &[(Ipv6Addr, u32)] = &[
@@ -192,5 +245,52 @@ mod tests {
         ] {
             assert_eq!(class(global), AddressClass::Global, "{global}");
         }
+    }
+
+    /// RFC 8215's local-use prefix `64:ff9b:1::/48` is never global, and an
+    /// address in it is refused when any RFC 6052 layout that fits the
+    /// prefix would embed a refused IPv4 address.
+    #[test]
+    fn local_use_nat64_addresses_are_never_global() {
+        for (addr, why) in [
+            // 127.0.0.1 under /48, 8.8.8.8 under /96.
+            ("64:ff9b:1:7f00:0:100:808:808", "127.0.0.1 under /48"),
+            // Only the /56 reading is refused: 8.127.8.8 (/48), 8.8.8.8
+            // (/64, /96).
+            ("64:ff9b:1:87f:8:808:808:808", "127.8.8.8 under /56"),
+            // Only the /64 reading is refused: 8.8.169.254 (/48),
+            // 8.169.254.169 (/56), 254.8.8.8 (/96).
+            (
+                "64:ff9b:1:808:a9:fea9:fe08:808",
+                "169.254.169.254 under /64",
+            ),
+            ("64:ff9b:1::a9fe:a9fe", "169.254.169.254 under /96"),
+            // Only the /96 reading is refused: 8.8.8.8 (/48), 8.8.8.0 (/56),
+            // 8.8.0.0 (/64).
+            ("64:ff9b:1:808:8:800::", "0.0.0.0 under /96"),
+            // A translator with the /48 layout ignores the low bits, which
+            // read 8.8.8.8 only under /96.
+            ("64:ff9b:1::808:808", "0.0.0.0 under /48"),
+            ("64:ff9b:1::", "0.0.0.0 under every layout"),
+            ("64:ff9b:1:e000:1:100:808:808", "224.0.1.1 under /48"),
+        ] {
+            assert_eq!(class(addr), AddressClass::Refused, "{addr} ({why})");
+        }
+        for addr in [
+            // 192.168.1.1 under /48, 8.8.8.8 under /96: the grant needs
+            // polkit and carries the local-network label.
+            "64:ff9b:1:c0a8:1:100:808:808",
+            // 8.8.8.8 under every layout: still not global (RFC 8215, IANA).
+            "64:ff9b:1:808:8:808:808:808",
+            // 10.0.0.5 under /96, 10.10.10.10 under /48, /56 and /64.
+            "64:ff9b:1:a0a:a:a0a:a00:5",
+        ] {
+            assert_eq!(class(addr), AddressClass::Privileged, "{addr}");
+        }
+        // The well-known prefix keeps its single /96 layout (RFC 6052
+        // section 3.1 forbids it for non-global IPv4).
+        assert_eq!(class("64:ff9b::808:808"), AddressClass::Global);
+        assert_eq!(class("64:ff9b::c0a8:101"), AddressClass::Privileged);
+        assert_eq!(class("64:ff9b::7f00:1"), AddressClass::Refused);
     }
 }

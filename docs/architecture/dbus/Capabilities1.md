@@ -65,9 +65,14 @@ assigns the grant ID, and computes each preapproved call's digest itself.
   `AccessDenied` (fail closed).
 * A host entry that is a literal address is classified as ADR-0015 §3 says:
   loopback, unspecified, link-local, multicast and broadcast addresses (also
-  embedded in an IPv4-mapped, IPv4-compatible or NAT64 address) are
-  `PolicyDenied`; any other address outside the global unicast space needs
-  polkit as above.
+  embedded in an IPv4-mapped, IPv4-compatible or well-known-prefix NAT64
+  `64:ff9b::/96` address) are `PolicyDenied`; any other address outside the
+  global unicast space needs polkit as above. An address in the local-use
+  NAT64 prefix `64:ff9b:1::/48` (RFC 8215) may embed its IPv4 address under
+  any RFC 6052 layout and may map to private addresses, so it is never an
+  ordinary entry: it is `PolicyDenied` when the IPv4 address it embeds under
+  any layout that fits the prefix (/48, /56, /64 or /96) is one of those, and
+  needs polkit otherwise.
 * The optional member `protected` of the request holds what taskd adds to the
   protected paths (ADR-0005 tier 2): `xdg_config_home`, `xdg_data_home`,
   `xdg_state_home` and `xdg_cache_home` when the person's XDG directories are
@@ -96,11 +101,12 @@ Evaluates one call (ADR-0005, rules 1 to 7).
 * `arguments_json` is parsed strictly as I-JSON (RFC 7493): duplicate member
   names, invalid UTF-8, escaped lone surrogates or noncharacters, numbers
   outside the IEEE 754 double range, integers outside ±(2⁵³−1), nesting deeper
-  than 32 levels and more than 1 MiB are `InvalidArgument`. One exception
-  keeps `canonical_arguments` acceptable to `Check` itself: an integer outside
-  ±(2⁵³−1) that is already the RFC 8785 form of its value (as `1e16` is
-  written `10000000000000000`) is accepted, because canonicalization leaves
-  it unchanged; any other, such as `9007199254740993`, is refused. capd then
+  than 32 levels and more than 1 MiB are `InvalidArgument`. I-JSON numbers
+  are doubles, so a number is an integer by its value, whatever its spelling:
+  `9007199254740992`, `1e16`, `1E30` and `9007199254740991.9` (the double
+  2⁵³) are all refused. Every double of magnitude 2⁵³ or more is an integer,
+  so no accepted number lies outside ±(2⁵³−1), and `canonical_arguments` are
+  always acceptable to `Check` itself. capd then
   canonicalizes it (RFC 8785), computes `args_digest`, and extracts the
   resources itself with the manifest's JSON pointers. It never accepts a digest
   or a resource list from the caller.

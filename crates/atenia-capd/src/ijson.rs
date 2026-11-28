@@ -13,9 +13,7 @@
 //!   the last two code points of every plane), escaped or not;
 //! * a number outside the range of an IEEE 754 double: one that overflows to
 //!   infinity, or a non-zero number that underflows to zero;
-//! * an integer (a number written without fraction or exponent) outside
-//!   ±(2⁵³−1), unless it is exactly the RFC 8785 form of its own value (see
-//!   below);
+//! * an integer outside ±(2⁵³−1) (see below);
 //! * nesting deeper than [`MAX_DEPTH`] (32) arrays and objects.
 //!
 //! [`Value::canonical`] then writes the RFC 8785 form: no whitespace, object
@@ -24,21 +22,23 @@
 //! `Number.prototype.toString` writes them. That text is what capd digests
 //! and returns, and what the tool receives.
 //!
-//! The canonical text is itself accepted, and canonicalizes to itself
-//! (threat model C17): taskd forwards it and may check it again, after an
-//! approval or on a retry, and a preapproved call stores it. ECMA-262
-//! writes a double of magnitude from 2⁵³ to 10²¹ as an integer (`1e16`
-//! becomes `10000000000000000`), so the integer rule cannot refuse every
-//! integer beyond ±(2⁵³−1). It refuses those that canonicalization would
-//! rewrite, so that what the person approves and the tool receives is never
-//! a different number from the one the caller wrote: `9007199254740993`
-//! would become `9007199254740992`, and `12345678901234567890` would become
-//! `12345678901234567000`. An integer that already is the RFC 8785 form of
-//! its double is accepted and reaches the person and the tool byte for
-//! byte. Such a number need not be the double's exact value
-//! (`2090024450918505000` is the double `2090024450918504960`), so a tool
-//! that reads it as a 64-bit integer and one that reads it as a double can
-//! still differ; the bytes they are given are the same.
+//! **Integers.** I-JSON numbers are doubles (RFC 7493 section 2.2), so the
+//! integer rule of ADR-0005 reads a number by its value as a double, not by
+//! its spelling: `9007199254740992`, `9007199254740993`, `1e16`, `1E30` and
+//! `9007199254740991.9` (which is the double 2⁵³) are all integers beyond
+//! ±(2⁵³−1) and are refused. Every double of magnitude 2⁵³ or more is an
+//! integer, so no accepted number lies outside ±[`MAX_SAFE_INTEGER`]. Two
+//! things follow:
+//!
+//! * Every integer capd accepts is exact, so a tool that reads it as a
+//!   64-bit integer and one that reads it as a double agree on its value.
+//! * The canonical text is itself accepted, and canonicalizes to itself
+//!   (threat model C17): taskd forwards it and may check it again, after an
+//!   approval or on a retry, and a preapproved call stores it. ECMA-262
+//!   writes a double of magnitude from 2⁵³ to 10²¹ as an integer (`1e16`
+//!   becomes `10000000000000000`), but no such double is accepted: the text
+//!   RFC 8785 writes for an accepted number reads back as the same double,
+//!   which is within the range.
 //!
 //! Errors never quote the document: it may hold the person's data.
 
@@ -51,8 +51,10 @@ pub const MAX_DOCUMENT_BYTES: usize = 1 << 20;
 /// The deepest nesting of arrays and objects capd parses.
 pub const MAX_DEPTH: usize = 32;
 
-/// The largest integer magnitude I-JSON allows: 2⁵³−1.
-pub const MAX_SAFE_INTEGER: i64 = (1 << 53) - 1;
+/// The largest integer magnitude I-JSON allows, 2⁵³−1, as the double it is
+/// exactly (ECMAScript's `Number.MAX_SAFE_INTEGER`). capd accepts no number
+/// beyond it (module documentation).
+pub const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
 /// A parsed JSON value.
 #[derive(Debug, Clone, PartialEq)]
@@ -109,7 +111,8 @@ pub enum JsonErrorKind {
     /// A number beyond the range of an IEEE 754 double.
     #[error("a number outside the range of a double")]
     NumberOutOfRange,
-    /// An integer beyond ±(2⁵³−1).
+    /// A number whose value, as a double, is an integer beyond ±(2⁵³−1),
+    /// whatever its spelling (`1e16` as much as `10000000000000000`).
     #[error("an integer outside ±(2^53-1)")]
     IntegerOutOfRange,
     /// Nesting deeper than [`MAX_DEPTH`].
@@ -415,16 +418,13 @@ impl Parser<'_> {
             }
             _ => return Err(self.err(JsonErrorKind::Syntax)),
         }
-        let mut integer = true;
         if self.peek() == Some(b'.') {
-            integer = false;
             self.pos += 1;
             if self.digits() == 0 {
                 return Err(self.err(JsonErrorKind::Syntax));
             }
         }
         if matches!(self.peek(), Some(b'e' | b'E')) {
-            integer = false;
             self.pos += 1;
             if matches!(self.peek(), Some(b'+' | b'-')) {
                 self.pos += 1;
@@ -444,12 +444,12 @@ impl Parser<'_> {
         if !value.is_finite() {
             return Err(out_of_range(JsonErrorKind::NumberOutOfRange));
         }
-        // An integer is a number written without fraction or exponent (the
-        // JSON grammar's `int`), as RFC 7493 section 2.2 means it; RFC 8785's
-        // own examples use `1E30`, which is a double, not an integer. One
-        // beyond ±(2^53-1) is accepted only when it is already the RFC 8785
-        // form of the double it denotes (module documentation).
-        if integer && !is_safe_integer_literal(token) && format_number(value) != token {
+        // The integer rule reads the number's value as a double, whatever
+        // its spelling (module documentation). Every double of magnitude
+        // 2^53 or more is an integer, so this bounds every number.
+        // An integer literal beyond ±(2^53-1) needs no check of its own: it
+        // rounds to a double of magnitude 2^53 or more, which is exact.
+        if value.abs() > MAX_SAFE_INTEGER {
             return Err(out_of_range(JsonErrorKind::IntegerOutOfRange));
         }
         if value == 0.0 && mantissa_is_nonzero(token) {
@@ -457,13 +457,6 @@ impl Parser<'_> {
         }
         Ok(Value::Number(value))
     }
-}
-
-/// Whether an integer literal (`-`? digits) is within ±(2^53-1).
-fn is_safe_integer_literal(token: &str) -> bool {
-    let digits = token.trim_start_matches('-');
-    // At most 16 digits fit below 2^53.
-    digits.len() <= 16 && digits.parse::<i64>().is_ok_and(|m| m <= MAX_SAFE_INTEGER)
 }
 
 /// Whether a number token has a non-zero digit before its exponent.
@@ -757,16 +750,21 @@ mod tests {
         }
     }
 
-    /// RFC 8785 section 3.2.2 (the sample) and 3.2.3 (sorting).
+    /// RFC 8785 section 3.2.2 (the sample) and 3.2.3 (sorting). The sample's
+    /// `1E30` is an integer beyond ±(2^53-1), which I-JSON and capd refuse,
+    /// so it is checked apart: refused by the parser, and written `1e+30`
+    /// by the number formatter.
     #[test]
     fn canonical_form_matches_the_rfc_examples() {
         let input = r#"{
-          "numbers": [333333333.33333329, 1E30, 4.50, 2e-3, 0.000000000000000000000000001],
+          "numbers": [333333333.33333329, 4.50, 2e-3, 0.000000000000000000000000001],
           "string": "\u20ac$\u000F\u000aA'\u0042\u0022\u005c\\\"\/",
           "literals": [null, true, false]
         }"#;
-        let want = "{\"literals\":[null,true,false],\"numbers\":[333333333.3333333,1e+30,4.5,0.002,1e-27],\"string\":\"\u{20ac}$\\u000f\\nA'B\\\"\\\\\\\\\\\"/\"}";
+        let want = "{\"literals\":[null,true,false],\"numbers\":[333333333.3333333,4.5,0.002,1e-27],\"string\":\"\u{20ac}$\\u000f\\nA'B\\\"\\\\\\\\\\\"/\"}";
         assert_eq!(parse(input).unwrap().canonical(), want);
+        assert_eq!(kind(r#"{"n":1E30}"#), JsonErrorKind::IntegerOutOfRange);
+        assert_eq!(format_number(1e30), "1e+30");
 
         let input = r#"{
           "\u20ac": "Euro Sign",
@@ -859,16 +857,32 @@ mod tests {
                 "{bad}"
             );
         }
-        // Integers beyond ±(2^53-1) that canonicalization would rewrite.
+        // Integers beyond ±(2^53-1), read by their value as a double whatever
+        // the spelling, including the RFC 8785 form of such a double
+        // (`9007199254740992`, `10000000000000000`, `2090024450918505000`).
         for bad in [
+            "9007199254740992",
+            "-9007199254740992",
             "9007199254740993",
             "-9007199254740993",
             "9007199254740995",
+            "10000000000000000",
             "10000000000000001",
             "2090024450918504960",
+            "2090024450918505000",
+            "-2090024450918505000",
             "12345678901234567890",
             "123456789012345678901234567890",
             "1000000000000000000000",
+            "1e16",
+            "1E30",
+            "1e300",
+            "-2.090024450918505e18",
+            "9007199254740992.0",
+            "9.007199254740992e15",
+            // Rounds to the double 2^53 (ties to even).
+            "9007199254740991.5",
+            "1.7976931348623157e308",
         ] {
             assert_eq!(
                 kind(&format!("{{\"n\":{bad}}}")),
@@ -879,26 +893,27 @@ mod tests {
         for ok in [
             "9007199254740991",
             "-9007199254740991",
+            "9007199254740991.0",
+            "9.007199254740991e15",
+            "9007199254740990.5",
             "0",
             "-0",
             "0e0",
             "0.0",
-            "1e300",
-            "1E30",
-            "-2.090024450918505e18",
+            "1e15",
+            "-4503599627370495.5",
+            "5e-324",
         ] {
             assert!(parse(&format!("{{\"n\":{ok}}}")).is_ok(), "{ok}");
         }
-        // ECMA-262 writes a double from 2^53 to 10^21 as an integer; that
-        // integer is accepted and is a fixed point (module documentation).
+        // Accepted numbers near the bounds are fixed points of
+        // canonicalization (threat model C17).
         for (input, want) in [
-            (
-                r#"{"n":-2.090024450918505e18}"#,
-                r#"{"n":-2090024450918505000}"#,
-            ),
-            (r#"{"n":1e16}"#, r#"{"n":10000000000000000}"#),
-            (r#"{"n":9007199254740992}"#, r#"{"n":9007199254740992}"#),
-            (r#"{"n":1e20}"#, r#"{"n":100000000000000000000}"#),
+            (r#"{"n":9.007199254740991e15}"#, r#"{"n":9007199254740991}"#),
+            (r#"{"n":-9007199254740991}"#, r#"{"n":-9007199254740991}"#),
+            (r#"{"n":9007199254740990.5}"#, r#"{"n":9007199254740990}"#),
+            (r#"{"n":1e15}"#, r#"{"n":1000000000000000}"#),
+            (r#"{"n":5e-324}"#, r#"{"n":5e-324}"#),
         ] {
             let canonical = parse(input).unwrap().canonical();
             assert_eq!(canonical, want, "{input}");
