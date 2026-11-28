@@ -58,7 +58,11 @@ routing policy below.
   `PrivateNetwork=yes`, so the runtime has no TCP stack at all, plus the usual
   hardening and `DeviceAllow=` only for the GPU device nodes it needs.
 * Access to the socket is by file permission: `RuntimeDirectory=atenia-llm`
-  with group `atenia-llm` and `UMask=0007`. People allowed to use the local model
+  with `Group=atenia-llm`, `RuntimeDirectoryMode=0750` and `UMask=0007`, so the
+  socket is `0660` and only the group can reach it. The state directory is
+  private: `StateDirectory=atenia-llm` with `StateDirectoryMode=0700` (systemd's
+  default would be `0755` [sd-exec]); the download unit writes models with
+  `UMask=0077`. People allowed to use the local model
   are members of that group (the installer adds the first user). No API key is
   configured, because the socket is not reachable from the network and the
   sandboxed tools cannot see `/run` (ADR-0006).
@@ -113,6 +117,12 @@ routing policy below.
 * `atenia-routerd` decrypts a key only when it makes a call, keeps it in memory
   in a type that zeroizes on drop and redacts itself in `Debug`, and never logs
   it, puts it in a trace or sends it to any host other than that provider's.
+* **No core dumps of routerd**, which hold decrypted keys and prompts: routerd
+  calls `prctl(PR_SET_DUMPABLE, 0)` before it decrypts anything (the dumpable
+  attribute "determines whether core dumps are produced" [pr-dumpable]), and its
+  unit sets `LimitCORE=0`, below which systemd-coredump stores nothing (its
+  source is cited in ADR-0004). Task units cannot read stored core dumps in any case
+  (ADR-0004, minimal system view).
 * The Secret Service API is a possible second backend later; it is not needed
   for 0.1 and does not work on servers without a desktop session.
 
@@ -176,7 +186,9 @@ to the journal.
 * T015: adapter tests against recorded HTTP fixtures (no real keys); policy tests
   prove `local-only` never calls remote and `private` content never leaves under
   `prefer-local` without a decision; a test proves keys do not appear in logs or
-  traces.
+  traces; a crash of routerd (`SIGSEGV` sent in a VM test) leaves no core dump.
+* T016: `/var/lib/atenia-llm` is `0700` and `/run/atenia-llm` `0750`; a user
+  outside the group `atenia-llm` cannot connect to the socket.
 * T016: VM scenario where a tiny catalog model answers over the socket; a wrong
   checksum aborts the download and leaves no partial file.
 * T018: benchmark with method, hardware and date.
@@ -246,6 +258,11 @@ Sources (retrieved 2026-11-28):
   <https://platform.openai.com/docs/api-reference/chat>
 * [systemd-creds] `systemd-creds(1)` (`--user` added in version 256; host and
   TPM2 keys): <https://www.freedesktop.org/software/systemd/man/latest/systemd-creds.html>
+* [pr-dumpable] `PR_SET_DUMPABLE(2const)`:
+  <https://man7.org/linux/man-pages/man2/PR_SET_DUMPABLE.2const.html>
+* [sd-exec] `systemd.exec(5)` (`RuntimeDirectoryMode=`, `StateDirectoryMode=`
+  "Defaults to 0755"; `UMask=`; `LimitCORE=`):
+  <https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html>
 
 **To verify in T016:** whether llama-server creates its socket honouring the
 unit's `UMask=` (otherwise the unit adjusts permissions after start), and the

@@ -108,15 +108,18 @@ paths = [{ pointer = "/path", access = "delete" }]
   `private`. Confidentiality is never taken from what a tool returns; a
   `public` marking in a result is ignored (ADR-0012).
 * `journal = true` states that the action changes only the paths its pointers
-  name, so copying those paths before the call is a complete undo record. It
-  defaults to `false`; without it, a `reversible_if_undo` action is reversible
-  only on paths covered by a snapshot (ADR-0009).
+  name, so copying those paths before the call is a complete undo record, and
+  capd's name checks (protected paths, repository execution points, public
+  directories) see every path it changes. It defaults to `false`; without it,
+  every write, create or delete by the action is `irreversible`, even on a path
+  a snapshot covers (ADR-0005 rule 5, ADR-0009).
 * **Network makes every action egress-capable.** For a tool with
   `network = "proxy"`, capd treats every action as egress-capable whatever its
   declared `effect` (ADR-0005 rule 5): a "read-only" fetch still sends its URL,
   query, headers and name lookups to a host the model chose. A tool that holds
   both paths and network can also send any of its paths, so its calls count as
-  private egress unless every one of its paths is marked public.
+  private egress unless every one of its paths lies in a directory the person
+  declared public (ADR-0005 `scope.public`).
 * An action the server lists but the manifest does not declare is hidden from
   the model and refused if called.
 * Resources (paths, hosts) are extracted from the arguments with the declared

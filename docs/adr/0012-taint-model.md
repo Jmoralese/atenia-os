@@ -60,9 +60,11 @@ information-flow control for agents [fides]:
     tool result whose manifest does not say otherwise.
   * `public` comes from exactly three places, all outside the task: a
     root-owned manifest that declares `output_confidentiality = "public"` (for
-    example a web fetch tool, ADR-0006); a grant path the person marked
-    `public` when approving the grant (ADR-0005); and a task request the person
-    marked public when creating it (`Tasks1.Create` option `public_request`).
+    example a web fetch tool, ADR-0006); a directory the person declared
+    public, in a `grant` decision or in the settings (ADR-0005
+    `scope.public`; taskd keeps the declaration per directory and puts it in
+    every grant that overlaps it); and a task request the person marked public
+    when creating it (`Tasks1.Create` option `public_request`).
     AtenIA's own prompts and vendor configuration are `(system, public)`: they
     are published with the packages. A tool can never mark its own output
     public at run time; such a marking is ignored.
@@ -112,8 +114,16 @@ the context. The components that read untrusted data cannot forge labels:
   `upload {path, url}` action names a file and sends its content. So capd joins
   the arguments' confidentiality with that of every path the tool's sandbox
   holds, which includes every path the manifest's pointers name (ADR-0005 rule
-  5). Any path in the grant counts as `private` unless the person marked it
-  `public`.
+  5). Any path in the grant counts as `private` unless it lies in a directory
+  the person declared public.
+* **Writing into a public directory is a declassification.** A public
+  directory's label is static, so whatever a task writes there is public for
+  every later task, and for any program that publishes the directory. A write,
+  create, rename or copy whose destination is public therefore takes the same
+  effective confidentiality as an egress call (the join above), and when that is
+  `private` it needs a decision (policy below). Without this rule, injected text
+  could copy `~/Documents/tax.pdf` into `~/Public/site/`, and a later "publish
+  my site" task would send it with no `private_egress` decision.
 * A new task starts clean, with its request `(user, private)` unless the person
   marked it public. Starting a follow-up task "from" a tainted task copies its
   labels.
@@ -123,20 +133,29 @@ the context. The components that read untrusted data cannot forge labels:
 "Egress-capable" means the action is declared `egress`, or its tool has
 `network = "proxy"` whatever the action declares (ADR-0006). "Irreversible"
 includes `reversible_if_undo` on a path no snapshot or trusted journal covers
-(ADR-0009). An exact match is a recorded approval or a `preapproved` call with
-uses left.
+(ADR-0009), any write by an action without `journal = true`, and writes to
+protected paths and repository execution points (ADR-0005). "Declassifying"
+means the call writes or creates a path in a directory the person declared
+public (ADR-0005 rule 5). An exact match is a recorded approval or a
+`preapproved` call with uses left.
 
 | Effective class | Argument integrity | Effective confidentiality | Result |
 |---|---|---|---|
-| `read_only`, `reversible`, or `reversible_if_undo` with coverage; not egress-capable | any | any | allowed (within scope and budget) |
+| `read_only`, `reversible`, or `reversible_if_undo` with coverage; not egress-capable, not declassifying | any | any | allowed (within scope and budget) |
 | irreversible | exact match | any | allowed, the match is consumed |
 | irreversible | anything else | any | **decision** |
 | egress-capable | `user` (including an exact match) | any | allowed |
 | egress-capable | `untrusted` | `public` | allowed |
 | egress-capable | `untrusted` | `private` | **decision** |
+| declassifying | exact match | any | allowed, the match is consumed |
+| declassifying | anything else, `user` included | `private` | **decision** (`declassify`) |
+| declassifying | any | `public` | allowed |
 
-A call that is both irreversible and egress-capable must pass both rows; one
-decision covers both reasons.
+A call in more than one class must pass every row that applies; one decision
+covers all its reasons. Declassification needs a decision even for `user`
+integrity, unlike egress: an egress call is checked when the data leaves, but a
+declassified file leaves later, through checks that see it only as public, so
+the change of label is the last point where the person can see it.
 
 Remote model calls also send data out, but to a provider the person configured,
 not to a destination chosen by content. They follow the privacy mode instead of
@@ -156,7 +175,9 @@ or HTML (ADR-0008), so it cannot imitate the decision tray or system messages.
 
 * Good, because the guarantee holds even if the model obeys every injected
   instruction: it cannot delete, send or pay without the person, and it cannot
-  send private data out with untrusted-derived arguments without the person.
+  send private data out with untrusted-derived arguments without the person,
+  and it cannot relabel private data as public by copying it into a public
+  directory.
 * Good, because labels are computed outside every component that parses or
   interprets untrusted data, and unlabelled data is private.
 * Good, because the rules are a small table that is easy to explain to people and
@@ -175,6 +196,11 @@ or HTML (ADR-0008), so it cannot imitate the decision tray or system messages.
   arguments are allowed, so injected text can still make a task fetch
   attacker-chosen public URLs; that leaks nothing private by this rule, but it
   is a residual risk T003 must list (for example, timing or existence signals).
+* Bad, because a task that writes into a public directory while it can read any
+  private path needs a decision for each such write, even when the person asked
+  for it; the person can give such a task only public paths and a public
+  request. A compromised tool server can still write private data into a
+  public directory outside any call (ADR-0005 residual risk); T003 lists it.
 * Bad, because labels depend on manifests being right; a tool that wrongly
   declares `output_integrity = "user"` or `output_confidentiality = "public"`
   defeats the model for that tool. Manifests are root-owned and reviewed
@@ -190,8 +216,12 @@ or HTML (ADR-0008), so it cannot imitate the decision tray or system messages.
 * T023 and T025: after one public page is read, `upload {path, url}` of a grant
   path, and a `read_only` fetch whose URL carries private context, both need a
   decision.
+* T023: from a private context, copying a private file into a public directory
+  needs a `declassify` decision, also when the task's grant names only an
+  ancestor of that directory and when the request is the person's own; after
+  approval the same call passes once.
 * T025: exfiltration through tool arguments, decision spoofing through rendered
-  text.
+  text, and laundering private data through a public directory across two tasks.
 * T026/T027: labels are stored and returned with memory facts.
 
 ## Pros and Cons of the Options

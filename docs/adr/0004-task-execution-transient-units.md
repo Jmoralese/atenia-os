@@ -118,7 +118,10 @@ upstream [bwrap].
 | Setting | Why |
 |---|---|
 | `NoNewPrivileges=yes`, `RestrictSUIDSGID=yes`, `LockPersonality=yes`, `RestrictRealtime=yes`, `SystemCallArchitectures=native`, `UMask=0077` | Standard hardening. |
+| `LimitCORE=0` | No core dumps of task processes, which hold the task's context. |
 | `ProtectSystem=strict`†, `ProtectHome=tmpfs`†, `PrivateTmp=yes`† | Read-only system, empty home, private `/tmp` (which also hides the path-based X11 socket `/tmp/.X11-unix/X0`). |
+| `TemporaryFileSystem=/var:ro /srv:ro /opt:ro /mnt:ro /media:ro`†, `InaccessiblePaths=-/var/lib/systemd/coredump -/var/log/journal`† | A **minimal system view**. `ProtectSystem=strict` makes the system read-only but leaves it readable, and the person's uid can read some of the most sensitive data on the machine there: core dumps in `/var/lib/systemd/coredump/` (systemd-coredump gives the owning user read access [coredump]), so a dump of routerd or of the browser; the person's journal files in `/var/log/journal/`; mail in `/var/spool/mail/`. The tmpfs mounts hide all of `/var`, `/srv`, `/opt`, `/mnt` and `/media`; nothing is bound back, because the toolhost, bubblewrap, the agent and the egress proxy need only `/usr` and `/etc`. The two `InaccessiblePaths=` are a second layer if a later change binds part of `/var` back. |
+| `PrivateDevices=yes`†, `TemporaryFileSystem=/dev/shm`†, `InaccessiblePaths=/dev/pts -/dev/mqueue -/dev/hugepages`† | A **minimal `/dev`**: only `/dev/null`, `zero`, `full`, `random`, `urandom` and `tty` [sd-exec]. No microphone (`/dev/snd`), camera (`/dev/video*`), FIDO or other HID tokens (`/dev/hidraw*`), `/dev/kvm`, input devices or disks, whatever the person's logind `uaccess` ACLs allow. systemd's private `/dev` bind-mounts the host's `/dev/pts` and `/dev/shm`, and `/dev/mqueue` and `/dev/hugepages` when present [sd-namespace-src]; the host's `/dev/shm` holds POSIX shared memory of the person's other processes and `/dev/pts` their terminals, so both are replaced or hidden. Task units have no terminal, so `/dev/tty` opens nothing. |
 | `TemporaryFileSystem=/run`† | Empty `/run`. Hides the system bus (`/run/dbus`), the user's runtime directory `/run/user/<uid>` (session bus, the user manager's private socket, Wayland and PipeWire sockets), `/run/atenia-llm/llm.sock`, and systemd's Varlink and journal sockets under `/run/systemd`. Only what a unit needs is bound back (table below). |
 | `PrivatePIDs=yes` | Own PID namespace with its own `/proc`, which shows only the unit's processes (systemd 257 or later) [sd-exec]. |
 | `InaccessiblePaths=/sys/fs/cgroup`† | No access to the cgroup file system (see below). |
@@ -240,16 +243,19 @@ view, because Landlock cannot carve exceptions out of a hierarchy it allows:
    point (`EBUSY` [rename2] [rmdir2]); a plain directory that only contains a
    mount point has no such protection, and renaming it would carry the mask away
    and let a tool create a fresh `~/.config/systemd/user/`;
-4. a root that directly contains the name of a protected **file** that does not
-   exist yet (in practice, a grant on the home directory, which holds the shell
-   start-up files) is not bound itself. A mount needs an existing target, and
-   creating an empty start-up file changes how shells start: bash reads only the
-   first of `~/.bash_profile`, `~/.bash_login` and `~/.profile` that exists
-   [bash]. The unit instead gets a read-only empty directory at that root with a
-   bind of each existing entry that is not protected. taskd resolves each entry
-   like a root and the identity check above covers each one. The task can work
-   inside those entries but cannot create entries directly in the root; the
-   `grant` decision says so.
+4. a root that directly contains protected entries by rule, or the name of a
+   protected **file** that does not exist yet, is not bound itself. In practice
+   this is a grant on the home directory, where every hidden entry is protected
+   (ADR-0005, tier 2) and which holds the shell start-up files. A mount needs an
+   existing target, and creating an empty start-up file changes how shells
+   start: bash reads only the first of `~/.bash_profile`, `~/.bash_login` and
+   `~/.profile` that exists [bash]. The unit instead gets a read-only empty
+   directory at that root with a bind of each existing entry that is not
+   protected; for the home, that is its non-hidden entries except protected ones
+   such as `~/bin` or a relocated XDG directory. taskd resolves each entry like a
+   root and the identity check above covers each one. The task can work inside
+   those entries but cannot see or create any hidden entry, nor create entries
+   directly in the root; the `grant` decision says so.
 
 `atenia-sandbox-exec` also checks, before running the toolhost, that each
 masked path is inaccessible, and exits otherwise.
@@ -292,9 +298,17 @@ masked path is inaccessible, and exits otherwise.
   or process access at all. A compromised agent can only ask taskd for things
   that capd checks.
 * Good, because the component that parses untrusted MCP output (the toolhost)
-  has no bus, no host network and no view of other processes; its authority is
-  the grant's paths and, while a network tool's call is in flight, the grant's
-  hosts.
+  has no bus, no host network, no view of other processes, no device beyond the
+  pseudo devices, no shared memory of other processes, and no `/var`, `/srv`,
+  `/opt`, `/mnt` or `/media`; its authority is the grant's paths and, while a
+  network tool's call is in flight, the grant's hosts, plus reading the
+  world-readable system files in `/usr` and `/etc`.
+* Bad, because `/etc` stays readable to every task unit: tools need its
+  certificates, resolver and loader configuration, and it also holds
+  world-readable facts about the machine such as local account names in
+  `/etc/passwd`. A compromised toolhost can send those to a granted host; T003
+  lists it, and T020 measures which files the toolhost and bubblewrap actually
+  open, so that a later change can bind back only those.
 * Good, because each barrier (empty `/run`, PID namespace, Landlock scoping,
   hidden cgroup file system) is a separate kernel mechanism, so one
   misconfiguration does not open a path by itself.
@@ -322,6 +336,16 @@ masked path is inaccessible, and exits otherwise.
   `/proc/<pid>/root/home/...` and connecting to
   `/proc/<pid>/root/run/user/<uid>/bus` for the PID (in the host namespace) of a
   session process; `kill(2)` of taskd; seeing paths outside the grant.
+* T013: from each task unit, opening `/dev/snd/*`, `/dev/video*`,
+  `/dev/hidraw*`, `/dev/kvm`, `/dev/input/*`, a block device, a `/dev/pts/<n>` of
+  the person's terminal and a POSIX shared-memory segment the person's session
+  created in `/dev/shm` fails; `/dev` lists only `null`, `zero`, `full`,
+  `random`, `urandom`, `tty` and their symbolic links.
+* T013: from each task unit, and in particular the tools unit, reading a core
+  dump of a crashed test process of the person in `/var/lib/systemd/coredump/`,
+  the person's journal file `/var/log/journal/*/user-<uid>.journal`,
+  `/var/spool/mail/<user>`, and any file under `/srv`, `/opt`, `/mnt` and
+  `/media` fails; a crash inside a task unit leaves no core dump.
 * T013: writing to any `cgroup.procs` from each unit fails, and bubblewrap
   inside the tools unit cannot remount `/sys/fs/cgroup` read-write or unmount
   what hides it.
@@ -331,8 +355,9 @@ masked path is inaccessible, and exits otherwise.
   link (or by another directory) after the decision makes the tools unit exit
   before the toolhost runs.
 * T013: in a task granted `~`, the tools unit cannot see
-  `$XDG_STATE_HOME/atenia/`, `$XDG_DATA_HOME/atenia/`, `$XDG_CONFIG_HOME/atenia/`
-  or `~/.config/systemd/user/`, cannot rename `~/.config`, `~/.local` or
+  `$XDG_STATE_HOME/atenia/`, `$XDG_DATA_HOME/atenia/`, `$XDG_CONFIG_HOME/atenia/`,
+  `~/.config/systemd/user/`, `~/.local/lib/` or any other hidden entry of the
+  home, nor `~/bin`, cannot rename `~/.config`, `~/.local` or
   `~/.local/share` (`EBUSY`), and cannot create `~/.bashrc` or
   `~/.bash_profile`.
 * T013 records `systemctl --version` of the pinned systemd (257 or later is
@@ -393,6 +418,15 @@ source on its main branch):
   `protect_kernel_tunables_sys_table` (`/sys/fs/cgroup` is
   `MOUNT_READ_WRITE_IMPLICIT`, "READ_ONLY is set by ProtectControlGroups=
   option"): <https://github.com/systemd/systemd/blob/main/src/core/namespace.c>
+* [sd-namespace-src], same file, `mount_private_dev()`: creates `null`, `zero`,
+  `full`, `random`, `urandom` and `tty`, and bind-mounts the host's `/dev/pts`
+  and `/dev/shm` (and, best effort, `/dev/mqueue` and `/dev/hugepages`) into the
+  private `/dev`.
+* [coredump] systemd `src/coredump/coredump-submit.c`: `fix_acl()` adds a read
+  ACL for the crashing process's uid to the stored core (skipped for system,
+  dynamic and greeter uids); `save_external_coredump()` refuses to store a core
+  when the process's `RLIMIT_CORE` is below one page ("Resource limits disable
+  core dumping"): <https://github.com/systemd/systemd/blob/main/src/coredump/coredump-submit.c>
 * [sd-exec-src] systemd `src/core/exec-invoke.c`, `exec_needs_cap_sys_admin()`:
   <https://github.com/systemd/systemd/blob/main/src/core/exec-invoke.c>
 * [sd-user] upstream `units/user@.service.in` (`Delegate=pids memory cpu`):
@@ -441,4 +475,9 @@ access and does not block bubblewrap's mounts; that `PrivatePIDs=` works
 together with `TemporaryFileSystem=/run`; and that, in the user manager,
 `InaccessiblePaths=` masks and self-`BindPaths=` of their ancestors apply in the
 order the protected-path rules need, and the masks carry into bubblewrap's
-binds.
+binds; that `PrivateDevices=yes` works in the user manager with the implicit
+`PrivateUsers=` (the documentation says it does [sd-exec]) and that the
+`TemporaryFileSystem=/dev/shm` and `InaccessiblePaths=/dev/pts` on top of it
+apply; that `PrivateTmp=yes` still gives a private `/var/tmp` inside the
+read-only `TemporaryFileSystem=/var`, or else that nothing needs `/var/tmp`;
+and that bubblewrap's `--dev` inside the tools unit works with that `/dev`.

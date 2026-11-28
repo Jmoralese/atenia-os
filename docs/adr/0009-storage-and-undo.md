@@ -248,10 +248,13 @@ each written path without links or device changes before the call is forwarded
 
 taskd takes the pre snapshots after the grant is issued and **before** starting
 the task's units; if a snapshot fails, the units are not started. At check time
-capd treats a `reversible_if_undo` call as reversible only if every path it
-writes, creates or deletes is covered by a snapshot, or by the journal for an
-action declared `journal = true`; otherwise it is irreversible and needs a
-decision. Anything that leaves the machine (sending, publishing, paying) is
+capd treats a `reversible_if_undo` call as reversible only if its action
+declares `journal = true` and every path it writes, creates or deletes is covered
+by a snapshot or by the journal; otherwise it is irreversible and needs a
+decision. A snapshot would undo a write by an action without `journal = true`
+too, but such an action may change entries capd never sees by name, including
+repository execution points that run code before any undo (ADR-0005, protected
+paths, tier 3), so capd does not count it as reversible. Anything that leaves the machine (sending, publishing, paying) is
 `irreversible` or egress-capable: no snapshot can bring it back.
 
 Snapshots are taken and deleted only by taskd, over the system bus. No task unit

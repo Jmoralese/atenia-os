@@ -61,7 +61,7 @@ screen, so they never contain arguments.
 | `Irreversible` | `b` | The action cannot be undone. Shells must show this prominently (T031). |
 | `Title` | `s` | Short question, written by taskd from a fixed template, not by the model. |
 | `Explanation` | `s` | Why the decision was raised, from fixed templates (for example "This action follows content from example.org"). |
-| `Reasons` | `as` | Codes: `irreversible`, `untrusted_origin`, `private_egress`, `remote_escalation`, `grant_approval`, `undo_conflict`. |
+| `Reasons` | `as` | Codes: `irreversible`, `untrusted_origin`, `private_egress`, `declassify` (private data written into a directory the person declared public, ADR-0012), `remote_escalation`, `grant_approval`, `undo_conflict`. |
 | `Options` | `a(sssb)` | `(option_id, label, description, recommended)`. `approve` and `deny` always exist for `grant`, `action` and `escalation`. |
 | `Recommendation` | `s` | The recommended `option_id`, with the reason in that option's description. |
 | `Binding` | `a{sv}` | For `action`: `grant_id` `s`, `tool` `s`, `action` `s`, `args_digest` `s`, `check_id` `s`. For `grant`: `grant_request_digest` `s`. For `escalation`: `provider` `s`, `model` `s`, `call_id` `s`. |

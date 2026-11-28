@@ -71,8 +71,8 @@ socket, the cgroup file system or any process outside their own unit.
   overrides `$XDG_CONFIG_HOME/atenia/`. Later layers override earlier ones.
   Exception: tool manifests (`/usr/share/atenia/tools/`, `/etc/atenia/tools/`)
   have no user layer in 0.1 (ADR-0006).
-- System state: `/var/lib/atenia-capd/` (grants), `/var/lib/atenia-llm/models/`
-  (GGUF models). User state `$XDG_STATE_HOME/atenia/` (tasks, traces, undo
+- System state: `/var/lib/atenia-capd/` (grants, mode `0700`),
+  `/var/lib/atenia-llm/models/` (GGUF models, `0700`). User state `$XDG_STATE_HOME/atenia/` (tasks, traces, undo
   journal), user data `$XDG_DATA_HOME/atenia/` (memory), encrypted provider keys
   `$XDG_CONFIG_HOME/atenia/credentials/`.
 - Runtime: `/run/atenia-llm/` (model socket), `$XDG_RUNTIME_DIR/atenia/`.
@@ -127,17 +127,28 @@ The full threat model lives in `docs/security/THREAT_MODEL.md` (T003). In short:
 - **Grants** (ADR-0005): default deny, never widened, checked per call by capd
   outside the user's trust domain; a task cannot issue or approve anything, and
   each approval allows its exact call once. Grant paths are resolved without
-  following links, and protected paths (AtenIA's own state, the home's
-  snapshots, and places where a write becomes code that runs at login) are
-  masked from every task even under a grant on the home directory. AtenIA's
-  own state and the snapshots can never be granted; the others only with
-  administrator approval, and every write there needs a decision.
+  following links. Under a grant on the home directory, a task sees only the
+  home's non-hidden entries: AtenIA's own state, the home's snapshots, every
+  hidden entry of the home and every XDG directory (where code that runs at
+  login or in the session is configured) are masked and refused. AtenIA's own
+  state and the snapshots can never be granted; the others only by name with
+  administrator approval, and every write there needs a decision. Inside a
+  granted project, writes to git's configuration and hooks and to direnv's
+  files need a decision too. Execution points that run only when the person
+  runs something (build files, package scripts) remain reachable under a write
+  grant; T003 lists them.
+- **Public directories** (ADR-0005, ADR-0012): the person declares a directory
+  public once, and every task treats writing private data into it as a
+  declassification that needs a decision.
 - **Containment** (ADR-0004, ADR-0006): the agent has no file, network, bus or
   process access; tools see only the grant's paths, and reach only their granted
   hosts through the egress proxy during their own calls, under bubblewrap,
   Landlock and seccomp. No task process reaches a bus, the desktop, the cgroup
   file system or another process of the person: `/run` is empty, each unit has
-  its own PID namespace and a Landlock domain. The residual risk is stated
+  its own PID namespace and a Landlock domain. Task units see only pseudo
+  devices in `/dev` (no microphone, camera, tokens or the host's shared
+  memory), nothing of `/var`, `/srv`, `/opt`, `/mnt` or `/media` (so no core
+  dumps or journal files), and leave no core dumps. The residual risk is stated
   honestly: a toolhost compromised by a malicious tool server can act within the
   grant without decisions (ADR-0005); T003 lists it.
 - **Labels** (ADR-0012): integrity and confidentiality labels, computed by taskd
@@ -147,7 +158,8 @@ The full threat model lives in `docs/security/THREAT_MODEL.md` (T003). In short:
   bound to the exact canonical arguments.
 - **Audit**: every grant operation and check is logged to the journal with
   structured fields, written by capd's own unit.
-- **Secrets**: provider keys encrypted with systemd credentials, never logged.
+- **Secrets**: provider keys encrypted with systemd credentials, never logged;
+  routerd, which holds them decrypted, is not dumpable and leaves no core dumps.
 
 ## 8. Build, test and release
 
