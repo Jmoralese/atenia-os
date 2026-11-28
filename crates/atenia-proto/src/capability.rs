@@ -390,9 +390,14 @@ pub struct PublicDir {
 /// decimal without leading zeros; RFC 5952 lower case for IPv6, without
 /// brackets or a zone, since the port is a field of its own). A literal is
 /// never the base of a `*.` pattern. [`HostPattern::address`] tells literals
-/// apart, so a decision can present them as addresses: how a grant decision
-/// shows an address outside the global-unicast allow-list is still open
-/// (issue #8).
+/// apart, so a decision can present them as addresses. This type fixes only
+/// the syntax, which is the canonical form ADR-0015 section 3 requires. That
+/// section decides the rest, which capd applies at `Issue`: loopback,
+/// unspecified, link-local, multicast and broadcast literals are refused,
+/// other literals outside the egress proxy's global-unicast allow-list need
+/// polkit and carry a fixed label in the `grant` decision, and an
+/// IPv4-mapped, IPv4-compatible or NAT64 address is classified by the IPv4
+/// address it embeds.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub struct HostPattern(String);
@@ -1013,7 +1018,15 @@ wire_enum! {
 #[serde(tag = "verdict", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Verdict {
     /// The call may run.
-    Allow,
+    Allow {
+        /// Whether this `allow` consumed an exact match (ADR-0005 rules 6
+        /// and 7): a recorded approval or one use of a `preapproved` entry
+        /// for this digest. taskd needs it for ADR-0015 section 1: an
+        /// `allow` without an exact match whose directories hold a
+        /// repository or a direnv file is not forwarded but raised with
+        /// `Capabilities1.Escalate`.
+        exact_match: bool,
+    },
     /// The call is refused for `reason`, one of [`DENY_REASONS`].
     Deny {
         /// The catalog code.
@@ -1042,15 +1055,21 @@ impl Verdict {
     #[must_use]
     pub const fn kind(&self) -> VerdictKind {
         match self {
-            Self::Allow => VerdictKind::Allow,
+            Self::Allow { .. } => VerdictKind::Allow,
             Self::Deny { .. } => VerdictKind::Deny,
             Self::NeedsDecision { .. } => VerdictKind::NeedsDecision,
         }
     }
 
-    /// The `(verdict, reason, reasons)` arguments of `Check`.
+    /// Whether the verdict is an `allow` that consumed an exact match.
     #[must_use]
-    pub fn to_wire(&self) -> (String, String, Vec<String>) {
+    pub const fn exact_match(&self) -> bool {
+        matches!(self, Self::Allow { exact_match: true })
+    }
+
+    /// The `(verdict, reason, reasons, exact_match)` arguments of `Check`.
+    #[must_use]
+    pub fn to_wire(&self) -> (String, String, Vec<String>, bool) {
         let reason = match self {
             Self::Deny { reason } => reason.name().to_owned(),
             _ => String::new(),
@@ -1061,28 +1080,41 @@ impl Verdict {
             }
             _ => Vec::new(),
         };
-        (self.kind().as_str().to_owned(), reason, reasons)
+        (
+            self.kind().as_str().to_owned(),
+            reason,
+            reasons,
+            self.exact_match(),
+        )
     }
 
-    /// Reads the `(verdict, reason, reasons)` arguments of `Check`.
+    /// Reads the `(verdict, reason, reasons, exact_match)` arguments of
+    /// `Check`.
     ///
     /// # Errors
     ///
     /// Returns [`VerdictError`] for unknown strings, a `deny` without one of
     /// [`DENY_REASONS`], a `needs_decision` without reasons or with
-    /// duplicates, or reasons on a verdict that has none.
+    /// duplicates, reasons on a verdict that has none, or `exact_match` set
+    /// on anything but `allow`.
     pub fn from_wire(
         verdict: &str,
         reason: &str,
         reasons: &[String],
+        exact_match: bool,
     ) -> Result<Self, VerdictError> {
         let kind: VerdictKind = verdict.parse()?;
+        if exact_match && kind != VerdictKind::Allow {
+            return Err(VerdictError::Inconsistent(
+                "only an allow consumes an exact match",
+            ));
+        }
         match kind {
             VerdictKind::Allow => {
                 if !reason.is_empty() || !reasons.is_empty() {
                     return Err(VerdictError::Inconsistent("allow carries no reason"));
                 }
-                Ok(Self::Allow)
+                Ok(Self::Allow { exact_match })
             }
             VerdictKind::Deny => {
                 if !reasons.is_empty() {
@@ -1116,14 +1148,37 @@ impl Verdict {
     }
 }
 
+wire_enum! {
+    /// Why taskd raises an `allow` to a decision
+    /// (`Capabilities1.Escalate`, ADR-0015 section 1).
+    #[derive(PartialOrd, Ord)]
+    pub enum CheckEscalationReason ("escalation reason of a check") {
+        /// A directory among the call's paths holds an entry named `.git`,
+        /// `.envrc` or `.direnv` at some depth, or more entries than the
+        /// walk's limit, and the call writes or creates something.
+        RepositoryInSubtree = "repository_in_subtree",
+    }
+}
+
+impl CheckEscalationReason {
+    /// The reason of the `needs_decision` that the escalated check becomes.
+    /// Each reason is irreversible in ADR-0015 section 1.
+    #[must_use]
+    pub const fn decision_reason(self) -> NeedsDecisionReason {
+        match self {
+            Self::RepositoryInSubtree => NeedsDecisionReason::Irreversible,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
     use super::{
-        Access, AccessSet, AccessSetError, ActionName, Capability, Expiry, ExpiryInPast, GrantPath,
-        GrantState, HostPattern, MAX_GRANT_DURATION, MemoryScope, Scope, Sha256Digest, ToolId,
-        ToolScope, Verdict,
+        Access, AccessSet, AccessSetError, ActionName, Capability, CheckEscalationReason, Expiry,
+        ExpiryInPast, GrantPath, GrantState, HostPattern, MAX_GRANT_DURATION, MemoryScope,
+        NeedsDecisionReason, Scope, Sha256Digest, ToolId, ToolScope, Verdict,
     };
     use crate::catalog::Code;
     use crate::time::Timestamp;
@@ -1349,9 +1404,17 @@ mod tests {
 
     #[test]
     fn verdicts_from_the_wire_are_consistent() {
-        assert_eq!(Verdict::from_wire("allow", "", &[]), Ok(Verdict::Allow));
+        for exact_match in [false, true] {
+            let allow = Verdict::Allow { exact_match };
+            assert_eq!(
+                Verdict::from_wire("allow", "", &[], exact_match),
+                Ok(allow.clone())
+            );
+            assert_eq!(allow.exact_match(), exact_match);
+            assert_eq!(allow.to_wire().3, exact_match);
+        }
         assert_eq!(
-            Verdict::from_wire("deny", "out_of_scope", &[]),
+            Verdict::from_wire("deny", "out_of_scope", &[], false),
             Ok(Verdict::Deny {
                 reason: Code::OutOfScope
             })
@@ -1360,27 +1423,51 @@ mod tests {
             "needs_decision",
             "",
             &["private_egress".into(), "irreversible".into()],
+            false,
         )
         .unwrap();
         assert_eq!(
-            Verdict::from_wire("needs_decision", "", &v.to_wire().2),
+            Verdict::from_wire("needs_decision", "", &v.to_wire().2, false),
             Ok(v.clone())
         );
-        assert!(Verdict::from_wire("allow", "oom", &[]).is_err());
+        assert!(!v.exact_match());
+        assert!(Verdict::from_wire("allow", "oom", &[], false).is_err());
         assert!(
-            Verdict::from_wire("deny", "oom", &[]).is_err(),
+            Verdict::from_wire("deny", "oom", &[], false).is_err(),
             "not a deny reason"
         );
-        assert!(Verdict::from_wire("deny", "", &[]).is_err());
-        assert!(Verdict::from_wire("needs_decision", "", &[]).is_err());
+        assert!(Verdict::from_wire("deny", "", &[], false).is_err());
+        assert!(Verdict::from_wire("needs_decision", "", &[], false).is_err());
         assert!(
             Verdict::from_wire(
                 "needs_decision",
                 "",
-                &["declassify".into(), "declassify".into()]
+                &["declassify".into(), "declassify".into()],
+                false
             )
             .is_err()
         );
-        assert!(Verdict::from_wire("maybe", "", &[]).is_err());
+        assert!(Verdict::from_wire("maybe", "", &[], false).is_err());
+        // Only an allow consumes an exact match.
+        assert!(
+            Verdict::from_wire("deny", "out_of_scope", &[], true).is_err(),
+            "a deny with an exact match"
+        );
+        assert!(
+            Verdict::from_wire("needs_decision", "", &["irreversible".into()], true).is_err(),
+            "a needs_decision with an exact match"
+        );
+    }
+
+    #[test]
+    fn escalation_raises_to_irreversible() {
+        assert_eq!(
+            "repository_in_subtree".parse::<CheckEscalationReason>(),
+            Ok(CheckEscalationReason::RepositoryInSubtree)
+        );
+        for &r in CheckEscalationReason::ALL {
+            assert_eq!(r.decision_reason(), NeedsDecisionReason::Irreversible);
+        }
+        assert!("because".parse::<CheckEscalationReason>().is_err());
     }
 }

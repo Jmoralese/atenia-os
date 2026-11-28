@@ -68,7 +68,12 @@ The agent asks for a tool call. taskd:
    or mount on the way, or, for write and create, a file with a second name
    through a hard link) fails
    the call with `path_unresolvable`, whatever the verdict, and no decision is
-   raised for it;
+   raised for it. If the call has a `write` or `create` path, taskd also walks
+   every directory among the paths for entries named `.git`, `.envrc` or
+   `.direnv` (ADR-0015 §1). On a match it adds `irreversible` to a
+   `needs_decision`; an `allow` with `exact_match` false is not forwarded but
+   raised with `Capabilities1.Escalate` (reason `repository_in_subtree`) and
+   continues as a `needs_decision`; an `allow` with `exact_match` true goes on;
 4. on `allow`, records the before state of every path the call writes, creates
    or deletes in the task's write record and journals `journal_paths` if any,
    tells the egress proxy that a call to this tool is in flight (if the tool has

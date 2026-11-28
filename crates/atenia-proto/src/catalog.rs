@@ -90,6 +90,11 @@ catalog! {
     Unavailable = (16, "unavailable", Some("Unavailable")),
     /// The person's policy (for example `local-only`) forbids it.
     PolicyDenied = (17, "policy_denied", Some("PolicyDenied")),
+    /// `Memory1.Forget` deleted the facts but could not yet scrub memd's
+    /// database and write-ahead log (ADR-0015 section 8): the deletion is
+    /// committed, so a retry deletes nothing more, and memd repeats the
+    /// scrub itself.
+    ScrubPending = (18, "scrub_pending", Some("ScrubPending")),
 
     // Refusals of capd's check (ADR-0005, rules 2 and 3).
     /// The tool, action, path or host is not in the grant's scope.
@@ -240,6 +245,8 @@ pub enum Error {
     Unavailable(String),
     /// See [`Code::PolicyDenied`].
     PolicyDenied(String),
+    /// See [`Code::ScrubPending`].
+    ScrubPending(String),
 }
 
 impl Error {
@@ -258,6 +265,7 @@ impl Error {
             Self::BudgetExhausted(_) => Code::BudgetExhausted,
             Self::Unavailable(_) => Code::Unavailable,
             Self::PolicyDenied(_) => Code::PolicyDenied,
+            Self::ScrubPending(_) => Code::ScrubPending,
         })
     }
 
@@ -276,6 +284,7 @@ impl Error {
             Code::BudgetExhausted => Self::BudgetExhausted(m),
             Code::Unavailable => Self::Unavailable(m),
             Code::PolicyDenied => Self::PolicyDenied(m),
+            Code::ScrubPending => Self::ScrubPending(m),
             _ => return None,
         })
     }
@@ -339,6 +348,7 @@ mod tests {
             (Code::BudgetExhausted, 15),
             (Code::Unavailable, 16),
             (Code::PolicyDenied, 17),
+            (Code::ScrubPending, 18),
             (Code::OutOfScope, 20),
             (Code::ProtectedPath, 21),
             (Code::PathUnresolvable, 24),
@@ -385,7 +395,7 @@ mod tests {
             .copied()
             .filter(|c| c.dbus_name().is_some())
             .collect();
-        assert_eq!(dbus.len(), 10, "the ten names of the D-Bus conventions");
+        assert_eq!(dbus.len(), 11, "the eleven names of the D-Bus conventions");
         for code in dbus {
             let e = Error::from_code(code, "m").unwrap();
             assert_eq!(e.code(), Some(code));
@@ -395,5 +405,11 @@ mod tests {
             );
         }
         assert!(Error::from_code(Code::Oom, "m").is_none());
+        // Memory1.md names this one for `Forget` (ADR-0015 section 8).
+        assert_eq!(
+            Code::ScrubPending.dbus_error_name().as_deref(),
+            Some("org.atenia.Error.ScrubPending")
+        );
+        assert_eq!("scrub_pending".parse::<Code>(), Ok(Code::ScrubPending));
     }
 }

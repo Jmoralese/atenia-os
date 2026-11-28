@@ -289,7 +289,8 @@ fn grant_parts() {
     round_trip(&Expiry::TaskEnd);
     round_trip(&Expiry::At(ts(60)));
     for verdict in [
-        Verdict::Allow,
+        Verdict::Allow { exact_match: false },
+        Verdict::Allow { exact_match: true },
         Verdict::Deny {
             reason: Code::ProtectedPath,
         },
@@ -301,8 +302,8 @@ fn grant_parts() {
         },
     ] {
         round_trip(&verdict);
-        let (v, r, rs) = verdict.to_wire();
-        assert_eq!(Verdict::from_wire(&v, &r, &rs).unwrap(), verdict);
+        let (v, r, rs, exact) = verdict.to_wire();
+        assert_eq!(Verdict::from_wire(&v, &r, &rs, exact).unwrap(), verdict);
     }
 }
 
@@ -691,7 +692,7 @@ fn method_tuples_round_trip() {
     assert_eq!(ChargeAmounts::from_wire(&wire).unwrap(), amounts);
 
     let allow = CheckResponse {
-        verdict: Verdict::Allow,
+        verdict: Verdict::Allow { exact_match: true },
         check_id: check_id(),
         args_digest: digest('e'),
         canonical_arguments: r#"{"path":"/home/person/a"}"#.into(),
@@ -713,10 +714,16 @@ fn method_tuples_round_trip() {
         ..deny.clone()
     };
     let mut wire = inconsistent.to_wire();
-    wire.6 = vec![("/home/person/a".into(), "write".into())];
+    wire.7 = vec![("/home/person/a".into(), "write".into())];
     assert!(
         CheckResponse::from_wire(&wire).is_err(),
         "a deny carries no paths"
+    );
+    let mut wire = deny.to_wire();
+    wire.3 = true;
+    assert!(
+        CheckResponse::from_wire(&wire).is_err(),
+        "only an allow consumes an exact match"
     );
 
     let summary = DecisionSummary {

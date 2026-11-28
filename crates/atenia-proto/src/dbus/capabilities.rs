@@ -20,8 +20,8 @@ use zbus::{interface, proxy};
 
 use super::{Caller, Dict, Page, dict_value, owned_value, parse_arg, unknown_key};
 use crate::capability::{
-    Access, ActionName, Capability, Grant, GrantPath, GrantRequest, GrantState, Sha256Digest,
-    ToolId, Verdict,
+    Access, ActionName, Capability, CheckEscalationReason, Grant, GrantPath, GrantRequest,
+    GrantState, Sha256Digest, ToolId, Verdict,
 };
 use crate::catalog::Error;
 use crate::document::Document;
@@ -92,7 +92,8 @@ pub struct CheckRequest {
 /// The answer of `Check`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckResponse {
-    /// The verdict with its reasons.
+    /// The verdict with its reasons, and for `allow` whether it consumed an
+    /// exact match (the `exact_match` out argument).
     pub verdict: Verdict,
     /// The audit record, and for `needs_decision` the pending call.
     pub check_id: CheckId,
@@ -106,11 +107,14 @@ pub struct CheckResponse {
     pub journal_paths: Vec<GrantPath>,
 }
 
-/// The out arguments of `Check` on the wire.
+/// The out arguments of `Check` on the wire: `(verdict, reason, reasons,
+/// exact_match, check_id, args_digest, canonical_arguments, paths,
+/// journal_paths)`.
 pub type WireCheckResponse = (
     String,
     String,
     Vec<String>,
+    bool,
     String,
     String,
     String,
@@ -122,11 +126,12 @@ impl CheckResponse {
     /// The answer as `Check` returns it.
     #[must_use]
     pub fn to_wire(&self) -> WireCheckResponse {
-        let (verdict, reason, reasons) = self.verdict.to_wire();
+        let (verdict, reason, reasons, exact_match) = self.verdict.to_wire();
         (
             verdict,
             reason,
             reasons,
+            exact_match,
             self.check_id.to_string(),
             self.args_digest.to_string(),
             self.canonical_arguments.clone(),
@@ -143,10 +148,14 @@ impl CheckResponse {
     /// # Errors
     ///
     /// Returns [`Error::InvalidArgument`] for any malformed field, a `deny`
-    /// with paths, or journal paths on anything but `allow`.
+    /// with paths, journal paths on anything but `allow`, or `exact_match`
+    /// on anything but `allow` (it is false for `deny` and
+    /// `needs_decision`).
     pub fn from_wire(wire: &WireCheckResponse) -> Result<Self, Error> {
-        let (verdict, reason, reasons, check_id, digest, canonical, paths, journal) = wire;
-        let verdict = Verdict::from_wire(verdict, reason, reasons).map_err(Error::invalid)?;
+        let (verdict, reason, reasons, exact_match, check_id, digest, canonical, paths, journal) =
+            wire;
+        let verdict =
+            Verdict::from_wire(verdict, reason, reasons, *exact_match).map_err(Error::invalid)?;
         let paths = paths
             .iter()
             .map(|(p, a)| Ok((parse_arg("paths", p)?, parse_arg("paths", a)?)))
@@ -158,7 +167,7 @@ impl CheckResponse {
         if matches!(verdict, Verdict::Deny { .. }) && !paths.is_empty() {
             return Err(Error::invalid("a deny verdict carries no paths"));
         }
-        if !matches!(verdict, Verdict::Allow) && !journal_paths.is_empty() {
+        if !matches!(verdict, Verdict::Allow { .. }) && !journal_paths.is_empty() {
             return Err(Error::invalid(
                 "only an allow verdict carries journal paths",
             ));
@@ -290,6 +299,23 @@ pub trait Capabilities1Service: Send + Sync + 'static {
         decision_id: DecisionId,
     ) -> impl Future<Output = Result<(), Error>> + Send;
 
+    /// `Escalate`: turns the `allow` that `check_id` answered into a pending
+    /// `needs_decision` with reason [`CheckEscalationReason::decision_reason`]
+    /// (ADR-0015 section 1).
+    ///
+    /// capd accepts it only from taskd ([`Error::AccessDenied`] otherwise),
+    /// and only for an `allow` of this grant that consumed no exact match
+    /// and was not escalated before ([`Error::InvalidArgument`] otherwise,
+    /// so a `deny` or a `needs_decision` never changes). The step the
+    /// `Check` debited stays debited.
+    fn escalate(
+        &self,
+        caller: Caller,
+        grant_id: GrantId,
+        check_id: CheckId,
+        reason: CheckEscalationReason,
+    ) -> impl Future<Output = Result<(), Error>> + Send;
+
     /// `Revoke`.
     fn revoke(
         &self,
@@ -366,6 +392,7 @@ impl<S: Capabilities1Service> Capabilities1Server<S> {
         "verdict",
         "reason",
         "reasons",
+        "exact_match",
         "check_id",
         "args_digest",
         "canonical_arguments",
@@ -385,6 +412,7 @@ impl<S: Capabilities1Service> Capabilities1Server<S> {
             String,
             String,
             Vec<String>,
+            bool,
             String,
             String,
             String,
@@ -435,6 +463,23 @@ impl<S: Capabilities1Service> Capabilities1Server<S> {
                 parse_arg("grant_id", &grant_id)?,
                 parse_arg("check_id", &check_id)?,
                 parse_arg("decision_id", &decision_id)?,
+            )
+            .await
+    }
+
+    async fn escalate(
+        &self,
+        grant_id: String,
+        check_id: String,
+        reason: String,
+        #[zbus(header)] header: Header<'_>,
+    ) -> Result<(), Error> {
+        self.service
+            .escalate(
+                Caller::from_header(&header),
+                parse_arg("grant_id", &grant_id)?,
+                parse_arg("check_id", &check_id)?,
+                parse_arg("reason", &reason)?,
             )
             .await
     }
@@ -538,6 +583,9 @@ pub trait Capabilities1 {
         check_id: &str,
         decision_id: &str,
     ) -> Result<(), Error>;
+
+    /// `Escalate(in s grant_id, in s check_id, in s reason)`.
+    fn escalate(&self, grant_id: &str, check_id: &str, reason: &str) -> Result<(), Error>;
 
     /// `Revoke(in s grant_id, in s reason)`.
     fn revoke(&self, grant_id: &str, reason: &str) -> Result<(), Error>;

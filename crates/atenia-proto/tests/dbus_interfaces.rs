@@ -35,7 +35,8 @@ use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
 
 use atenia_proto::capability::{
-    Access, Arguments, Grant, GrantRequest, GrantState, Sha256Digest, Verdict,
+    Access, Arguments, CheckEscalationReason, Grant, GrantRequest, GrantState, Sha256Digest,
+    Verdict,
 };
 use atenia_proto::catalog::{Code, Error};
 use atenia_proto::dbus::capabilities::{
@@ -83,6 +84,10 @@ struct Log(Mutex<Vec<String>>);
 impl Log {
     fn push(&self, entry: impl Into<String>) {
         self.0.lock().unwrap().push(entry.into());
+    }
+
+    fn contains(&self, entry: &str) -> bool {
+        self.0.lock().unwrap().iter().any(|e| e == entry)
     }
 
     fn take(&self) -> Vec<String> {
@@ -752,7 +757,7 @@ struct CapsMock(Arc<Log>);
 
 fn allow_response() -> CheckResponse {
     CheckResponse {
-        verdict: Verdict::Allow,
+        verdict: Verdict::Allow { exact_match: false },
         check_id: check_id(),
         args_digest: digest('a'),
         canonical_arguments: r#"{"path":"/home/person/Documents/project/a"}"#.into(),
@@ -793,6 +798,14 @@ impl Capabilities1Service for CapsMock {
             request.arguments_json,
             request.labels
         ));
+        // A second call with the bytes the person approved consumes the
+        // recorded approval (ADR-0005 rule 6): an exact match.
+        if request.arguments_json == r#"{"path":"approved"}"# {
+            return Ok(CheckResponse {
+                verdict: Verdict::Allow { exact_match: true },
+                ..allow_response()
+            });
+        }
         Ok(allow_response())
     }
 
@@ -810,6 +823,22 @@ impl Capabilities1Service for CapsMock {
     ) -> Result<(), Error> {
         self.0
             .push(format!("record_approval {grant} {check} {decision}"));
+        Ok(())
+    }
+
+    async fn escalate(
+        &self,
+        _: Caller,
+        grant: GrantId,
+        check: CheckId,
+        reason: CheckEscalationReason,
+    ) -> Result<(), Error> {
+        let entry = format!("escalate {grant} {check} {reason}");
+        // Once per check_id (Capabilities1.md, `Escalate`).
+        if self.0.contains(&entry) {
+            return Err(Error::InvalidArgument("already escalated".into()));
+        }
+        self.0.push(entry);
         Ok(())
     }
 
@@ -940,6 +969,22 @@ async fn capabilities1() {
         .await
         .unwrap();
     assert_eq!(CheckResponse::from_wire(&wire).unwrap(), allow_response());
+    assert!(!wire.3, "a scope allow consumed no exact match");
+    let approved = caps
+        .check(
+            grant_id().as_str(),
+            "fs",
+            "write",
+            r#"{"path":"approved"}"#,
+            &labels,
+        )
+        .await
+        .unwrap();
+    assert!(approved.3, "exact_match is the fourth out argument");
+    assert_eq!(
+        CheckResponse::from_wire(&approved).unwrap().verdict,
+        Verdict::Allow { exact_match: true }
+    );
     assert_eq!(
         code(
             caps.check(grant_id().as_str(), "FS", "write", "{}", &labels)
@@ -986,6 +1031,33 @@ async fn capabilities1() {
     )
     .await
     .unwrap();
+    caps.escalate(
+        grant_id().as_str(),
+        check_id().as_str(),
+        "repository_in_subtree",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        code(
+            caps.escalate(
+                grant_id().as_str(),
+                check_id().as_str(),
+                "repository_in_subtree",
+            )
+            .await
+        ),
+        Code::InvalidArgument,
+        "a second Escalate for the same check_id"
+    );
+    assert_eq!(
+        code(
+            caps.escalate(grant_id().as_str(), check_id().as_str(), "because")
+                .await
+        ),
+        Code::InvalidArgument,
+        "an unknown reason is refused before capd"
+    );
     caps.revoke(grant_id().as_str(), "task_end").await.unwrap();
     assert_eq!(
         Grant::from_json(&caps.get(grant_id().as_str()).await.unwrap()).unwrap(),
@@ -1032,12 +1104,22 @@ async fn capabilities1() {
                 grant_id(),
                 Label::UNTRUSTED_PRIVATE
             ),
+            format!(
+                "check {} fs.write {{\"path\":\"approved\"}} {:?}",
+                grant_id(),
+                Label::UNTRUSTED_PRIVATE
+            ),
             format!("charge {} {amounts:?}", grant_id()),
             format!(
                 "record_approval {} {} {}",
                 grant_id(),
                 check_id(),
                 decision_id()
+            ),
+            format!(
+                "escalate {} {} repository_in_subtree",
+                grant_id(),
+                check_id()
             ),
             format!("revoke {} task_end", grant_id()),
             "list \"\" 0".to_owned(),
@@ -1349,6 +1431,11 @@ impl Memory1Service for MemoryMock {
 
     async fn forget(&self, _: Caller, ids: Vec<FactId>) -> Result<(), Error> {
         self.0.push(format!("forget {}", ids.len()));
+        // The mock stands for a memd whose checkpoint stays blocked when it
+        // forgets more than one fact at once (ADR-0015 section 8).
+        if ids.len() > 1 {
+            return Err(Error::ScrubPending("deleted, not yet scrubbed".into()));
+        }
         Ok(())
     }
 
@@ -1483,6 +1570,15 @@ async fn memory1() {
     );
     memory.forget(&[fact_id().as_str()]).await.unwrap();
     assert_eq!(code(memory.forget(&["x"]).await), Code::InvalidArgument);
+    // "Deleted, not yet scrubbed" reaches the client as its own error, so it
+    // is not read as "nothing was forgotten" (Memory1.md, `Forget`).
+    let pending = memory
+        .forget(&[fact_id().as_str(), "01jdq3v6m8x9k2c4t7w0yzab57"])
+        .await;
+    assert!(
+        matches!(pending, Err(Error::ScrubPending(_))),
+        "{pending:?}"
+    );
     memory
         .forget_entity(entity_id().as_str(), true)
         .await
@@ -1514,6 +1610,7 @@ async fn memory1() {
             "list_entities project \"\" 5".to_owned(),
             "create_entity person Ada".to_owned(),
             "forget 1".to_owned(),
+            "forget 2".to_owned(),
             format!("forget_entity {} true", entity_id()),
             "export ExportOptions { include_embeddings: true }".to_owned(),
         ]

@@ -42,7 +42,9 @@
       <arg name="metadata" type="a{sv}" direction="in"/>
       <arg name="entity_id" type="s" direction="out"/>
     </method>
-    <!-- Hard delete; returns when the deletion is committed. -->
+    <!-- Hard delete; returns when the deletion is committed and memd's store
+         is scrubbed. org.atenia.Error.ScrubPending: deleted, not yet
+         scrubbed (ADR-0015 section 8). -->
     <method name="Forget">
       <arg name="fact_ids" type="as" direction="in"/>
     </method>

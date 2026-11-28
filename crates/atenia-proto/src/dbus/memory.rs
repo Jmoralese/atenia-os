@@ -404,7 +404,9 @@ pub trait Memory1Service: Send + Sync + 'static {
         metadata: EntityMetadata,
     ) -> impl Future<Output = Result<EntityId, Error>> + Send;
 
-    /// `Forget`: hard delete, returns when committed.
+    /// `Forget`: hard delete, returns when the deletion is committed and
+    /// memd's store is scrubbed. [`Error::ScrubPending`] when the facts are
+    /// deleted but the scrub could not complete (ADR-0015 section 8).
     fn forget(
         &self,
         caller: Caller,

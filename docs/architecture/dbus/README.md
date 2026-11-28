@@ -97,10 +97,11 @@ drafts:
 | `BudgetExhausted` | A budget dimension is used up. |
 | `Unavailable` | A dependency (local model, provider, snapper) is not available. |
 | `PolicyDenied` | The person's policy (for example `local-only`) forbids it. |
+| `ScrubPending` | `Memory1.Forget` deleted the facts but has not yet scrubbed memd's store (ADR-0015 §8). |
 
 The catalog is `atenia_proto::catalog::Code`. Each code has a snake-case name
 (`illegal_transition`, used in `StateReason` and in capd's `reason`), a D-Bus
-error name for the ten above (`org.atenia.Error.IllegalTransition`) and a
+error name for the eleven above (`org.atenia.Error.IllegalTransition`) and a
 number that never changes. The number is also the agent's exit status
 (ADR-0004), so the numbers stay in 8 to 63 and 79 to 125, outside the ranges
 that systemd.exec(5) gives to the C library, LSB, BSD sysexits and systemd.

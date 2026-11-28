@@ -20,7 +20,8 @@
       <arg name="grant_id" type="s" direction="out"/>
     </method>
     <!-- Evaluates one call (ADR-0005 rules 1 to 7). Allowed: taskd (tool
-         calls, atenia.memory), routerd (atenia.model). -->
+         calls, atenia.memory), routerd (atenia.model). exact_match: true
+         only for an allow that consumed an exact match (ADR-0015 section 1). -->
     <method name="Check">
       <arg name="grant_id" type="s" direction="in"/>
       <arg name="tool" type="s" direction="in"/>
@@ -30,6 +31,7 @@
       <arg name="verdict" type="s" direction="out"/>
       <arg name="reason" type="s" direction="out"/>
       <arg name="reasons" type="as" direction="out"/>
+      <arg name="exact_match" type="b" direction="out"/>
       <arg name="check_id" type="s" direction="out"/>
       <arg name="args_digest" type="s" direction="out"/>
       <arg name="canonical_arguments" type="s" direction="out"/>
@@ -46,6 +48,14 @@
       <arg name="grant_id" type="s" direction="in"/>
       <arg name="check_id" type="s" direction="in"/>
       <arg name="decision_id" type="s" direction="in"/>
+    </method>
+    <!-- Raises an allow without an exact match to a pending needs_decision
+         (reason irreversible), ADR-0015 section 1. Reason: repository_in_subtree.
+         Allowed: taskd; once per check_id; never lowers a verdict. -->
+    <method name="Escalate">
+      <arg name="grant_id" type="s" direction="in"/>
+      <arg name="check_id" type="s" direction="in"/>
+      <arg name="reason" type="s" direction="in"/>
     </method>
     <!-- Revokes the grant at once. Allowed: any process of the owner. -->
     <method name="Revoke">
