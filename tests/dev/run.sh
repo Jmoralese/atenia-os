@@ -11,7 +11,7 @@
 set -euo pipefail
 
 dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-suites=(dev-sh.test.sh pins.test.sh gates.test.sh ci.test.sh)
+suites=(dev-sh.test.sh pins.test.sh gates.test.sh ci.test.sh run-vm.test.sh)
 
 case "${1:-}" in
     "") ;;
