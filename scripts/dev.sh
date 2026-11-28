@@ -22,7 +22,8 @@ Usage: scripts/dev.sh <command> [args...]
 Commands:
   shell          Interactive shell in the dev container.
   check          Every local gate: rustfmt, clippy (-D warnings), tests,
-                 cargo-deny, shellcheck. Exits non-zero if any gate fails.
+                 cargo-deny, shellcheck, the ISO profile tests
+                 (tests/iso/run.sh). Exits non-zero if any gate fails.
   build [args]   cargo build --workspace --all-targets [args].
   test [args]    cargo test --workspace [args].
   iso [args]     Build the ISO with scripts/build-iso.sh (root, privileged).
@@ -33,6 +34,8 @@ Commands:
 
 Environment:
   ATENIA_DEV_REBUILD=1   Rebuild the image from scratch (no layer cache).
+  SOURCE_DATE_EPOCH      Timestamps of the ISO (iso); default: the commit
+                         time of HEAD.
 EOF
 }
 
@@ -46,6 +49,29 @@ repo_root() {
     local dir
     dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
     printf '%s\n' "${dir}"
+}
+
+# Commit time of HEAD of the checkout <root>, in seconds; fails if it cannot
+# be read. A worktree made by Git for Windows has a .git file that points to
+# its Git directory by a Windows path ("gitdir: C:/..."), which Git in WSL
+# cannot follow; there the path is translated with wslpath and Git is pointed
+# at it. The worktree's Git directory names the shared one by a relative path
+# (its commondir file), so the translated directory is all Git needs.
+head_commit_time() {
+    local root="$1" gitdir epoch
+    if epoch="$(git -C "${root}" log -1 --format=%ct 2>/dev/null)" && [[ "${epoch}" =~ ^[0-9]+$ ]]; then
+        printf '%s\n' "${epoch}"
+        return 0
+    fi
+    [[ -f "${root}/.git" ]] || return 1
+    gitdir="$(sed -n 's/^gitdir: //p' "${root}/.git")"
+    gitdir="${gitdir%$'\r'}"
+    [[ "${gitdir}" =~ ^[A-Za-z]:[/\\] ]] || return 1
+    command -v wslpath >/dev/null 2>&1 || return 1
+    gitdir="$(wslpath -u "${gitdir}" 2>/dev/null)" || return 1
+    epoch="$(git --git-dir="${gitdir}" log -1 --format=%ct 2>/dev/null)" || return 1
+    [[ "${epoch}" =~ ^[0-9]+$ ]] || return 1
+    printf '%s\n' "${epoch}"
 }
 
 # SHA-256 of standard input, as hex followed by " -".
@@ -125,6 +151,9 @@ container_run() {
         privileged)
             uid=0
             mode_args+=(--privileged --volume "atenia-work-${worktree_id}:/work")
+            if [[ -n "${SOURCE_DATE_EPOCH:-}" ]]; then
+                mode_args+=(--env "SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH}")
+            fi
             ;;
         *)
             die "internal error: unknown container mode '${mode}'"
@@ -195,6 +224,9 @@ run_gates() {
     gate tests cargo test --workspace --locked
     gate cargo-deny cargo deny --locked check
     gate shellcheck shellcheck --external-sources "${scripts[@]}"
+    # The tests of iso/ and scripts/build-iso.sh that need no root, no network
+    # and no built ISO; checks of a built ISO are tests/iso/run.sh --image.
+    gate iso-tests bash tests/iso/run.sh
 
     printf '\n'
     if ((${#failed[@]} > 0)); then
@@ -280,6 +312,13 @@ main() {
             container_run user bash -l
             ;;
         iso)
+            # ISO timestamps come from the commit time of HEAD (ADR-0011),
+            # read here because the container cannot always read the Git
+            # metadata (a worktree's .git may point to a host path).
+            if [[ -z "${SOURCE_DATE_EPOCH:-}" ]]; then
+                SOURCE_DATE_EPOCH="$(head_commit_time "$(repo_root)")" ||
+                    SOURCE_DATE_EPOCH=""
+            fi
             container_run privileged bash /src/scripts/dev.sh iso "$@"
             ;;
         *)

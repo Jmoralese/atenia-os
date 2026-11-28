@@ -1,0 +1,30 @@
+# Build-time hook of the AtenIA OS live medium (alpm-hooks(5)). mkarchiso
+# installs the packages in one pacman transaction; after it, this hook
+# enables the live services and then deletes this file, so the hook never
+# runs on the live system (where it would also run for pacstrap into a new
+# root). It keeps the exit status of `systemctl enable`, so pacman reports a
+# failure, and tests/iso/image.test.sh checks the result on the built ISO.
+#
+# `systemctl enable` creates the usual .wants symlinks from each unit's
+# [Install] section, so the profile in Git holds no symlinks (a Windows
+# checkout cannot keep them).
+#
+# The VM guest services start only in their own hypervisor: their units, and
+# the drop-ins in /etc/systemd/system/*.d/10-atenia-virt.conf, carry a
+# ConditionVirtualization= that systemd evaluates with the same detection as
+# systemd-detect-virt. qemu-guest-agent and spice-vdagentd have no [Install]
+# section; udev starts them when their virtio port appears.
+
+[Trigger]
+Operation = Install
+Operation = Upgrade
+Type = Package
+Target = *
+
+[Action]
+Description = Enabling the services of the AtenIA OS live system...
+When = PostTransaction
+Depends = systemd
+Depends = sh
+Depends = coreutils
+Exec = /bin/sh -c '/usr/bin/systemctl enable atenia-pacman-keyring.service systemd-networkd.service systemd-resolved.service systemd-timesyncd.service vboxservice.service vmtoolsd.service vmware-vmblock-fuse.service; status=$?; /usr/bin/rm -f -- /etc/pacman.d/hooks/zz-atenia-enable-units.hook; exit "$status"'

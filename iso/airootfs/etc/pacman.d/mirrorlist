@@ -1,0 +1,8 @@
+#
+# Mirror list of the AtenIA OS live system.
+#
+# The live system installs packages only from the Arch Linux Archive snapshot
+# the medium was built from (ADR-0011), so it stays consistent with what is
+# already on it. scripts/build-iso.sh writes the date when it builds the ISO.
+#
+Server = https://archive.archlinux.org/repos/@ARCHIVE_DATE@/$repo/os/$arch

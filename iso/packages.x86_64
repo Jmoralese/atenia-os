@@ -1,0 +1,11 @@
+amd-ucode
+base
+intel-ucode
+linux
+mkinitcpio
+mkinitcpio-archiso
+open-vm-tools
+qemu-guest-agent
+spice-vdagent
+syslinux
+virtualbox-guest-utils

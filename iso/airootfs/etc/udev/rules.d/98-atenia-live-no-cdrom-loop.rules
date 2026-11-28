@@ -1,0 +1,9 @@
+# The live system finds its root itself (the archiso initramfs) and does not
+# use systemd's GPT auto-discovery (systemd.gpt_auto=0 on the kernel command
+# line). systemd's 99-systemd.rules still asks for systemd-loop@.service on
+# the optical drive systemd-boot reports as the boot disk, to expose GPT
+# partitions the kernel cannot read there; the medium has none that
+# systemd-dissect accepts ("No suitable partitions found"), so the unit fails
+# on every UEFI boot. Clear the property before that rule runs.
+SUBSYSTEM=="block", ENV{ID_CDROM}=="1", ENV{ID_PART_GPT_AUTO_ROOT_DISK_NEEDS_LOOP}=="1", \
+  ENV{ID_PART_GPT_AUTO_ROOT_DISK_NEEDS_LOOP}=""

@@ -8,7 +8,7 @@ Use it through `scripts/dev.sh`.
 
 | Command | What it does |
 |---|---|
-| `scripts/dev.sh check` | Every local gate: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo deny check`, `shellcheck` on every shell script. Runs all gates, prints which failed, exits non-zero if any did. |
+| `scripts/dev.sh check` | Every local gate: `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo deny check`, `shellcheck` on every shell script, the ISO profile tests `tests/iso/run.sh`. Runs all gates, prints which failed, exits non-zero if any did. |
 | `scripts/dev.sh build [args]` | `cargo build --workspace --all-targets [args]` |
 | `scripts/dev.sh test [args]` | `cargo test --workspace [args]` |
 | `scripts/dev.sh shell` | Interactive shell in the container. `scripts/dev.sh <command>` also works from inside it. |
@@ -17,8 +17,10 @@ Use it through `scripts/dev.sh`.
 | `scripts/dev.sh vm [args]` | Runs the VM test harness `tests/vm/run.sh`. |
 | `scripts/dev.sh image` | Builds the image if it is missing. |
 
-`iso` and `vm` call scripts that later tasks add; until then they stop with an
-error saying the script does not exist.
+`iso` builds the live ISO and passes `SOURCE_DATE_EPOCH` (the commit time of
+`HEAD`, or yours if set) into the container; see [iso/README.md](../../iso/README.md).
+`vm` calls a script that a later task adds; until then it stops with an error
+saying the script does not exist.
 
 From Windows, run the commands in WSL, for example:
 
