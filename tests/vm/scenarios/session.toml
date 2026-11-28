@@ -1,0 +1,205 @@
+# The graphical session (T028, ADR-0008). Part 1 is the live medium: greetd
+# starts the AtenIA OS session for the unprivileged `live` account once per
+# boot; labwc runs with the AtenIA configuration, atenia-session.target pulls
+# in the background, PipeWire and the portals, and labwc's key binding opens a
+# terminal (screenshot "desktop"). After a logout the greeter appears and
+# greetd does not log `live` in again (screenshot "greeter").
+#
+# Part 2 is the installed-system path: the live drop-in and greetd's "already
+# logged in once" mark are removed, so greetd runs the package's
+# configuration exactly as an installed system does. Nobody is logged in
+# automatically (ADR-0014 point 3, issue #30); a person with a password logs
+# in through ReGreet with the keyboard, where AtenIA OS is the only session
+# offered, and reaches the same session (screenshots "installed-greeter" and
+# "installed-desktop").
+#
+#   scripts/dev.sh vm tests/vm/scenarios/session.toml
+#
+# after scripts/dev.sh packages and scripts/dev.sh iso. See tests/vm/README.md
+# and docs/user/desktop-session.md.
+schema = 1
+name = "session"
+description = "greetd starts the labwc session with atenia-session.target; the installed configuration logs nobody in and accepts a password login."
+
+[vm]
+image = "out/atenia-*.iso"
+firmware = "uefi"
+memory_mib = 2048
+cpus = 2
+
+# Root's shell on ttyS0 is how the harness drives the guest; VT1 belongs to
+# greetd.
+[[step]]
+name = "reach the root shell"
+wait_for = "root@atenia"
+timeout_s = 180
+
+[[step]]
+name = "boot finished"
+run = "systemctl is-system-running --wait"
+expect_stdout = "^running$"
+timeout_s = 180
+
+# --- part 1: the live medium -----------------------------------------------------
+
+[[step]]
+name = "greetd is the display manager, with the live configuration"
+run = '''systemctl is-active greetd.service
+readlink /etc/systemd/system/display-manager.service
+systemctl get-default
+systemctl show -P ExecStart greetd.service | grep -o -- '--config [^ ;]*' '''
+expect_stdout = '^active\n/usr/lib/systemd/system/greetd\.service\ngraphical\.target\n--config /etc/greetd/atenia-live\.toml$'
+
+[[step]]
+name = "the live account is unprivileged and has no usable password"
+run = '''getent passwd live | cut -d: -f3,6,7
+passwd -S live | cut -d' ' -f2
+id -nG live'''
+expect_stdout = '^1100:/home/live:/bin/bash\nL\nlive$'
+
+# Waits for the target autostart starts, then describes the seat's session.
+[[step]]
+name = "the live session runs on seat0 as a local Wayland session from greetd"
+run = '''timeout 90 bash -c 'until systemctl --machine=live@.host --user -q is-active atenia-session.target; do sleep 1; done'
+s="$(loginctl show-seat seat0 -P ActiveSession)"
+for p in Name Type Class VTNr Service Remote Active; do printf '%s=%s\n' "$p" "$(loginctl show-session "$s" -P "$p")"; done'''
+expect_stdout = '^Name=live\nType=wayland\nClass=user\nVTNr=1\nService=greetd\nRemote=no\nActive=yes$'
+timeout_s = 120
+
+[[step]]
+name = "labwc runs with the AtenIA configuration"
+run = '''pid="$(pgrep -u live -x labwc)"
+ps -o args= -p "$pid"
+tr '\0' '\n' <"/proc/$pid/environ" | grep -E '^XDG_(CONFIG_DIRS|CURRENT_DESKTOP|SESSION_TYPE)=' | LC_ALL=C sort'''
+expect_stdout = '^labwc --merge-config\nXDG_CONFIG_DIRS=(.*:)?/usr/share/atenia/xdg\nXDG_CURRENT_DESKTOP=labwc:wlroots\nXDG_SESSION_TYPE=wayland$'
+
+[[step]]
+name = "atenia-session.target pulled in the background, PipeWire and the portals"
+run = "systemctl --machine=live@.host --user is-active graphical-session.target atenia-session.target atenia-background.service pipewire.service wireplumber.service pipewire-pulse.service xdg-desktop-portal.service"
+expect_stdout = '^active(\nactive){6}$'
+
+[[step]]
+name = "autostart gave the user manager the Wayland environment"
+run = "systemctl --machine=live@.host --user show-environment | grep -E '^(WAYLAND_DISPLAY|XDG_CURRENT_DESKTOP)=' | LC_ALL=C sort"
+expect_stdout = '^WAYLAND_DISPLAY=wayland-0\nXDG_CURRENT_DESKTOP=labwc:wlroots$'
+
+# The protocols the shell (layer shell, foreign toplevel), capture
+# (screencopy) and a future lock screen (session lock) need.
+[[step]]
+name = "the compositor offers the protocols ADR-0008 relies on"
+run = '''runuser -u live -- env XDG_RUNTIME_DIR=/run/user/1100 WAYLAND_DISPLAY=wayland-0 wayland-info |
+sed -n "s/^interface: '\([a-z0-9_]*\)'.*/\1/p" |
+grep -xE 'xdg_wm_base|zwlr_layer_shell_v1|zwlr_screencopy_manager_v1|zwlr_foreign_toplevel_manager_v1|ext_session_lock_manager_v1' | LC_ALL=C sort'''
+expect_stdout = '^ext_session_lock_manager_v1\nxdg_wm_base\nzwlr_foreign_toplevel_manager_v1\nzwlr_layer_shell_v1\nzwlr_screencopy_manager_v1$'
+
+[[step]]
+name = "the portals offer file choosing, screenshots and screen casting"
+run = '''busctl --machine=live@.host --user introspect org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop |
+awk '{ print $1 }' | grep -xE 'org\.freedesktop\.portal\.(FileChooser|ScreenCast|Screenshot)' | LC_ALL=C sort'''
+expect_stdout = '^org\.freedesktop\.portal\.FileChooser\norg\.freedesktop\.portal\.ScreenCast\norg\.freedesktop\.portal\.Screenshot$'
+timeout_s = 60
+
+[[step]]
+name = "the default fonts are Noto"
+run = "fc-match -f '%{family[0]}\n' sans-serif; fc-match -f '%{family[0]}\n' monospace"
+expect_stdout = '^Noto Sans\nNoto Sans Mono$'
+
+# Keyboard input reaches labwc: its rc.xml binds Ctrl+Alt+T to the terminal.
+[[step]]
+name = "press Ctrl+Alt+T"
+keys = ["ctrl-alt-t"]
+
+[[step]]
+name = "the key binding opened a terminal"
+run = '''timeout 20 bash -c 'until pgrep -u live -x foot >/dev/null; do sleep 1; done'
+sleep 2
+ps -o args= -u live | grep -x foot'''
+expect_stdout = '^foot$'
+
+[[step]]
+name = "desktop"
+screenshot = "desktop"
+
+[[step]]
+name = "after a logout the greeter is shown and live is not logged in again"
+run = '''loginctl terminate-user live
+timeout 30 bash -c 'until [ "$(loginctl show-session "$(loginctl show-seat seat0 -P ActiveSession)" -P Class 2>/dev/null)" = greeter ]; do sleep 1; done'
+sleep 10
+for s in $(loginctl show-seat seat0 -P Sessions); do echo "$(loginctl show-session "$s" -P Name) $(loginctl show-session "$s" -P Class)"; done
+test -e /run/greetd.run && echo "greetd.run kept"
+ps -o args= -u greeter | grep -E '^(cage|regreet) ' '''
+expect_stdout = '^greeter greeter\ngreetd\.run kept\ncage -s -m last -- env XDG_DATA_DIRS=/usr/share/atenia/greetd/data:/usr/local/share:/usr/share regreet --config /usr/share/atenia/greetd/regreet\.toml\nregreet --config /usr/share/atenia/greetd/regreet\.toml$'
+timeout_s = 60
+
+[[step]]
+name = "greeter"
+screenshot = "greeter"
+
+# --- part 2: the installed-system configuration ---------------------------------
+
+# A throwaway account of this VM only; the password is typed below.
+[[step]]
+name = "greetd runs the package's configuration, as on an installed system"
+run = '''useradd -m -u 1000 person
+printf 'person:vmtestpass\n' | chpasswd
+rm /etc/systemd/system/greetd.service.d/20-atenia-live.conf /run/greetd.run
+systemctl daemon-reload
+systemctl restart greetd.service
+systemctl show -P ExecStart greetd.service | grep -o -- '--config [^ ;]*'
+timeout 30 bash -c 'until grep -q "Using first found user .person. as initial user" /var/log/regreet/log; do sleep 1; done'
+echo greeter ready'''
+expect_stdout = '^--config /usr/share/atenia/greetd/config\.toml\ngreeter ready$'
+timeout_s = 60
+
+# Long enough for an [initial_session] to have started; only the greeter is
+# on the seat.
+[[step]]
+name = "nobody is logged in automatically"
+run = '''sleep 15
+for s in $(loginctl show-seat seat0 -P Sessions); do echo "$(loginctl show-session "$s" -P Name) $(loginctl show-session "$s" -P Class)"; done'''
+expect_stdout = '^greeter greeter$'
+timeout_s = 60
+
+[[step]]
+name = "installed-greeter"
+screenshot = "installed-greeter"
+
+# ReGreet's focus order: Reboot, Power off, user, user entry, session,
+# session entry, Login.
+[[step]]
+name = "move to Login and press it"
+keys = ["tab", "tab", "tab", "tab", "tab", "tab", "tab", "ret"]
+
+[[step]]
+name = "greetd asks for the password"
+run = '''timeout 20 bash -c 'until grep -q "greetd asks for a secret auth input: Password:" /var/log/regreet/log; do sleep 1; done'
+echo asked'''
+expect_stdout = '^asked$'
+
+[[step]]
+name = "type the password"
+keys = ["v", "m", "t", "e", "s", "t", "p", "a", "s", "s", "ret"]
+
+[[step]]
+name = "the password login starts the AtenIA OS session"
+run = '''timeout 60 bash -c 'until systemctl --machine=person@.host --user -q is-active atenia-session.target; do sleep 1; done'
+grep -o 'Starting greetd session with command: .*' /var/log/regreet/log
+s="$(loginctl show-seat seat0 -P ActiveSession)"
+for p in Name Type Class Service Remote; do printf '%s=%s\n' "$p" "$(loginctl show-session "$s" -P "$p")"; done
+ps -o args= -u person | grep -E '^labwc |swaybg ' '''
+expect_stdout = '^Starting greetd session with command: \["/usr/bin/atenia-session"\]\nName=person\nType=wayland\nClass=user\nService=greetd\nRemote=no\nlabwc --merge-config\n/usr/bin/swaybg --mode solid_color --color #1f2a37$'
+timeout_s = 90
+
+[[step]]
+name = "installed-desktop"
+screenshot = "installed-desktop"
+
+[[step]]
+name = "no failed units"
+run = "systemctl list-units --failed --no-legend --plain"
+expect_stdout = "^$"
+
+[[step]]
+name = "power off"
+poweroff = true
+timeout_s = 120

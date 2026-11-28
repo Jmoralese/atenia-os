@@ -174,6 +174,12 @@ pub enum StepKind {
         /// Absolute path in the guest.
         path: String,
     },
+    /// Presses keys on the guest's keyboard, one chord after the other.
+    Keys {
+        /// Each chord is the QEMU key codes (`qcode`) pressed together, for
+        /// example `["ctrl", "alt", "t"]`.
+        chords: Vec<Vec<String>>,
+    },
     /// Reboots the guest with `systemctl reboot`.
     Reboot,
     /// Powers the guest off through ACPI and waits until QEMU exits.
@@ -189,6 +195,7 @@ impl StepKind {
             Self::Run { .. } => "run",
             Self::Screenshot { .. } => "screenshot",
             Self::CopyOut { .. } => "copy_out",
+            Self::Keys { .. } => "keys",
             Self::Reboot => "reboot",
             Self::Poweroff => "poweroff",
         }
@@ -306,6 +313,7 @@ struct RawStep {
     compare: Option<String>,
     tolerance: Option<f64>,
     copy_out: Option<String>,
+    keys: Option<Vec<String>>,
     reboot: Option<bool>,
     poweroff: Option<bool>,
 }
@@ -477,6 +485,7 @@ fn check_step(mut raw: RawStep) -> Result<Step, String> {
         ("run", raw.run.is_some()),
         ("screenshot", raw.screenshot.is_some()),
         ("copy_out", raw.copy_out.is_some()),
+        ("keys", raw.keys.is_some()),
         ("reboot", raw.reboot.is_some()),
         ("poweroff", raw.poweroff.is_some()),
     ]
@@ -487,7 +496,7 @@ fn check_step(mut raw: RawStep) -> Result<Step, String> {
         [kind] => *kind,
         [] => {
             return Err(
-                "no step kind: set one of wait_for, run, screenshot, copy_out, reboot, poweroff"
+                "no step kind: set one of wait_for, run, screenshot, copy_out, keys, reboot, poweroff"
                     .to_owned(),
             );
         }
@@ -521,6 +530,43 @@ fn check_step(mut raw: RawStep) -> Result<Step, String> {
         timeout,
         kind: build_kind(kind, raw)?,
     })
+}
+
+/// Most chords one `keys` step may press.
+pub const MAX_CHORDS: usize = 256;
+/// Most keys pressed together in one chord.
+pub const MAX_CHORD_KEYS: usize = 4;
+
+/// The chords of a `keys` step: each entry is QEMU key codes (`qcode`, as
+/// QMP `send-key` takes them: lower-case letters, digits and `_`) joined by
+/// `-`, for example `"a"`, `"shift-a"`, `"ret"` or `"ctrl-alt-t"`, the way
+/// QEMU's own `sendkey` monitor command writes them. Whether a code exists is
+/// QEMU's to say; the step fails when QEMU refuses one.
+fn parse_chords(entries: &[String]) -> Result<Vec<Vec<String>>, String> {
+    if entries.is_empty() || entries.len() > MAX_CHORDS {
+        return Err(format!(
+            "keys must list 1 to {MAX_CHORDS} chords, found {}",
+            entries.len()
+        ));
+    }
+    entries
+        .iter()
+        .map(|entry| {
+            let keys: Vec<String> = entry.split('-').map(str::to_owned).collect();
+            let valid = |k: &String| {
+                !k.is_empty()
+                    && k
+                        .bytes()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+            };
+            if keys.len() > MAX_CHORD_KEYS || !keys.iter().all(valid) {
+                return Err(format!(
+                    "keys: {entry:?} is not a chord of 1 to {MAX_CHORD_KEYS} QEMU key codes (lower-case letters, digits and _) joined by -"
+                ));
+            }
+            Ok(keys)
+        })
+        .collect()
 }
 
 /// The step kind `kind` (one of the keywords) from the keys of `raw`.
@@ -564,6 +610,9 @@ fn build_kind(kind: &str, raw: RawStep) -> Result<StepKind, String> {
             }
             StepKind::CopyOut { path }
         }
+        "keys" => StepKind::Keys {
+            chords: parse_chords(&raw.keys.unwrap_or_default())?,
+        },
         "reboot" => {
             if raw.reboot != Some(true) {
                 return Err("reboot must be true (leave the step out otherwise)".to_owned());
@@ -783,6 +832,53 @@ expect_stdout = "^AtenIA OS$"
         assert!(err("[[step]]\nname = \"a\"\nscreenshot = \"A b\"\n").contains("screenshot"));
         assert!(err("[[step]]\nname = \"a\"\nscreenshot = \"x\"\n[[step]]\nname = \"b\"\nscreenshot = \"x\"\n")
             .contains("already saves screenshot"));
+    }
+
+    #[test]
+    fn keys_are_chords_of_qemu_key_codes() {
+        let s = with_steps(
+            "[[step]]\nname = \"a\"\nkeys = [\"t\", \"shift-a\", \"ctrl-alt-f2\", \"kp_enter\"]\n",
+        )
+        .unwrap();
+        let StepKind::Keys { chords } = &s.steps[0].kind else {
+            panic!("not keys");
+        };
+        assert_eq!(
+            chords,
+            &[
+                vec!["t"],
+                vec!["shift", "a"],
+                vec!["ctrl", "alt", "f2"],
+                vec!["kp_enter"]
+            ]
+        );
+        assert_eq!(s.steps[0].kind.keyword(), "keys");
+    }
+
+    #[test]
+    fn keys_that_are_not_key_codes_are_refused() {
+        for bad in [
+            "\"\"",
+            "\"A\"",
+            "\"ctrl--t\"",
+            "\"ctrl-\"",
+            "\"a b\"",
+            "\"é\"",
+        ] {
+            let e = err(&format!("[[step]]\nname = \"a\"\nkeys = [{bad}]\n"));
+            assert!(e.contains("is not a chord"), "{bad}: {e}");
+        }
+        let e = err("[[step]]\nname = \"a\"\nkeys = [\"a-b-c-d-e\"]\n");
+        assert!(e.contains("is not a chord of 1 to 4"), "{e}");
+        assert!(err("[[step]]\nname = \"a\"\nkeys = []\n").contains("1 to 256 chords"));
+        let many = vec!["\"a\""; super::MAX_CHORDS + 1].join(", ");
+        assert!(
+            err(&format!("[[step]]\nname = \"a\"\nkeys = [{many}]\n")).contains("1 to 256 chords")
+        );
+        assert!(
+            err("[[step]]\nname = \"a\"\nkeys = [\"a\"]\nexpect_exit = 0\n")
+                .contains("expect_exit belongs to a run step, not to keys")
+        );
     }
 
     #[test]

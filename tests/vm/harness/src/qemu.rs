@@ -227,7 +227,10 @@ pub fn qemu_args(
         &vm.cpus.to_string(),
     ]);
     // A display device with no window: screendump works, nothing is shown.
-    push(&["-display", "none", "-device", "VGA"]);
+    // virtio-vga is virtio-gpu with a VGA mode for the firmware and the boot
+    // menu, the device scripts/run-vm.sh gives the guest too, so the
+    // graphical session is tested on the screen people see (T028).
+    push(&["-display", "none", "-device", "virtio-vga"]);
     push(&[
         "-chardev",
         &format!("socket,id=serial0,path={}", path(&files.serial)),
@@ -446,6 +449,22 @@ impl Qemu {
         Ok(())
     }
 
+    /// Presses the keys of one chord together and releases them (QMP
+    /// `send-key` with QEMU key codes).
+    ///
+    /// # Errors
+    ///
+    /// QMP fails, for example on an unknown key code.
+    pub fn send_keys(&mut self, chord: &[String]) -> Result<(), QmpError> {
+        let keys: Vec<_> = chord
+            .iter()
+            .map(|k| json!({"type": "qcode", "data": k}))
+            .collect();
+        self.qmp
+            .execute("send-key", Some(json!({"keys": keys})), CONNECT_TIMEOUT)?;
+        Ok(())
+    }
+
     /// Presses the ACPI power button.
     ///
     /// # Errors
@@ -608,6 +627,10 @@ mod tests {
             "{a}"
         );
         assert!(a.contains("user,id=net0,restrict=on"), "{a}");
+        assert!(
+            a.contains("-display none -device virtio-vga"),
+            "virtio-gpu screen without a window: {a}"
+        );
         assert!(!a.contains("server"), "QEMU connects as a client: {a}");
     }
 

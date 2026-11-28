@@ -398,19 +398,42 @@ root_hash="$(root_file etc/shadow | awk -F: '$1 == "root" {print $2}')"
 grep -qE '^-rw------- +root/root .* /etc/shadow$' <<<"${LISTING}" ||
     fail "/etc/shadow is not mode 0600 and owned by root"
 
-t "root is logged in automatically on the serial console and on tty1, and only there"
-for dropin in serial-getty@ttyS0.service.d/autologin.conf getty@tty1.service.d/autologin.conf; do
-    text="$(root_file "etc/systemd/system/${dropin}")"
-    assert_contains "${text}" "--autologin root" "${dropin}"
-    # A drop-in must clear ExecStart= before it sets a new one, or systemd
-    # refuses the unit (a service has only one ExecStart= unless oneshot).
-    assert_eq "ExecStart=" "$(grep '^ExecStart=' <<<"${text}" | head -n1)" \
-        "first ExecStart= of ${dropin}"
-done
+t "root is logged in automatically on the serial console, and only there"
+dropin="serial-getty@ttyS0.service.d/autologin.conf"
+text="$(root_file "etc/systemd/system/${dropin}")"
+assert_contains "${text}" "--autologin root" "${dropin}"
+# A drop-in must clear ExecStart= before it sets a new one, or systemd
+# refuses the unit (a service has only one ExecStart= unless oneshot).
+assert_eq "ExecStart=" "$(grep '^ExecStart=' <<<"${text}" | head -n1)" \
+    "first ExecStart= of ${dropin}"
 autologins="$(grep -E ' /etc/systemd/system/[^/]*getty[^/]*\.service\.d/' <<<"${LISTING}" |
     sed 's|^.* /etc/systemd/system/||' | sort | tr '\n' ' ')"
-assert_eq "getty@tty1.service.d/autologin.conf serial-getty@ttyS0.service.d/autologin.conf " \
-    "${autologins}" "getty drop-ins"
+assert_eq "serial-getty@ttyS0.service.d/autologin.conf " "${autologins}" "getty drop-ins"
+
+t "greetd is the display manager and starts with the live configuration"
+assert_contains "${LISTING}" " /etc/systemd/system/display-manager.service -> /usr/lib/systemd/system/greetd.service" \
+    "display-manager.service link"
+default_target="$(sed -n 's|^l.* /etc/systemd/system/default.target -> ||p' <<<"${LISTING}")"
+[[ -z "${default_target}" || "${default_target}" == */graphical.target ]] ||
+    fail "default.target points to ${default_target}, not graphical.target"
+assert_eq "ExecStart=|ExecStart=/usr/bin/greetd --config /usr/share/atenia/greetd/config.toml" \
+    "$(root_file usr/lib/systemd/system/greetd.service.d/10-atenia.conf | grep '^ExecStart=' | paste -sd'|')" \
+    "the package's greetd drop-in"
+assert_eq "ExecStart=|ExecStart=/usr/bin/greetd --config /etc/greetd/atenia-live.toml" \
+    "$(root_file etc/systemd/system/greetd.service.d/20-atenia-live.conf | grep '^ExecStart=' | paste -sd'|')" \
+    "the live greetd drop-in"
+assert_eq "" "$(root_file usr/share/atenia/greetd/config.toml | grep '^\[initial_session\]' || true)" \
+    "[initial_session] in the package's greetd configuration (installed systems)"
+assert_line <(root_file etc/greetd/atenia-live.toml) '[initial_session]' "/etc/greetd/atenia-live.toml"
+
+t "the live account exists only as an unprivileged account with a locked password"
+assert_eq "live:x:1100:1100:AtenIA OS live session:/home/live:/bin/bash" \
+    "$(root_file etc/passwd | grep '^live:' || true)" "passwd entry"
+live_hash="$(root_file etc/shadow | awk -F: '$1 == "live" {print $2}')"
+[[ "${live_hash}" == "!"* || "${live_hash}" == "*"* ]] ||
+    fail "live's password field in /etc/shadow is '${live_hash}', not locked"
+assert_eq "" "$(root_file etc/group | awk -F: '$4 ~ /(^|,)live(,|$)/' || true)" \
+    "groups that list live as a member"
 
 t "every enabled unit on the live system exists (no dangling .wants link)"
 while read -r link target; do

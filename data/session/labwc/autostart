@@ -1,0 +1,14 @@
+#!/bin/sh
+# Vendor autostart of the AtenIA OS session (labwc-config(5)), installed as
+# /usr/share/atenia/xdg/labwc/autostart. labwc runs it with sh after it has
+# set WAYLAND_DISPLAY and imported the session's variables into the user
+# manager and D-Bus. atenia-session runs labwc with --merge-config, so this
+# file runs even when the administrator or the person has an autostart too.
+#
+# As ADR-0008 says: put the Wayland environment into the user manager and
+# the D-Bus activation environment (labwc does it already when it drives the
+# screen itself; this also covers a nested labwc), then start the session's
+# services. --no-block: labwc waits for nothing.
+
+dbus-update-activation-environment --systemd WAYLAND_DISPLAY XDG_CURRENT_DESKTOP
+systemctl --user --no-block start atenia-session.target

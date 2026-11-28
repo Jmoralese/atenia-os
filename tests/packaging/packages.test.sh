@@ -76,7 +76,7 @@ done
 for file in atenia.db atenia.db.sig atenia.files atenia.files.sig; do
     [[ -f "${REPO}/${file}" && ! -L "${REPO}/${file}" ]] || fail "${file} is missing or a link"
 done
-assert_eq "atenia-capd atenia-common atenia-keyring atenia-taskd" \
+assert_eq "atenia-capd atenia-common atenia-keyring atenia-session atenia-taskd" \
     "$(bsdtar -tf "${REPO}/atenia.db" | sed -n 's|-[^-]*-[^-]*/desc$||p' | sort | paste -sd' ')" \
     "packages in the database"
 
@@ -99,7 +99,7 @@ pm "${WORK}/good.conf" good -Sy
 assert_eq 0 "${RUN_STATUS}" "pacman -Sy (${RUN_OUT} ${RUN_ERR})"
 # Only [atenia] is configured, so dependencies on Arch packages (pacman)
 # cannot resolve; -dd skips that check, not the signature checks.
-pm "${WORK}/good.conf" good -Swdd atenia-capd atenia-common atenia-keyring
+pm "${WORK}/good.conf" good -Swdd atenia-capd atenia-common atenia-keyring atenia-session
 assert_eq 0 "${RUN_STATUS}" "pacman -Sw (${RUN_OUT} ${RUN_ERR})"
 assert_contains "${RUN_OUT}" "checking package integrity" "pacman -Sw"
 
@@ -244,6 +244,21 @@ pkginfo="$(bsdtar -xOf "${REPO}/${taskd_pkg}" .PKGINFO)"
 for dep in atenia-common glibc libgcc; do
     assert_contains "${pkginfo}" "depend = ${dep}" ".PKGINFO of ${taskd_pkg}"
 done
+
+t "atenia-session ships the session, greetd and labwc files, executable where they are scripts"
+session_pkg="$(printf '%s\n' "${PACKAGES[@]}" | grep '^atenia-session-')"
+assert_eq "usr/bin/atenia-session usr/lib/systemd/system/greetd.service.d/10-atenia.conf usr/lib/systemd/user/atenia-background.service usr/lib/systemd/user/atenia-session.target usr/share/atenia/greetd/config.toml usr/share/atenia/greetd/data/wayland-sessions/labwc.desktop usr/share/atenia/greetd/regreet.toml usr/share/atenia/xdg/labwc/autostart usr/share/atenia/xdg/labwc/environment usr/share/atenia/xdg/labwc/rc.xml usr/share/atenia/xdg/labwc/shutdown usr/share/doc/atenia/desktop-session.md usr/share/wayland-sessions/atenia.desktop" \
+    "$(bsdtar -tf "${REPO}/${session_pkg}" | grep -vE '^\.(PKGINFO|BUILDINFO|MTREE)$' | grep -v '/$' | sort | paste -sd' ')" \
+    "files of ${session_pkg}"
+assert_eq "-rwxr-xr-x usr/bin/atenia-session|-rwxr-xr-x usr/share/atenia/xdg/labwc/autostart|-rwxr-xr-x usr/share/atenia/xdg/labwc/shutdown" \
+    "$(bsdtar -tvf "${REPO}/${session_pkg}" | awk '$1 ~ /^-..x/ { print $1, $NF }' | sort | paste -sd'|')" \
+    "executable files of ${session_pkg}"
+bsdtar -xOf "${REPO}/${session_pkg}" .PKGINFO >"${WORK}/session.PKGINFO"
+for dep in labwc greetd greetd-regreet cage xdg-desktop-portal-wlr pipewire noto-fonts atenia-common; do
+    assert_line "${WORK}/session.PKGINFO" "depend = ${dep}" ".PKGINFO of ${session_pkg}"
+done
+assert_eq "" "$(bsdtar -xOf "${REPO}/${session_pkg}" usr/share/atenia/greetd/config.toml | grep '^\[initial_session\]' || true)" \
+    "[initial_session] in the packaged greetd configuration"
 
 t "the key is a development key, and no private key material is in the output"
 packets="$(gpg --batch --list-packets "${KEYS}/atenia.gpg" 2>&1)"

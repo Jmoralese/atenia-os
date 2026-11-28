@@ -152,7 +152,7 @@ elif ((newest > limit)); then
 fi
 
 t "every package the task lists is installed"
-in_image 'pacman -Q archiso cargo-deny dbus edk2-ovmf git gtk4 gtk4-layer-shell namcap python qemu-base rustup shellcheck sqlite systemd-libs 2>&1'
+in_image 'pacman -Q archiso cargo-deny dbus edk2-ovmf git gtk4 gtk4-layer-shell namcap python qemu-base qemu-hw-display-virtio-gpu qemu-hw-display-virtio-vga rustup shellcheck sqlite systemd-libs 2>&1'
 assert_eq 0 "${RUN_STATUS}" "exit status (output: ${RUN_OUT})"
 
 t "the tools the gates, the ISO and the VM tests need run"
@@ -161,6 +161,7 @@ in_image 'set -e
     shellcheck --version >/dev/null
     command -v mkarchiso
     qemu-system-x86_64 --version >/dev/null
+    qemu-system-x86_64 -device help | grep -q "name \"virtio-vga\""
     test -f /usr/share/edk2/x64/OVMF_CODE.4m.fd
     test -f /usr/share/edk2/x64/OVMF_VARS.4m.fd
     pkg-config --exists gtk4 gtk4-layer-shell-0 libsystemd dbus-1 sqlite3

@@ -1,0 +1,29 @@
+# greetd configuration of the AtenIA OS live medium only (greetd(5)); the
+# drop-in /etc/systemd/system/greetd.service.d/20-atenia-live.conf points
+# greetd.service at it, instead of the package's
+# /usr/share/atenia/greetd/config.toml.
+#
+# It is that file plus [initial_session]: once per boot, greetd starts the
+# AtenIA OS session for the unprivileged live account without asking for a
+# password (greetd keeps /run/greetd.run so it never does it again in that
+# boot, also not after a logout or a restart of greetd). The live account's
+# password is locked and it has no sudo, so after a logout the greeter
+# appears and nobody can log in from it; reboot for a new live session.
+# This is a test image (ADR-0014 point 1). An installed system uses the
+# package's file, which has no [initial_session] and logs nobody in
+# automatically (ADR-0014 point 3, issue #30). See
+# docs/user/desktop-session.md.
+
+[terminal]
+vt = 1
+
+[default_session]
+# The same greeter as the package's configuration; tests/iso/profile.test.sh
+# checks that the two lines agree.
+command = "cage -s -m last -- env XDG_DATA_DIRS=/usr/share/atenia/greetd/data:/usr/local/share:/usr/share regreet --config /usr/share/atenia/greetd/regreet.toml"
+user = "greeter"
+
+[initial_session]
+command = "/usr/bin/atenia-session"
+# Created by /etc/sysusers.d/atenia-live.conf; never root.
+user = "live"

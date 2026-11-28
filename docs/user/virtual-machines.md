@@ -1,10 +1,13 @@
 # Run AtenIA OS in a virtual machine
 
-AtenIA OS is pre-alpha. Today the live ISO boots to a root shell, on screen
-and on the serial console; it has no desktop, no agent services and no
-installer yet ([iso/README.md](../../iso/README.md)). It is a test image
+AtenIA OS is pre-alpha. Today the live ISO boots to the AtenIA OS desktop
+session on screen (labwc, an empty desktop with a terminal on `Ctrl+Alt+T`;
+see [desktop-session.md](desktop-session.md)) and to a root shell on the
+serial console; it has no agent services, no shell or panel and no installer
+yet ([iso/README.md](../../iso/README.md)). It is a test image
 ([ADR-0014](../adr/0014-serial-autologin-test-images.md)): root is logged in
-automatically. Use it in a virtual machine, never with real data.
+automatically on the serial console, and the unprivileged `live` account on
+screen. Use it in a virtual machine, never with real data.
 
 There are no published downloads yet. Build the ISO from a checkout first
 ([tools/dev-container/README.md](../../tools/dev-container/README.md)):
@@ -63,7 +66,9 @@ or `sudo` as another user. `--no-install` stops instead and prints the
 In the window:
 
 * Click into it to type; `Ctrl+Alt+G` releases the keyboard and mouse.
-* *View → serial0* shows the serial console, where root is logged in too.
+* The screen shows the live desktop session; `Ctrl+Alt+T` opens a terminal
+  as the `live` account, which has no root rights.
+* *View → serial0* shows the serial console, where root is logged in.
 * Closing the window turns the VM off at once. The live system keeps
   nothing, so nothing is lost; with a disk image, run `poweroff` in the guest
   first.
@@ -213,7 +218,8 @@ VBoxManage startvm AtenIA
 
 The live system starts the VirtualBox guest service (`vboxservice`) only under
 VirtualBox: time synchronisation and clean shutdown. Clipboard and display
-resizing need a desktop, which does not exist yet.
+resizing need `VBoxClient` in the desktop session, which the session does
+not start yet.
 
 On Windows with WSL 2 or Hyper-V enabled, VirtualBox runs on top of
 Hyper-V, which is slower; QEMU in WSL is the path that has been checked.

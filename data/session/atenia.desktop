@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=AtenIA OS
+Comment=The AtenIA OS desktop on the labwc compositor (pre-alpha)
+Exec=/usr/bin/atenia-session
+TryExec=/usr/bin/atenia-session
+DesktopNames=labwc;wlroots

@@ -1,0 +1,23 @@
+# Vendor configuration of the ReGreet greeter for AtenIA OS, installed as
+# /usr/share/atenia/greetd/regreet.toml; greetd's default session runs
+# `regreet --config` with this file (/usr/share/atenia/greetd/config.toml).
+# ReGreet lists the sessions in /usr/share/wayland-sessions/, the AtenIA OS
+# session (atenia.desktop) among them. It refuses to start a session for an
+# account that has no password.
+
+[GTK]
+# The installed theme, icons and fonts (adwaita-icon-theme, noto-fonts);
+# the shell's own design tokens come with atenia-shell (T029).
+application_prefer_dark_theme = true
+cursor_theme_name = "Adwaita"
+icon_theme_name = "Adwaita"
+font_name = "Noto Sans 12"
+
+[commands]
+# The greeter's account may do these from the active local seat (logind's
+# polkit defaults); nothing else.
+reboot = ["systemctl", "reboot"]
+poweroff = ["systemctl", "poweroff"]
+
+[appearance]
+greeting_msg = "AtenIA OS"

@@ -2,8 +2,9 @@
 # Run the tests of packaging/ and scripts/build-packages.sh. Each file runs on
 # its own; this script runs them all and fails if any of them failed.
 #
-#   tests/packaging/run.sh           the PKGBUILDs and the build path with
-#                                    fakes: no network, no real package
+#   tests/packaging/run.sh           the PKGBUILDs, the session files and the
+#                                    build path with fakes: no network, no
+#                                    real package
 #   tests/packaging/run.sh --built   also the checks of the real packages in
 #                                    out/repo/ (in the dev container, after
 #                                    scripts/dev.sh packages)
@@ -11,7 +12,7 @@
 set -euo pipefail
 
 dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-suites=(build.test.sh)
+suites=(build.test.sh session.test.sh)
 
 case "${1:-}" in
     "") ;;

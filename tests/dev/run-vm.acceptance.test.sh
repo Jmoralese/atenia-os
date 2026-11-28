@@ -14,8 +14,9 @@
 #   * root with a TMPDIR that nobody cannot enter still gets a network;
 #   * the acceptance check itself: a window opens (on Windows, a window
 #     titled "QEMU (AtenIA OS)" through WSLg) and the live system in it
-#     takes keyboard input: a command typed into the window checks the
-#     hostname and that systemd is running, then powers the guest off.
+#     takes keyboard input: Ctrl+Alt+T opens a terminal in the live
+#     desktop session, and a command typed into it checks the hostname and
+#     that systemd is running, then powers the guest off.
 #
 # The window check opens a window on the desktop for about two minutes;
 # ATENIA_TEST_WINDOW=0 skips it. The Internet check needs the network; it is
@@ -90,9 +91,10 @@ trap cleanup_all EXIT
 
 # --- helpers -----------------------------------------------------------------
 
-# QMP client: qmp.py <socket> quit | screendump <file> | type <text>.
-# `type` sends each character as key presses (US layout), as a person
-# typing into the window would.
+# QMP client: qmp.py <socket> quit | screendump <file> | type <text> |
+# chord <keys>. `type` sends each character as key presses (US layout), as a
+# person typing into the window would; `chord` presses QEMU key codes
+# together, for example ctrl-alt-t.
 cat >"${WORK}/qmp.py" <<'EOF'
 import json, socket, sys, time
 
@@ -132,6 +134,8 @@ elif sys.argv[2] == "type":
     for ch in sys.argv[3]:
         command(f, "send-key", keys=[{"type": "qcode", "data": k} for k in keys(ch)])
         time.sleep(0.05)
+elif sys.argv[2] == "chord":
+    command(f, "send-key", keys=[{"type": "qcode", "data": k} for k in sys.argv[3].split("-")])
 EOF
 
 # A TCP listener on the host's loopback: writes its port to <dir>/port and
@@ -452,6 +456,13 @@ else
             else
                 skip "not WSL with Windows interop: the window title on the desktop is not checked"
             fi
+            # The live desktop session is on the screen (greetd, T028);
+            # labwc opens a terminal on Ctrl+Alt+T. The bare background is a
+            # single colour, so the dump below is taken with the terminal
+            # open.
+            python3 -I "${WORK}/qmp.py" "${VM_QMP}" chord ctrl-alt-t ||
+                fail "pressing Ctrl+Alt+T in the window failed"
+            sleep 5
             # QEMU runs as nobody when started as root: it writes the dump
             # into a directory anyone may write to.
             mkdir -p "${WORK}/dump"
@@ -465,11 +476,13 @@ else
             else
                 fail "no screen dump"
             fi
-            # Only the live system, logged in on tty1 and fully started,
-            # turns the VM off with this; the boot menu or an emergency
-            # shell does not.
+            # Only the live system, in its desktop session and fully
+            # started, turns the VM off with this; the boot menu or an
+            # emergency shell does not. The live account may power off from
+            # its active session (logind's polkit rules); -i, because root is
+            # logged in on the serial console too.
             python3 -I "${WORK}/qmp.py" "${VM_QMP}" type \
-                "grep -qx atenia /etc/hostname && systemctl is-system-running --wait | grep -qx running && poweroff
+                "grep -qx atenia /etc/hostname && systemctl is-system-running --wait | grep -qx running && systemctl poweroff -i
 " || fail "typing into the window failed"
             wait_exit 120
             assert_eq 0 "${VM_STATUS}" "run-vm.sh exit status after the guest powered off"
