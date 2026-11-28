@@ -206,6 +206,14 @@ for channel in stable 1.100 "1.100.1-beta.1" "nightly-2026-11-01" "1.100.1 " "";
     if [[ -n "${build}" ]]; then
         fail "a docker build started anyway: $(joined "${build}")"
     fi
+    assert_eq "" "$(call_of run)" "run call"
+    # The pin is checked even when an image with that tag already exists.
+    EXTRA_ENV=(FAKE_IMAGE_EXISTS=1)
+    dev "${bad}" check
+    EXTRA_ENV=()
+    assert_ne 0 "${RUN_STATUS}" "exit status (image present)"
+    assert_contains "${RUN_ERR}" "must pin an exact version" "stderr (image present)"
+    assert_eq 0 "$(calls)" "docker calls (image present)"
 done
 
 t "toolchain file without a channel is rejected"
@@ -214,6 +222,7 @@ sed -i '/^channel = /d' "${WORK}/no-channel/rust-toolchain.toml"
 dev "${WORK}/no-channel" image
 assert_ne 0 "${RUN_STATUS}" "exit status"
 assert_contains "${RUN_ERR}" "must pin an exact version" "stderr"
+assert_eq "" "$(call_of build)" "build call"
 
 # --- docker run arguments ---------------------------------------------------
 
@@ -221,6 +230,7 @@ KVM_GID=""
 if [[ -c /dev/kvm ]]; then
     KVM_GID="$(stat -c %g /dev/kvm)"
 fi
+MY_UID="$(id -u)"
 
 # check_user_mode <run call>: the options every unprivileged subcommand gets.
 check_user_mode() {
@@ -228,8 +238,10 @@ check_user_mode() {
     args="$(joined "$1")"
     assert_contains "${args}" "run --rm --init " "run call"
     assert_line "$1" "${FIX_ROOT}:/src" "run call"
-    assert_line "$1" "atenia-cargo-home:/cargo" "run call"
-    assert_line "$1" "atenia-target-${ID}:/target" "run call"
+    # Cargo home and build output are the calling user's own volumes.
+    assert_line "$1" "atenia-cargo-home-${MY_UID}:/cargo" "run call"
+    assert_line "$1" "atenia-target-${ID}-${MY_UID}:/target" "run call"
+    assert_eq 3 "$(grep -c -x -- '--volume' "$1")" "volumes in the run call (/src, /cargo, /target)"
     assert_contains "${args}" "--workdir /src " "run call"
     assert_contains "${args}" "--user $(id -u):$(id -g) " "run call"
     assert_no_line "$1" "--privileged" "run call"
@@ -273,7 +285,7 @@ check_user_mode "$(call_of run)"
 assert_eq "bash|-l|" "$(command_after_image "$(call_of run)" "${IMAGE}" | tr '\n' '|')" \
     "command in the container"
 
-t "iso: root, privileged, with the per-checkout work volume"
+t "iso: root, privileged, with the per-checkout work volume and root's own caches"
 EXTRA_ENV=(FAKE_IMAGE_EXISTS=1)
 dev "${FIX}" iso --flag
 EXTRA_ENV=()
@@ -282,13 +294,49 @@ args="$(joined "${runcall}")"
 assert_line "${runcall}" "--privileged" "run call"
 assert_line "${runcall}" "atenia-work-${ID}:/work" "run call"
 assert_line "${runcall}" "${FIX_ROOT}:/src" "run call"
-assert_line "${runcall}" "atenia-cargo-home:/cargo" "run call"
-assert_line "${runcall}" "atenia-target-${ID}:/target" "run call"
+# Root writes only to volumes of uid 0, never to the calling user's.
+assert_line "${runcall}" "atenia-cargo-home-0:/cargo" "run call"
+assert_line "${runcall}" "atenia-target-${ID}-0:/target" "run call"
+assert_eq 4 "$(grep -c -x -- '--volume' "${runcall}")" "volumes in the run call (/src, /cargo, /target, /work)"
 assert_not_contains "${args}" "--user " "run call"
 assert_eq "bash|/src/scripts/dev.sh|iso|--flag|" \
     "$(command_after_image "${runcall}" "${IMAGE}" | tr '\n' '|')" "command in the container"
 
-t "each checkout has its own target volume and shares the cargo home"
+t "cargo home and build output volumes are keyed by the user id the container runs as"
+# A fake id(1), so this does not depend on who runs the tests.
+FAKE_ID_BIN="${WORK}/fake-id-bin"
+mkdir -p "${FAKE_ID_BIN}"
+cat >"${FAKE_ID_BIN}/id" <<'EOF'
+#!/usr/bin/env bash
+case "$1" in
+    -u) printf '%s\n' "${FAKE_UID}" ;;
+    -g) printf '%s\n' "${FAKE_GID}" ;;
+    *) exit 1 ;;
+esac
+EOF
+chmod +x "${FAKE_ID_BIN}/id"
+for ids in 1234:2345 0:0; do
+    fake_uid="${ids%%:*}"
+    EXTRA_ENV=(FAKE_IMAGE_EXISTS=1 FAKE_UID="${fake_uid}" FAKE_GID="${ids##*:}"
+        PATH="${FAKE_ID_BIN}:${FAKE_BIN}:${PATH}")
+    dev "${FIX}" check
+    EXTRA_ENV=()
+    runcall="$(call_of run)"
+    assert_contains "$(joined "${runcall}")" "--user ${ids} " "run call as uid ${fake_uid}"
+    assert_line "${runcall}" "atenia-cargo-home-${fake_uid}:/cargo" "run call as uid ${fake_uid}"
+    assert_line "${runcall}" "atenia-target-${ID}-${fake_uid}:/target" "run call as uid ${fake_uid}"
+done
+# A host user who is root shares its volumes with iso, which runs as root too;
+# any other user never does.
+EXTRA_ENV=(FAKE_IMAGE_EXISTS=1 FAKE_UID=1234 FAKE_GID=2345 PATH="${FAKE_ID_BIN}:${FAKE_BIN}:${PATH}")
+dev "${FIX}" iso
+EXTRA_ENV=()
+runcall="$(call_of run)"
+assert_line "${runcall}" "atenia-cargo-home-0:/cargo" "iso run call of uid 1234"
+assert_line "${runcall}" "atenia-target-${ID}-0:/target" "iso run call of uid 1234"
+assert_no_line "${runcall}" "atenia-cargo-home-1234:/cargo" "iso run call of uid 1234"
+
+t "each checkout has its own target volume and shares the user's cargo home"
 OTHER="${WORK}/dir with spaces/checkout"
 make_fixture "${OTHER}"
 OTHER_ROOT="$(cd "${OTHER}" && pwd -P)"
@@ -299,9 +347,9 @@ dev "${OTHER}" check
 EXTRA_ENV=()
 runcall="$(call_of run)"
 assert_line "${runcall}" "${OTHER_ROOT}:/src" "run call (path with spaces is one argument)"
-assert_line "${runcall}" "atenia-target-${OTHER_ID}:/target" "run call"
-assert_line "${runcall}" "atenia-cargo-home:/cargo" "run call"
-assert_no_line "${runcall}" "atenia-target-${ID}:/target" "run call"
+assert_line "${runcall}" "atenia-target-${OTHER_ID}-${MY_UID}:/target" "run call"
+assert_line "${runcall}" "atenia-cargo-home-${MY_UID}:/cargo" "run call"
+assert_no_line "${runcall}" "atenia-target-${ID}-${MY_UID}:/target" "run call"
 
 t "the checkout is found from the script's location, not the working directory"
 # dev() already runs from /; run it from inside another checkout as well.

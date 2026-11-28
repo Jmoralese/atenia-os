@@ -35,7 +35,7 @@ WORK="$(mktemp -d)"
 CLONE="${WORK}/atenia-os"
 cleanup() {
     if [[ -d "${CLONE}" ]]; then
-        docker volume rm "atenia-target-$(checkout_id "$(cd "${CLONE}" && pwd -P)")" \
+        docker volume rm "atenia-target-$(checkout_id "$(cd "${CLONE}" && pwd -P)")-$(id -u)" \
             >/dev/null 2>&1 || true
     fi
     rm -rf "${WORK}"

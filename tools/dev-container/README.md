@@ -29,24 +29,31 @@ wsl -d Ubuntu-24.04 -- bash -lc "cd /mnt/c/code/atenia-os && scripts/dev.sh chec
 ## How it runs
 
 - The repository (or the worktree the script lives in) is mounted at `/src`.
-- `CARGO_HOME` is the Docker volume `atenia-cargo-home` at `/cargo`: crates.io
-  index, downloaded crates and the RustSec advisory database, shared by all
-  checkouts.
-- `CARGO_TARGET_DIR` is the volume `atenia-target-<id>` at `/target`, one per
-  checkout (`<id>` is derived from its absolute path), so worktrees built in
-  parallel do not invalidate each other. Build output never lands in the
+- `CARGO_HOME` is the Docker volume `atenia-cargo-home-<uid>` at `/cargo`:
+  crates.io index, downloaded crates and the RustSec advisory database, shared
+  by all checkouts.
+- `CARGO_TARGET_DIR` is the volume `atenia-target-<id>-<uid>` at `/target`, one
+  per checkout (`<id>` is derived from its absolute path), so worktrees built
+  in parallel do not invalidate each other. Build output never lands in the
   source tree, which matters when the source is on a slow mount such as
   `/mnt/c` in WSL.
 - Commands run as your user id and group id, so files they write in the
   repository (for example `Cargo.lock`) belong to you. `iso` is the exception:
   it runs as root with `--privileged` and keeps its work directory on the
   volume `atenia-work-<id>` at `/work`.
+- `<uid>` is the user id the container runs as: yours, or `0` for `iso`. Each
+  user id has its own cargo home and build output, so every file in one of
+  those volumes belongs to the only user that writes there. If root shared
+  them, the directories it creates (mode 755, owned by root) would stop cargo
+  and `cargo deny` from taking their locks the next time you run as yourself.
+  The cost is that `iso` downloads and builds its own copy.
 - `/dev/kvm` is passed through when the host has it.
 - A TTY is attached only when the script runs in a terminal, so it works the
   same in CI.
 
 To start from empty caches, remove the volumes:
-`docker volume rm atenia-cargo-home atenia-target-<id>`.
+`docker volume rm atenia-cargo-home-<uid> atenia-target-<id>-<uid>`
+(`docker volume ls --filter name=atenia-` lists them).
 
 ## Pinned inputs
 

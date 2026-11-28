@@ -221,7 +221,8 @@ cp "${REPO_ROOT}/tools/dev-container/Dockerfile" "${E2E}/tools/dev-container/"
 cp "${REPO_ROOT}/rust-toolchain.toml" "${E2E}/"
 chmod -R a+rwX "${E2E}"
 E2E_ROOT="$(cd "${E2E}" && pwd -P)"
-VOLUMES+=("atenia-target-$(checkout_id "${E2E_ROOT}")")
+E2E_ID="$(checkout_id "${E2E_ROOT}")"
+VOLUMES+=("atenia-target-${E2E_ID}-$(id -u)")
 
 e2e() {
     run env -u ATENIA_DEV_CONTAINER -u ATENIA_DEV_REBUILD bash "${E2E}/scripts/dev.sh" run "$@"
@@ -253,19 +254,29 @@ else
     skip "the host has no /dev/kvm"
 fi
 
-t "e2e: the shared cargo home stays usable after root wrote to it (as iso does)"
-# `dev.sh iso` runs as root with the same cargo home volume; anything it
-# creates there must not lock out the unprivileged commands that follow.
+t "e2e: what root writes to the cargo home and build output (as iso does) never locks out the calling user"
+# `dev.sh iso` runs as root. Whatever it leaves in /cargo and /target must not
+# stop the unprivileged commands that follow from writing there: root's files
+# must not reach the user's volumes at all.
 if (($(id -u) == 0)); then
     skip "running as root, which can write anywhere; run as an unprivileged user"
 else
     probe=".atenia-test-root-$$"
-    run docker run --rm --network none --user 0:0 --volume atenia-cargo-home:/cargo \
-        "${IMAGE}" mkdir -p "/cargo/${probe}"
-    assert_eq 0 "${RUN_STATUS}" "creating the probe as root (stderr: ${RUN_ERR})"
-    e2e touch "/cargo/${probe}/written-by-user"
+    VOLUMES+=("atenia-target-${E2E_ID}-0" "atenia-work-${E2E_ID}")
+    # A stand-in for the ISO build: as root, with the default umask, it
+    # creates a directory in the cargo home and in the build output.
+    printf '#!/usr/bin/env bash\nset -eu\nmkdir -p "/cargo/$1" "/target/$1"\nprintf "%%s|" "$(id -u)" "$(stat -c %%u:%%a "/cargo/$1")" "$(stat -c %%u:%%a "/target/$1")"\n' \
+        >"${E2E}/scripts/build-iso.sh"
+    run env -u ATENIA_DEV_CONTAINER -u ATENIA_DEV_REBUILD bash "${E2E}/scripts/dev.sh" iso "${probe}"
+    assert_eq 0 "${RUN_STATUS}" "exit status of the root run (stderr: ${RUN_ERR})"
+    assert_eq "0|0:755|0:755|" "${RUN_OUT}" "uid of the root run and owner:mode of what it created"
+    # The user can create that same path and write inside it in both places,
+    # which a directory owned by root with mode 755 would forbid.
+    e2e sh -c 'for d in /cargo /target; do mkdir "${d}/$1" && touch "${d}/$1/written-by-user" && rm -r "${d:?}/$1" || exit 1; done' \
+        sh "${probe}"
     assert_eq 0 "${RUN_STATUS}" "exit status of writing as uid $(id -u) (stderr: ${RUN_ERR})"
-    docker run --rm --network none --user 0:0 --volume atenia-cargo-home:/cargo \
+    rm -f "${E2E}/scripts/build-iso.sh"
+    docker run --rm --network none --user 0:0 --volume atenia-cargo-home-0:/cargo \
         "${IMAGE}" rm -rf "/cargo/${probe}" >/dev/null 2>&1 || true
 fi
 

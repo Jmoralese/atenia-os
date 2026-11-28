@@ -3,7 +3,8 @@
 #
 # On the host, every subcommand builds the image if needed (its tag is derived
 # from the pinned inputs) and runs inside it with the repository mounted at
-# /src and the cargo home and build output on Docker volumes. Inside the
+# /src and the cargo home and build output on Docker volumes (one set for each
+# user id the container runs as). Inside the
 # container (ATENIA_DEV_CONTAINER=1) the same subcommands run directly, so
 # `scripts/dev.sh check` works from `scripts/dev.sh shell` too.
 #
@@ -12,7 +13,7 @@
 set -euo pipefail
 
 readonly IMAGE_NAME="atenia-dev"
-readonly CARGO_VOLUME="atenia-cargo-home"
+readonly CARGO_VOLUME_PREFIX="atenia-cargo-home"
 
 usage() {
     cat <<'EOF'
@@ -76,8 +77,11 @@ image_ref() {
 }
 
 ensure_image() {
-    local root="$1" image="$2"
+    local root="$1" image="$2" toolchain
     local -a extra=()
+    # Validate the pin even when the image exists, and outside the docker
+    # command line: `die` in a command substitution only leaves the subshell.
+    toolchain="$(rust_toolchain "${root}")"
     if [[ "${ATENIA_DEV_REBUILD:-0}" == "1" ]]; then
         extra+=(--no-cache)
     elif docker image inspect "${image}" >/dev/null 2>&1; then
@@ -85,7 +89,7 @@ ensure_image() {
     fi
     printf 'dev.sh: building %s\n' "${image}" >&2
     docker build "${extra[@]}" \
-        --build-arg "RUST_TOOLCHAIN=$(rust_toolchain "${root}")" \
+        --build-arg "RUST_TOOLCHAIN=${toolchain}" \
         --tag "${image}" \
         "${root}/tools/dev-container"
 }
@@ -98,7 +102,7 @@ container_run() {
     shift
     command -v docker >/dev/null 2>&1 || die "docker is not installed or not on PATH"
 
-    local root image worktree_id
+    local root image worktree_id uid gid kvm_gid
     root="$(repo_root)"
     image="$(image_ref "${root}")"
     ensure_image "${root}" "${image}"
@@ -106,31 +110,43 @@ container_run() {
     # invalidate each other's incremental builds.
     worktree_id="$(printf '%s' "${root}" | sha256_of | cut -c1-12)"
 
-    local -a args=(
-        run --rm --init
-        --volume "${root}:/src"
-        --volume "${CARGO_VOLUME}:/cargo"
-        --volume "atenia-target-${worktree_id}:/target"
-        --workdir /src
-    )
-    if [[ -t 0 && -t 1 ]]; then
-        args+=(--interactive --tty)
-    fi
+    # The user id the command runs as inside the container.
+    local -a mode_args=()
     case "${mode}" in
         user)
-            args+=(--user "$(id -u):$(id -g)")
+            uid="$(id -u)"
+            gid="$(id -g)"
+            mode_args+=(--user "${uid}:${gid}")
             if [[ -c /dev/kvm ]]; then
-                args+=(--device /dev/kvm --group-add "$(stat -c %g /dev/kvm)")
+                kvm_gid="$(stat -c %g /dev/kvm)"
+                mode_args+=(--device /dev/kvm --group-add "${kvm_gid}")
             fi
             ;;
         privileged)
-            args+=(--privileged --volume "atenia-work-${worktree_id}:/work")
+            uid=0
+            mode_args+=(--privileged --volume "atenia-work-${worktree_id}:/work")
             ;;
         *)
             die "internal error: unknown container mode '${mode}'"
             ;;
     esac
-    exec docker "${args[@]}" "${image}" "$@"
+
+    # The cargo home and the build output are cached on volumes of their own
+    # for each user id, so every file in a volume belongs to the one user that
+    # writes there. A volume shared with root (`iso`, or a host user who is
+    # root) would end up holding files the calling user cannot change, and
+    # cargo or cargo-deny would then fail to take their locks.
+    local -a args=(
+        run --rm --init
+        --volume "${root}:/src"
+        --volume "${CARGO_VOLUME_PREFIX}-${uid}:/cargo"
+        --volume "atenia-target-${worktree_id}-${uid}:/target"
+        --workdir /src
+    )
+    if [[ -t 0 && -t 1 ]]; then
+        args+=(--interactive --tty)
+    fi
+    exec docker "${args[@]}" "${mode_args[@]}" "${image}" "$@"
 }
 
 # Shell scripts of the repository: *.sh files and files with a sh/bash shebang,
@@ -255,9 +271,10 @@ main() {
 
     case "${cmd}" in
         image)
-            local root
+            local root image
             root="$(repo_root)"
-            ensure_image "${root}" "$(image_ref "${root}")"
+            image="$(image_ref "${root}")"
+            ensure_image "${root}" "${image}"
             ;;
         shell)
             container_run user bash -l
