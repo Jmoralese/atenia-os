@@ -17,6 +17,15 @@ publish = false
 # An entry is added together with its first user (cargo warns about unused
 # entries, and the gates allow no warnings).
 [workspace.dependencies]
+serde = { version = "1.0.229", default-features = false, features = ["std"] }
+serde_path_to_error = "0.1.20"
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+toml = { version = "1.2.3", default-features = false, features = ["std", "parse", "serde"] }
+tracing = { version = "0.1.44", default-features = false, features = ["std"] }
+tracing-journald = "0.3.2"
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["std", "registry", "fmt", "ansi"] }
+zeroize = { version = "1.9.2", default-features = false, features = ["alloc"] }
 
 # Lints shared by every member (`[lints] workspace = true`). The gates run
 # clippy with `-D warnings`, so every `warn` here fails a pull request.

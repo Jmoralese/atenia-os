@@ -1,0 +1,180 @@
+# Pull request CI: every local gate (`scripts/dev.sh check`) in the same dev
+# container image developers use. See docs/process/ENGINEERING.md.
+#
+# The repository is private and Actions minutes are limited, so the dev
+# container image is built at most once per set of image inputs and kept in
+# the Actions cache as a `docker save` tarball. A run with a cached image only
+# loads it and runs the gates.
+#
+# Cache scope: an entry saved by a pull request is visible to that pull
+# request only; an entry saved on main is visible to every pull request. So a
+# change to the image inputs builds the image once in its pull request and
+# once more on main after the merge; every other run reuses it.
+#
+# Every action is pinned by the commit SHA of a release (ADR-0011); the
+# `pins` step below fails the run if a workflow uses an unpinned action.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# The gates only read the repository. The cache needs no token permission.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # A new push to a pull request makes its older run pointless. Runs on main
+  # are not cancelled, so each one gets to save the image it built.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    name: check
+    runs-on: ubuntu-24.04
+    # A run with a cached image takes a few minutes. The limit leaves room for
+    # the one run that builds the image after its inputs change.
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Reads every workflow as YAML, not as lines, so a `uses` key is found
+      # however it is written (flow mapping, quoted key, value on the next
+      # line, alias). Every mapping key `uses`, at any depth and in every
+      # document, must have a plain string value owner/repo[/path]@<40 hex
+      # digits>; local actions (./path) and docker:// references fail, since
+      # no SHA pins them. A file that does not parse fails the check too.
+      # PyYAML is part of the ubuntu-24.04 runner's system Python.
+      - name: Check that every action is pinned by commit SHA
+        id: pins
+        run: |
+          set -euo pipefail
+          python3 - <<'EOF'
+          import pathlib
+          import re
+          import sys
+
+          try:
+              import yaml
+          except ImportError:
+              print("::error::the pin check needs python3 with PyYAML")
+              sys.exit(1)
+
+          PINNED = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}")
+          root = pathlib.Path(".github/workflows")
+          if not root.is_dir():
+              print(f"::error::{root} is not a directory")
+              sys.exit(1)
+
+
+          def source_line(mark):
+              """The text of the line a node starts on, from the parsed buffer."""
+              start = mark.buffer.rfind("\n", 0, mark.pointer) + 1
+              end = mark.buffer.find("\n", mark.pointer)
+              return mark.buffer[start:end if end >= 0 else None].rstrip("\r\0")
+
+
+          unpinned = []
+          for path in sorted(root.rglob("*")):
+              if path.suffix not in (".yml", ".yaml") or not path.is_file():
+                  continue
+              try:
+                  text = path.read_text(encoding="utf-8")
+                  documents = list(yaml.compose_all(text, Loader=yaml.SafeLoader))
+              except (UnicodeDecodeError, yaml.YAMLError) as error:
+                  print(f"::error::cannot read {path} as YAML: {error}")
+                  sys.exit(1)
+              # Aliases make the node graph shared, so visit each node once.
+              stack, seen = [d for d in documents if d is not None], set()
+              while stack:
+                  node = stack.pop()
+                  if id(node) in seen:
+                      continue
+                  seen.add(id(node))
+                  if isinstance(node, yaml.MappingNode):
+                      for key, value in node.value:
+                          stack += [key, value]
+                          if not (isinstance(key, yaml.ScalarNode) and key.value == "uses"):
+                              continue
+                          if not (
+                              isinstance(value, yaml.ScalarNode)
+                              and value.tag == "tag:yaml.org,2002:str"
+                              and PINNED.fullmatch(value.value)
+                          ):
+                              mark = key.start_mark
+                              unpinned.append((str(path), mark.line + 1, source_line(mark)))
+                  elif isinstance(node, yaml.SequenceNode):
+                      stack += node.value
+
+          if unpinned:
+              print("::error::actions not pinned by commit SHA:")
+              for path, line, text in sorted(unpinned):
+                  print(f"{path}:{line}:{text}")
+              sys.exit(1)
+          print("every action is pinned by commit SHA")
+          EOF
+
+      # The key covers exactly the inputs scripts/dev.sh hashes into the image
+      # tag (image_ref): the Dockerfile and rust-toolchain.toml.
+      - name: Restore the dev container image
+        id: image-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/atenia-dev-image.tar
+          key: atenia-dev-image-${{ runner.os }}-${{ hashFiles('tools/dev-container/Dockerfile', 'rust-toolchain.toml') }}
+
+      - name: Load the cached image
+        if: steps.image-cache.outputs.cache-hit == 'true'
+        run: |
+          set -euo pipefail
+          docker load --input "${RUNNER_TEMP}/atenia-dev-image.tar"
+          rm -f "${RUNNER_TEMP}/atenia-dev-image.tar"
+
+      # Builds the image only when no image with dev.sh's tag exists.
+      - name: Build the dev container image if needed
+        run: scripts/dev.sh image
+
+      - name: Export the image for the cache
+        id: export
+        if: steps.image-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          mapfile -t images < <(docker image ls --filter reference='atenia-dev:*' \
+            --format '{{.Repository}}:{{.Tag}}')
+          if ((${#images[@]} != 1)); then
+            printf '::error::expected one atenia-dev image, found %d: %s\n' \
+              "${#images[@]}" "${images[*]}"
+            exit 1
+          fi
+          docker save --output "${RUNNER_TEMP}/atenia-dev-image.tar" "${images[0]}"
+          ls -l "${RUNNER_TEMP}/atenia-dev-image.tar"
+
+      # Saved before the gates run, so a red pull request still keeps the image.
+      - name: Save the dev container image
+        if: steps.export.outcome == 'success'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/atenia-dev-image.tar
+          key: ${{ steps.image-cache.outputs.cache-primary-key }}
+
+      - name: Warn if the cached image did not match dev.sh's tag
+        if: steps.image-cache.outputs.cache-hit == 'true'
+        run: |
+          set -euo pipefail
+          count="$(docker image ls --filter reference='atenia-dev:*' --quiet | sort -u | wc -l)"
+          if ((count != 1)); then
+            echo "::warning::scripts/dev.sh built a new image although the cache hit; the cache key no longer covers the inputs of image_ref in scripts/dev.sh"
+          fi
+
+      - name: Run every gate
+        run: scripts/dev.sh check

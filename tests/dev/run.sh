@@ -4,17 +4,18 @@
 # them all and fails if any of them failed.
 #
 #   tests/dev/run.sh                 deterministic tests, no network
-#   tests/dev/run.sh --acceptance    also the clean-checkout acceptance check,
-#                                    which needs network (cargo deny)
+#   tests/dev/run.sh --acceptance    also the acceptance checks that need
+#                                    network: the clean checkout (cargo deny)
+#                                    and the CI run and action pins on GitHub
 
 set -euo pipefail
 
 dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-suites=(dev-sh.test.sh pins.test.sh gates.test.sh)
+suites=(dev-sh.test.sh pins.test.sh gates.test.sh ci.test.sh)
 
 case "${1:-}" in
     "") ;;
-    --acceptance) suites+=(clean-checkout.test.sh) ;;
+    --acceptance) suites+=(clean-checkout.test.sh ci-remote.test.sh) ;;
     *)
         printf 'usage: tests/dev/run.sh [--acceptance]\n' >&2
         exit 2
