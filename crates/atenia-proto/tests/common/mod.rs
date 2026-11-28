@@ -348,6 +348,7 @@ pub fn routing_decision() -> RoutingDecision {
         provider: Some(ProviderId::parse("example-provider").unwrap()),
         model: Some("big-model".into()),
         escalation: Some(EscalationReason::SelfCheckFailed),
+        escalation_decision: None,
         usage: Some(CallUsage {
             input_tokens: 900,
             output_tokens: 120,

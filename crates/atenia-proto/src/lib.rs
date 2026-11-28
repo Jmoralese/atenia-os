@@ -14,6 +14,8 @@
 //! * [`tool`]: [`ToolCall`] and [`ToolResult`].
 //! * [`decision`]: [`Decision`], [`DecisionOption`] and the [`Binding`].
 //! * [`routing`]: [`RoutingDecision`] and the privacy modes (ADR-0007).
+//! * [`model`]: model calls through the router: the request, the events of
+//!   its stream and a provider's definition (ADR-0007).
 //! * [`trace`]: [`TraceEvent`] and its typed payloads.
 //! * [`catalog`]: the stable [`Code`]s and the D-Bus [`Error`].
 //! * [`document`]: versioned JSON documents (`"schema": "atenia.<name>/<n>"`),
@@ -30,6 +32,7 @@ pub mod document;
 mod enums;
 pub mod id;
 pub mod label;
+pub mod model;
 pub mod reversibility;
 pub mod routing;
 pub mod task;

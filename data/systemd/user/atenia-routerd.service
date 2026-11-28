@@ -1,0 +1,34 @@
+# The model router (ADR-0007), a user service on the person's session bus.
+# Started by D-Bus activation (org.atenia.Router1) or by
+# atenia-session.target.
+
+[Unit]
+Description=AtenIA model router
+Documentation=https://github.com/Jmoralese/atenia-os/blob/main/docs/adr/0007-model-runtime-and-providers.md
+PartOf=atenia-session.target
+
+[Service]
+Type=notify
+BusName=org.atenia.Router1
+ExecStart=/usr/bin/atenia-routerd
+Restart=on-failure
+RestartSec=2s
+
+# Threat model C49: no core dump of a process that holds decrypted keys
+# (the binary also clears its dumpable flag before reading any key).
+LimitCORE=0
+# Keys are files of the person only.
+UMask=0077
+
+# Hardening that a user manager can apply (seccomp, via NoNewPrivileges).
+NoNewPrivileges=yes
+LockPersonality=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+# UNIX sockets (the buses, the local model) and HTTPS to the providers.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=atenia-session.target

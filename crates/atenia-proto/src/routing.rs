@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::capability::{Money, RemotePolicy, SyntaxError, ToolId};
 use crate::document::Document;
 use crate::enums::wire_enum;
-use crate::id::{CallId, TaskId};
+use crate::id::{CallId, DecisionId, TaskId};
 use crate::label::Confidentiality;
 use crate::task::TaskClass;
 
@@ -152,6 +152,10 @@ wire_enum! {
     pub enum EscalationReason ("escalation reason") {
         /// The local result failed its self-check.
         SelfCheckFailed = "self_check_failed",
+        /// The local model is absent, loading or failing, so the call could
+        /// not be tried locally (OVERVIEW section 5: without a usable local
+        /// model the system sends everything to the remote model).
+        LocalUnavailable = "local_unavailable",
     }
 }
 
@@ -208,6 +212,10 @@ pub struct RoutingDecision {
     /// Why it escalated, if it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub escalation: Option<EscalationReason>,
+    /// The `escalation` decision that allowed private content to go to a
+    /// remote provider under `prefer-local`, if one did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub escalation_decision: Option<DecisionId>,
     /// Tokens and cost, once the call finished.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<CallUsage>,
