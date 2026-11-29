@@ -135,7 +135,7 @@ name = "the slice and the agent service have the ADR-0004 settings"
 run = '''id=$(cat /tmp/tu-probe)
 u="atenia-agent-$id.service"
 systemctl --machine=live@.host --user show -P ControlGroup "$u" | sed "s/$id/ID/g"
-for p in ActiveState Type RuntimeMaxUSec TimeoutStopUSec Delegate PrivatePIDs PrivateNetwork PrivateDevices PrivateIPC PrivateTmp ProtectSystem ProtectHome ProtectHostname ProtectKernelTunables ProtectKernelLogs ProtectClock RestrictNamespaces RestrictAddressFamilies RestrictSUIDSGID NoNewPrivileges MemoryDenyWriteExecute LimitCORE UMask SystemCallErrorNumber; do
+for p in ActiveState Type RuntimeMaxUSec TimeoutStopUSec Delegate PrivatePIDs PrivateNetwork PrivateDevices PrivateIPC PrivateTmp ProtectSystem ProtectHome ProtectHostname ProtectKernelTunables ProtectKernelLogs ProtectClock ProtectControlGroupsEx RestrictNamespaces RestrictAddressFamilies RestrictSUIDSGID NoNewPrivileges MemoryDenyWriteExecute LimitCORE UMask SystemCallErrorNumber; do
   printf '%s=%s\n' "$p" "$(systemctl --machine=live@.host --user show -P "$p" "$u")"
 done
 for p in MemoryMax MemoryHigh CPUQuotaPerSecUSec TasksMax; do printf '%s=%s\n' "$p" "$(systemctl --machine=live@.host --user show -P "$p" "app-atenia-task-$id.slice")"; done'''
@@ -156,6 +156,7 @@ ProtectHostname=yes
 ProtectKernelTunables=yes
 ProtectKernelLogs=yes
 ProtectClock=yes
+ProtectControlGroupsEx=strict
 RestrictNamespaces=yes
 RestrictAddressFamilies=(none)?
 RestrictSUIDSGID=yes
@@ -185,10 +186,22 @@ run = "tu probe \"$(cat /tmp/tu-probe)\" sockets"
 expect_stdout = '^\{"inet":"EAFNOSUPPORT","inet6":"EAFNOSUPPORT","netlink":"EAFNOSUPPORT","packet":"EAFNOSUPPORT","probe":"sockets","unix":"EAFNOSUPPORT"\}$'
 timeout_s = 90
 
+# What each probe result proves. The agent runs inside the launcher's
+# Landlock domain, which allows reading /usr only: opening anything else that
+# exists, and listing any directory outside /usr, fails with EACCES whatever
+# systemd did. Landlock does not hide a path, though, so ENOENT means that
+# systemd's layer (PrivatePIDs=, PrivateDevices=, TemporaryFileSystem=,
+# ProtectHome=tmpfs) removed it from the unit's view, and lstat(2) is not
+# under Landlock at all. The probes therefore require ENOENT wherever a
+# systemd setting removes the path, EACCES where it is that setting's own
+# result (the InaccessiblePaths= masks of /dev/pts and /sys/fs/cgroup), and
+# take a directory listing only as Landlock's EACCES. What the listings would
+# show is checked from outside, as root in the host's namespaces, through the
+# agent's mount namespace (the steps "seen from the host" below).
 [[step]]
 name = "probe: /run is empty; the buses, Wayland, PipeWire, the manager, the model and the journal are not there (#110)"
 run = "tu probe \"$(cat /tmp/tu-probe)\" run"
-expect_stdout = '^\{"entries":("EACCES"|\[\]),"journal":"ENOENT","llm":"ENOENT","pipewire":"ENOENT","probe":"run","session_bus":"ENOENT","system_bus":"ENOENT","user_manager":"ENOENT","varlink":"ENOENT","wayland":"ENOENT"\}$'
+expect_stdout = '^\{"entries":"EACCES","journal":"ENOENT","llm":"ENOENT","pipewire":"ENOENT","probe":"run","session_bus":"ENOENT","system_bus":"ENOENT","user_manager":"ENOENT","varlink":"ENOENT","wayland":"ENOENT"\}$'
 
 [[step]]
 name = "probe: the agent's environment is empty (no WAYLAND_DISPLAY, #110)"
@@ -196,31 +209,77 @@ run = "tu probe \"$(cat /tmp/tu-probe)\" env"
 expect_stdout = '^\{"names":\[\],"probe":"env"\}$'
 
 [[step]]
-name = "probe: the home, other homes and /root cannot be read"
+name = "probe: the person's file is not in the home the unit sees (ProtectHome=tmpfs)"
 run = "tu probe \"$(cat /tmp/tu-probe)\" home"
-expect_stdout = '^\{"file":"(ENOENT|EACCES)","home":("EACCES"|\[\]),"probe":"home","root":("EACCES"|\[\])\}$'
+expect_stdout = '^\{"file":"ENOENT","home":"EACCES","probe":"home","root":"EACCES"\}$'
 
 [[step]]
-name = "probe: session processes are not visible and taskd cannot be signalled"
+name = "probe: session processes are not in the unit's PID namespace and taskd cannot be signalled"
 run = "tu probe \"$(cat /tmp/tu-probe)\" pids"
-expect_stdout = '^\{"kill_session":"ESRCH","kill_taskd":"ESRCH","probe":"pids","proc":\[[0-9,]*\],"session_root_bus":"(ENOENT|EACCES)","session_root_home":"(ENOENT|EACCES)"\}$'
+expect_stdout = '^\{"kill_session":"ESRCH","kill_taskd":"ESRCH","probe":"pids","proc":"EACCES","session_root_bus":"ENOENT","session_root_home":"ENOENT"\}$'
 
 [[step]]
-name = "probe: no cgroup.procs can be written"
+name = "probe: the cgroup file system is masked, so no cgroup.procs can be written"
 run = "tu probe \"$(cat /tmp/tu-probe)\" cgroup"
-expect_stdout = '^\{"list":"EACCES","probe":"cgroup","procs":"(EACCES|ENOENT)","user_procs":"(EACCES|ENOENT)"\}$'
+expect_stdout = '^\{"list":"EACCES","probe":"cgroup","procs":"EACCES","user_procs":"EACCES"\}$'
 
 [[step]]
-name = "probe: no device, terminal or shared memory of the person"
+name = "probe: no device or shared memory of the person exists in the unit; its terminals are masked"
 run = "tu probe \"$(cat /tmp/tu-probe)\" dev"
-expect_stdout = '^\{"/dev/hidraw0":"(ENOENT|EACCES)","/dev/input/event0":"(ENOENT|EACCES)","/dev/kmsg":"(ENOENT|EACCES)","/dev/kvm":"(ENOENT|EACCES)","/dev/pts/[0-9]+":"(ENOENT|EACCES)","/dev/sda":"(ENOENT|EACCES)","/dev/shm/atenia-secret":"(ENOENT|EACCES)","/dev/snd/controlC0":"(ENOENT|EACCES)","/dev/sr0":"(ENOENT|EACCES)","/dev/vda":"(ENOENT|EACCES)","/dev/video0":"(ENOENT|EACCES)","entries":("EACCES"|\[[^]]*\]),"probe":"dev","shm_entries":("EACCES"|\[\])\}$'
+expect_stdout = '^\{"/dev/hidraw0":"ENOENT","/dev/input/event0":"ENOENT","/dev/kmsg":"ENOENT","/dev/kvm":"ENOENT","/dev/pts/[0-9]+":"EACCES","/dev/sda":"ENOENT","/dev/shm/atenia-secret":"ENOENT","/dev/snd/controlC0":"ENOENT","/dev/sr0":"ENOENT","/dev/vda":"ENOENT","/dev/video0":"ENOENT","entries":"EACCES","probe":"dev","shm_entries":"EACCES"\}$'
 
 # The live ISO has no /media (Arch's filesystem package does not ship it), so
 # taskd leaves it out of TemporaryFileSystem= and the probe finds nothing.
 [[step]]
-name = "probe: no core dump, journal, mail, /srv, /opt, /mnt or /media"
+name = "probe: no core dump, journal, mail or /media exists in the unit"
 run = "tu probe \"$(cat /tmp/tu-probe)\" system"
-expect_stdout = '^\{"coredump":"(ENOENT|EACCES)","journal":"(ENOENT|EACCES)","mail":"(ENOENT|EACCES)","media":("EACCES"|"ENOENT"|\[\]),"mnt":("EACCES"|\[\]),"opt":("EACCES"|\[\]),"probe":"system","srv":("EACCES"|\[\]),"var":("EACCES"|\[\])\}$'
+expect_stdout = '^\{"coredump":"ENOENT","journal":"ENOENT","mail":"ENOENT","media":"ENOENT","mnt":"EACCES","opt":"EACCES","probe":"system","srv":"EACCES","var":"EACCES"\}$'
+
+# ADR-0004 (Confirmation): "/dev lists only null, zero, full, random,
+# urandom, tty and their symbolic links". systemd's PrivateDevices= also
+# binds /dev/ptmx, which opens nothing while /dev/pts is masked; the step
+# lists /dev exactly and opens /dev/ptmx as root in the unit's mount
+# namespace. The host's own /dev/shm still holds the secret.
+[[step]]
+name = "seen from the host: the unit's /dev, with an empty /dev/shm and masked terminals"
+run = '''id=$(cat /tmp/tu-probe)
+pid=$(systemctl --machine=live@.host --user show -P MainPID "atenia-agent-$id.service")
+r=/proc/$pid/root
+find "$r/dev" -mindepth 1 -printf '%y %P\n' | LC_ALL=C sort | paste -sd' '
+stat -c %a "$r/dev/pts" "$r/dev/mqueue" "$r/dev/hugepages" | paste -sd' '
+findmnt -N "$pid" -rno FSTYPE,OPTIONS --mountpoint /dev/shm | cut -d, -f1
+test -s /dev/shm/atenia-secret && echo "host secret there"
+nsenter -t "$pid" -m -- sh -c ': <>/dev/ptmx && echo "ptmx opened"' 2>/dev/null || echo "ptmx refused"'''
+expect_stdout = '^c full c null c ptmx c random c tty c urandom c zero d char d hugepages d mqueue d pts d shm l char/1:3 l char/1:5 l char/1:7 l char/1:8 l char/1:9 l char/5:0 l char/5:2 l core l fd l log l stderr l stdin l stdout\n0 0 0\ntmpfs rw\nhost secret there\nptmx refused$'
+
+[[step]]
+name = "seen from the host: one process in the unit's PID namespace; empty home, /root and system directories; a private /var/tmp"
+run = '''id=$(cat /tmp/tu-probe)
+pid=$(systemctl --machine=live@.host --user show -P MainPID "atenia-agent-$id.service")
+r=/proc/$pid/root
+touch /var/tmp/atenia-host-marker
+ls "$r/proc" | grep -E '^[0-9]+$' | paste -sd' '
+for d in home root var var/tmp srv opt mnt run run/user tmp; do printf '%s=[%s] ' "$d" "$(ls -A "$r/$d" | paste -sd,)"; done; echo
+for m in /home /root /var /srv /opt /mnt /run /tmp; do printf '%s=%s ' "$m" "$(findmnt -N "$pid" -rno FSTYPE,OPTIONS --mountpoint "$m" | tail -1 | cut -d, -f1)"; done; echo
+test -d /media || echo "no /media on the host"'''
+expect_stdout = '^1\nhome=\[\] root=\[\] var=\[tmp\] var/tmp=\[\] srv=\[\] opt=\[\] mnt=\[\] run=\[user\] run/user=\[\] tmp=\[\] \n/home=tmpfs ro /root=tmpfs ro /var=tmpfs ro /srv=tmpfs ro /opt=tmpfs ro /mnt=tmpfs ro /run=tmpfs rw /tmp=tmpfs rw \nno /media on the host$'
+
+# ProtectControlGroups= (ADR-0004, "Cgroup file system"; THREAT_MODEL R23):
+# its documentation says it is not supported in per-user instances. On the
+# pinned systemd a user unit with =strict gets its own cgroup namespace and a
+# read-only cgroup file system, so taskd adds it under the mask. The agent
+# unit's cgroup namespace is rooted at its own cgroup.
+[[step]]
+name = "ProtectControlGroups=strict is honoured in the user manager, and the agent unit has its own cgroup namespace"
+run = '''printf '%s\n' '#!/bin/sh' 'cat /proc/self/cgroup' 'awk '"'"'$5=="/sys/fs/cgroup" {print $6}'"'"' /proc/self/mountinfo | tail -1 | cut -d, -f1' '(echo $$ >/sys/fs/cgroup/cgroup.procs) 2>&1 | sed "s/.*: //"' >/tmp/tu-pcg
+chmod 0755 /tmp/tu-pcg
+runuser -u live -- env XDG_RUNTIME_DIR=/run/user/1100 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1100/bus \
+  systemd-run --user --quiet --pipe --wait -p ProtectControlGroups=strict /tmp/tu-pcg
+id=$(cat /tmp/tu-probe)
+pid=$(systemctl --machine=live@.host --user show -P MainPID "atenia-agent-$id.service")
+nsenter -t "$pid" -C -- cat "/proc/$pid/cgroup"
+stat -c %a "/proc/$pid/root/sys/fs/cgroup"'''
+expect_stdout = '^0::/\nro\nRead-only file system\n0::/\n0$'
 
 [[step]]
 name = "probe: no io_uring, no user namespace, nothing outside /usr, nothing writable"

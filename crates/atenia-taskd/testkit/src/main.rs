@@ -162,15 +162,19 @@ fn probe_home(home_file: &str) {
 }
 
 fn probe_pids(uid: u64, session: i32, taskd: i32) {
-    let mut own: Vec<u64> = std::fs::read_dir("/proc").map_or_else(
-        |_| Vec::new(),
-        |rd| {
-            rd.filter_map(Result::ok)
+    // The PIDs in /proc, or the error: an unreadable /proc (the launcher's
+    // Landlock domain) is not an empty one.
+    let own = match std::fs::read_dir("/proc") {
+        Ok(rd) => {
+            let mut pids: Vec<u64> = rd
+                .filter_map(Result::ok)
                 .filter_map(|e| e.file_name().to_str()?.parse().ok())
-                .collect()
-        },
-    );
-    own.sort_unstable();
+                .collect();
+            pids.sort_unstable();
+            json!(pids)
+        }
+        Err(e) => json!(errno::<()>(&Err(e))),
+    };
     let kill = |pid: i32| match rustix::process::Pid::from_raw(pid) {
         Some(p) => rustix_errno(rustix::process::test_kill_process(p)),
         None => "EINVAL".to_owned(),
