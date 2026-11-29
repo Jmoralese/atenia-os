@@ -17,7 +17,8 @@
 //!   before the body is read, and a body that grows past it is cut off and
 //!   refused (`too_large`). The whole fetch, redirects included, has a time
 //!   limit (default [`DEFAULT_TIMEOUT`], at most [`MAX_TIMEOUT`], below the
-//!   manifest's 60 s); response heads are limited to [`MAX_HEAD_BYTES`].
+//!   manifest's 60 s); response heads are bounded by [`MAX_HEAD_BYTES`]
+//!   (see there for how exactly).
 //!   Compressed bodies are not decoded (`identity` is asked for; anything
 //!   else is refused as `content_encoding`), so nothing can expand past the
 //!   limit.
@@ -65,8 +66,15 @@ pub const MAX_REDIRECTS: usize = 5;
 /// The longest URL accepted.
 pub const MAX_URL_BYTES: usize = 8192;
 
-/// The largest response head (status line and headers) read, from the
-/// server or from the proxy.
+/// The bound on a response head (status line and headers).
+///
+/// The proxy's answer to `CONNECT` is refused once more than this has been
+/// read without its end (reads are 512 bytes, so at most 512 bytes past
+/// it). For the server's head it is hyper's `max_buf_size`, which hyper
+/// checks only between reads: one read can take the buffer past it, so a
+/// head somewhat larger (80 KiB was seen) can still parse. A head of twice
+/// this size or more is refused (`http_error`); `tests/web_adversarial.rs`
+/// holds it to that.
 pub const MAX_HEAD_BYTES: usize = 64 * 1024;
 
 /// The `User-Agent` of every request.
@@ -195,11 +203,27 @@ impl Url {
         if host.is_empty() {
             return Err(bad("no host"));
         }
-        let port = match authority.port_u16() {
-            Some(0) => return Err(bad("port 0")),
-            Some(p) => p,
-            None if authority.as_str().ends_with(':') => return Err(bad("empty port")),
-            None => 443,
+        // The port is read from the text after the host, not from
+        // `Authority::port_u16`, which is `None` both for no port and for
+        // one that does not fit in 16 bits: an out-of-range port must be
+        // refused, never replaced by 443.
+        let port = match authority
+            .as_str()
+            .strip_prefix(authority.host())
+            .ok_or_else(|| bad("no host"))?
+        {
+            "" => 443,
+            ":" => return Err(bad("empty port")),
+            after => match after.strip_prefix(':') {
+                Some(digits) if digits.bytes().all(|b| b.is_ascii_digit()) => {
+                    match digits.parse::<u16>() {
+                        Ok(0) => return Err(bad("port 0")),
+                        Ok(p) => p,
+                        Err(_) => return Err(bad("the port is not a number from 1 to 65535")),
+                    }
+                }
+                _ => return Err(bad("the port is not a number from 1 to 65535")),
+            },
         };
         let path_and_query = uri
             .path_and_query()
@@ -268,20 +292,40 @@ impl Url {
     ///
     /// As [`Url::parse`] for the result.
     pub fn resolve(&self, location: &str) -> Result<Self, WebError> {
-        if location.contains("://") {
+        if has_scheme(location) {
             return Self::parse(location);
         }
         if let Some(rest) = location.strip_prefix("//") {
             return Self::parse(&format!("https://{rest}"));
+        }
+        if location.is_empty() || location.starts_with('#') {
+            // The same document; the fragment is never sent.
+            return Ok(self.clone());
         }
         let origin = format!("https://{}", self.host_header());
         if location.starts_with('/') {
             return Self::parse(&format!("{origin}{location}"));
         }
         let path = self.path_and_query.split('?').next().unwrap_or("/");
+        if location.starts_with('?') {
+            return Self::parse(&format!("{origin}{path}{location}"));
+        }
         let dir = path.rsplit_once('/').map_or("", |(d, _)| d);
         Self::parse(&format!("{origin}{dir}/{location}"))
     }
+}
+
+/// Whether `reference` begins with a scheme (RFC 3986, section 3.1: a
+/// letter, then letters, digits, `+`, `-` or `.`, then `:`, all before
+/// the first `/`, `?` or `#`). Only then is it an absolute URL; a `://` in
+/// its path or query does not make it one (section 4.2).
+fn has_scheme(reference: &str) -> bool {
+    let first = reference.split(['/', '?', '#']).next().unwrap_or_default();
+    first.split_once(':').is_some_and(|(scheme, _)| {
+        let mut chars = scheme.chars();
+        chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+            && chars.all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    })
 }
 
 impl std::fmt::Display for Url {
@@ -722,6 +766,10 @@ mod tests {
             ("https:///x", "invalid_url"),
             ("https://exa mple.org/", "invalid_url"),
             ("https://example.org:0/", "invalid_url"),
+            ("https://example.org:/", "invalid_url"),
+            ("https://example.org:65536/", "invalid_url"),
+            ("https://example.org:99999/", "invalid_url"),
+            ("https://[2001:db8::1]:70000/", "invalid_url"),
             ("https://example.org\n/", "invalid_url"),
             ("", "invalid_url"),
         ] {
@@ -762,6 +810,31 @@ mod tests {
         assert!(!u.same_origin(&u.resolve("https://a.example/z").unwrap()));
         assert!(matches!(
             u.resolve("http://a.example:8443/z"),
+            Err(WebError::NotHttps(_))
+        ));
+        // A "://" in the path or query does not make a reference absolute.
+        for (location, resolved) in [
+            (
+                "/z?next=https://b.example/",
+                "https://a.example:8443/z?next=https://b.example/",
+            ),
+            (
+                "z/https://b.example/",
+                "https://a.example:8443/x/z/https://b.example/",
+            ),
+            ("?r=1", "https://a.example:8443/x/y?r=1"),
+            ("#top", "https://a.example:8443/x/y?q"),
+            ("", "https://a.example:8443/x/y?q"),
+        ] {
+            assert_eq!(
+                u.resolve(location).unwrap().to_string(),
+                resolved,
+                "{location:?}"
+            );
+        }
+        // A scheme, even without "//", is absolute.
+        assert!(matches!(
+            u.resolve("javascript:alert(1)"),
             Err(WebError::NotHttps(_))
         ));
     }

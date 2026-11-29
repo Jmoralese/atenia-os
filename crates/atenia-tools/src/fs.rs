@@ -309,11 +309,15 @@ fn open_regular(gp: &GrantPath) -> Result<(OwnedFd, rustix::fs::Stat), Outcome> 
 }
 
 /// `bytes` as text when they are UTF-8. When the read stopped inside a
-/// character (`cut`), the incomplete character is left for the next read.
+/// character (`cut`), the incomplete character is left for the next read,
+/// unless nothing would be left to return: a read smaller than the first
+/// character returns its bytes as base64, so paging always moves forward.
 fn as_text(mut bytes: Vec<u8>, cut: bool) -> (String, &'static str, usize) {
     match std::str::from_utf8(&bytes) {
         Ok(_) => {}
-        Err(e) if cut && e.error_len().is_none() => bytes.truncate(e.valid_up_to()),
+        Err(e) if cut && e.error_len().is_none() && e.valid_up_to() > 0 => {
+            bytes.truncate(e.valid_up_to());
+        }
         Err(_) => {
             let n = bytes.len();
             return (
@@ -889,6 +893,11 @@ mod tests {
         assert_eq!(
             as_text(b"caf\xc3".to_vec(), true),
             ("caf".to_owned(), "utf8", 3)
+        );
+        // A cut before the first character ends: base64, never zero bytes.
+        assert_eq!(
+            as_text(b"\xf0\x9f".to_vec(), true),
+            ("8J8=".to_owned(), "base64", 2)
         );
         // Not at a cut: invalid bytes are base64.
         assert_eq!(as_text(b"caf\xc3".to_vec(), false).1, "base64");

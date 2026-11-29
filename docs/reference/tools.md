@@ -29,7 +29,7 @@ What every result shares:
 | Action | Effect | Journal | Pointers | Does |
 |---|---|---|---|---|
 | `list` | `read_only` | no | `/path` read | The entries of a directory (at most 5000), with type, size and link target. |
-| `read` | `read_only` | no | `/path` read | Up to 512 KiB (default 256 KiB) of a regular file from `offset`; UTF-8 as is, other bytes as base64. |
+| `read` | `read_only` | no | `/path` read | Up to 512 KiB (default 256 KiB) of a regular file from `offset`; UTF-8 as is, other bytes as base64. A read that ends inside a character leaves it for the next read; one smaller than its first character returns those bytes as base64, so paging always moves on. |
 | `search` | `read_only` | no | `/path` read | Files below a directory by name (`name`, case-insensitive substring) and content (`text`, bytes); at most 1000 results, 100 000 entries, depth 64, 1 MiB a file and 64 MiB in all. |
 | `write` | `reversible_if_undo` | yes | `/path` write | Replaces the content of an existing regular file, in place (same inode). At most 1 MiB. |
 | `create` | `reversible_if_undo` | yes | `/path` create | A new file (optionally with content) or directory; never replaces and never creates parents. |
@@ -67,6 +67,14 @@ Each success reports `changed`, the paths and what happened to them. The
 tool keeps no journal itself: taskd copies the paths capd's `journal_paths`
 names before it forwards the call (T022).
 
+**Limit: single-path actions go through mounts (issue #169).** Only the
+recursive walks refuse another mount. A `read`, `write`, `create`, `move`
+or `delete` of one path goes through a mount below the grant root, such as
+a USB drive or a FUSE file system the person has there: bubblewrap binds a
+grant with the mounts below it, and the tool, which is not told the grant
+root, cannot tell them from the mounts the toolhost made. Threat model C36
+puts this check on taskd, which does not make it yet (issues #161, #163).
+
 **Limit: no move into another directory in a sandbox (issue #167).** On
 the live ISO, a `move` from one directory to another fails in the tool's
 sandbox with `EXDEV`. A rename within one directory works. Landlock
@@ -100,8 +108,8 @@ namespace (only a loopback), and no `/var`, so no pacman database
 | `fetch` | `egress` | `proxy` | `GET` of an `https://` URL; the status, and the body when it is text. |
 
 - **HTTPS only.** Any other scheme is refused before anything is sent
-  (`not_https`); so are URLs with user information or longer than 8 KiB
-  (`invalid_url`). TLS is rustls with the system's CA certificates, which
+  (`not_https`); so are URLs with user information, a port outside 1 to
+  65535 or longer than 8 KiB (`invalid_url`). TLS is rustls with the system's CA certificates, which
   the sandbox binds read-only; the name is always checked (`tls_error`).
 - **Only through the egress proxy.** The tool connects only to the proxy
   `HTTPS_PROXY` names, which must be on the loopback (the sandbox's
@@ -113,8 +121,10 @@ namespace (only a loopback), and no `/var`, so no pacman database
 - **Limits.** `max_bytes` at most 512 KiB (default 256 KiB): a
   `Content-Length` above it is refused before the body is read, and a body
   that grows past it is cut off (`too_large`). `timeout_s` at most 50
-  (default 30) for the whole fetch (`timeout`). Response heads at most
-  64 KiB. Bodies are asked for and accepted only as `identity`
+  (default 30) for the whole fetch (`timeout`). Response heads are bounded
+  at 64 KiB as hyper counts it, between reads: a head somewhat larger can
+  still parse, one of 128 KiB or more is refused (`http_error`). Bodies
+  are asked for and accepted only as `identity`
   (`content_encoding`), so nothing expands after the check.
 - **Redirects** are followed only to the same host and port, at most five.
   Any other is returned with `followed: false` and its `location`: fetching
@@ -129,12 +139,14 @@ namespace (only a loopback), and no `/var`, so no pacman database
 
 `cargo test -p atenia-tools` runs, outside a sandbox: traversal, link
 escapes (in every component, `/proc` magic links, a link swapped in during
-reads), hard links, special files, size limits and a tree comparison
+reads, on tmpfs only), hard links, special files, size limits and a tree comparison
 showing that each writing action changes only the paths it names
 (`tests/fs.rs`); the declared effect, journal and pointers of every action,
 and capd's class of each with and without undo (`tests/reversibility.rs`);
 the web tool against a local HTTPS server and CONNECT proxy from
 `atenia-tools-testkit`, with a CA made at test time (`tests/web.rs`); and
 the three programs against the toolhost's own MCP client
-(`tests/protocol.rs`). The VM scenario `tests/vm/scenarios/tools.toml` runs
+(`tests/protocol.rs`); and the cases an attacker or a careless model would
+try, races during writes and recursive deletes on tmpfs among them
+(`tests/fs_adversarial.rs`, `tests/web_adversarial.rs`). The VM scenario `tests/vm/scenarios/tools.toml` runs
 them in their real sandboxes behind capd and the egress proxy.

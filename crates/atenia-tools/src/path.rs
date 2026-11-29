@@ -27,11 +27,20 @@
 //! itself: in a tool sandbox `openat2` fails with `ENOSYS`, because the
 //! seccomp profile cannot see the mode inside its argument structure
 //! (ADR-0018). `RESOLVE_BENEATH` adds nothing once `..` is refused by text.
-//! `RESOLVE_NO_XDEV` is not applied to the walk: inside a tool sandbox every
-//! grant root and every mask is a mount the toolhost made, and a tool cannot
-//! mount anything (seccomp, no capabilities). The recursive operations
-//! ([`crate::fs`] search and delete, [`crate::sys`] disk usage) do refuse
-//! to enter another mount below the directory they start from.
+//! **Mounts: a residual.** `RESOLVE_NO_XDEV` is not applied to the walk, so
+//! a single-path `read`, `write`, `create`, `move` or `delete` does go
+//! through a mount below the grant root. The tool cannot tell such a mount
+//! from the ones its path must cross: in a tool sandbox `/`, every grant
+//! root and every mask are mounts the toolhost made, the tool is not told
+//! which path is the grant root, and bubblewrap binds a grant recursively,
+//! so a mount the person has below it (a USB drive, a FUSE file system) is
+//! in the view too (VM scenario `tools`, task C). A tool cannot mount
+//! anything itself (seccomp, no capabilities). Threat model C36 puts
+//! "never through a mount" on taskd, which does not do it yet (issues #161,
+//! #163); closing it in the tool needs a decision the ADRs do not make
+//! (issue #169). The recursive operations ([`crate::fs`] search and delete,
+//! [`crate::sys`] disk usage) do refuse to enter another mount below the
+//! directory they start from.
 
 use std::ffi::{OsStr, OsString};
 use std::os::fd::{AsFd, OwnedFd};

@@ -353,7 +353,7 @@ fn the_request_is_one_plain_get_with_nothing_extra() {
 #[test]
 fn a_response_head_larger_than_the_limit_is_an_error_not_a_crash() {
     let w = World::new();
-    // src/web.rs: "response heads are limited to MAX_HEAD_BYTES" (64 KiB).
+    // src/web.rs: response heads are bounded by MAX_HEAD_BYTES (64 KiB).
     const { assert!(MAX_HEAD_BYTES == 64 * 1024) };
     let o = w.get("/huge-head/8");
     assert_eq!(ok(&o)["status"], 200, "a head of 8 KiB is fine");

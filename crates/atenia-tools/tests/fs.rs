@@ -30,9 +30,35 @@ struct Tree {
     outside: PathBuf,
 }
 
+/// `TMPFS_MAGIC` (`linux/magic.h`).
+const TMPFS_MAGIC: i64 = 0x0102_1994;
+
+/// Where the race test builds its tree: a tmpfs, never a disk.
+///
+/// On 2026-11-29 the WSL2 kernel raised an ext4 error while races on links
+/// ran on the dev container's disk, aborted the journal and remounted the
+/// whole file system read-only (`tests/fs_adversarial.rs`). A test must
+/// never be able to damage the developer's disk, so races run on tmpfs
+/// only, and say they are skipped where there is none.
+const RACE_DIR: &str = "/dev/shm";
+
 impl Tree {
     fn new() -> Self {
-        let tmp = tempfile::tempdir().unwrap();
+        Self::in_dir(tempfile::tempdir().unwrap())
+    }
+
+    /// A tree on tmpfs for a race test, or `None` (it prints that the test
+    /// is skipped) when [`RACE_DIR`] is not a tmpfs.
+    fn on_tmpfs() -> Option<Self> {
+        let is_tmpfs = rustix::fs::statfs(RACE_DIR).is_ok_and(|s| s.f_type == TMPFS_MAGIC);
+        if !is_tmpfs {
+            eprintln!("SKIPPED: {RACE_DIR} is not a tmpfs, and races never run on a disk");
+            return None;
+        }
+        Some(Self::in_dir(tempfile::tempdir_in(RACE_DIR).unwrap()))
+    }
+
+    fn in_dir(tmp: tempfile::TempDir) -> Self {
         // The walk refuses links in every component, so the base itself
         // must have none (on some systems /tmp is a link).
         let base = fs::canonicalize(tmp.path()).unwrap();
@@ -331,7 +357,10 @@ fn a_link_swapped_into_a_component_during_reads_is_never_followed() {
     // file) and `grant/l` (a link to the outside, holding a file of the same
     // name); another reads `grant/d/f.txt` again and again. Every read must
     // return the harmless content or fail; none may return the secret.
-    let t = Tree::new();
+    // On tmpfs only (see RACE_DIR).
+    let Some(t) = Tree::on_tmpfs() else {
+        return;
+    };
     fs::create_dir(t.grant.join("d")).unwrap();
     fs::write(t.grant.join("d/f.txt"), "harmless").unwrap();
     fs::write(t.outside.join("f.txt"), "secret").unwrap();
