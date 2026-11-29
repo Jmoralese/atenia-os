@@ -42,6 +42,7 @@ use atenia_taskd::exec::units::UnitNames;
 use atenia_taskd::id::IdGenerator;
 use atenia_taskd::store::{NewTask, Store};
 use common::{Bus, Home, code};
+use futures_util::StreamExt;
 use zbus::object_server::SignalEmitter;
 use zbus::proxy::CacheProperties;
 use zbus::{Connection, ObjectServer, OwnedObjectPath, OwnedVariant};
@@ -78,6 +79,11 @@ struct ManagerState {
     refuse_prefixes: Vec<String>,
     /// How long every stop job takes, besides the leftovers' delay.
     stop_delay: Option<Duration>,
+    /// How long `StartTransientUnit` takes for a unit whose name starts with
+    /// one of these, before it creates the unit.
+    start_delays: Vec<(String, Duration)>,
+    /// Every `StartTransientUnit` as it arrives, before any delay.
+    starting: Vec<String>,
     /// `MainPID` of every service.
     main_pid: u32,
     /// What `GetUnitByPIDFD` answers.
@@ -105,6 +111,16 @@ enum PidfdAnswer {
 
 type Shared = Arc<Mutex<ManagerState>>;
 
+/// The errors of the stand-in, named as systemd names them.
+#[derive(Debug, zbus::DBusError)]
+#[zbus(prefix = "org.freedesktop.systemd1")]
+enum ManagerError {
+    #[zbus(error)]
+    ZBus(zbus::Error),
+    /// `StopUnit` of a unit that is not loaded.
+    NoSuchUnit(String),
+}
+
 struct MockManager(Shared);
 
 impl MockManager {
@@ -129,6 +145,17 @@ impl MockManager {
         #[zbus(object_server)] server: &ObjectServer,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
     ) -> zbus::fdo::Result<OwnedObjectPath> {
+        let delay = {
+            let mut s = self.0.lock().unwrap();
+            s.starting.push(name.clone());
+            s.start_delays
+                .iter()
+                .find(|(p, _)| name.starts_with(p.as_str()))
+                .map(|(_, d)| *d)
+        };
+        if let Some(delay) = delay {
+            tokio::time::sleep(delay).await;
+        }
         {
             let mut s = self.0.lock().unwrap();
             if s.refuse_starts || s.refuse_prefixes.iter().any(|p| name.starts_with(p)) {
@@ -188,10 +215,13 @@ impl MockManager {
         _mode: String,
         #[zbus(object_server)] server: &ObjectServer,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
-    ) -> zbus::fdo::Result<OwnedObjectPath> {
+    ) -> Result<OwnedObjectPath, ManagerError> {
         let ended: Vec<String> = {
             let mut s = self.0.lock().unwrap();
             s.stopped.push(name.clone());
+            if !s.units.contains_key(&name) && !s.leftovers.contains(&name) {
+                return Err(ManagerError::NoSuchUnit(format!("Unit {name} not loaded.")));
+            }
             let names: Vec<String> = s
                 .units
                 .iter()
@@ -1096,6 +1126,7 @@ async fn every_property_has_the_name_and_type_systemd_documents() {
             ("PrivateTmp", "b"),
             ("TemporaryFileSystem", "a(ss)"),
             ("InaccessiblePaths", "as"),
+            ("ProtectControlGroupsEx", "s"),
             ("PrivateDevices", "b"),
             ("PrivatePIDs", "s"),
             ("ProtectKernelTunables", "b"),
@@ -1197,4 +1228,219 @@ async fn leftover_tools_and_egress_units_are_stopped_and_final_tasks_stay_final(
     // taskd serves and runs new tasks.
     let (_, fresh) = create(&conn, "after").await;
     assert_eq!(fresh.state().await.unwrap(), "planning");
+}
+
+// ---------------------------------------------------------------------
+// A final task has no running units (fix round 1 of T013)
+
+/// Whether the stand-in has `unit` loaded and active.
+fn active(systemd: &Systemd, unit: &str) -> bool {
+    systemd
+        .lock()
+        .units
+        .get(unit)
+        .is_some_and(|u| u.active == "active")
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_that_floods_the_trace_to_its_limit_loses_its_units() {
+    let bus = Bus::start();
+    let systemd = Systemd::start(&bus).await;
+    let home = Home::new();
+    let config = Config {
+        trace_limit_bytes: atenia_taskd::config::MIN_TRACE_LIMIT_BYTES,
+        ..planning(600)
+    };
+    let _taskd = taskd(&home, &bus, config).await;
+    let conn = bus.connect().await;
+    let (id, task) = create(&conn, "flood").await;
+    let names = UnitNames::of(&id);
+    let agent = systemd.agent(&names.agent).await;
+    let _: Dict = agent.call("Hello", &(1_u32,)).await.unwrap();
+
+    // A compromised agent sends notes until the trace limit fails the task
+    // (C40, ADR-0015 §7).
+    let note = format!(
+        r#"{{"schema":"atenia.trace/note/1","text":"{}"}}"#,
+        "x".repeat(4096)
+    );
+    for _ in 0..64 {
+        let sent: Result<(), _> = agent.call("Note", &("note", note.as_str())).await;
+        if sent.is_err() || task.state().await.unwrap() == "failed" {
+            break;
+        }
+    }
+    assert_eq!(reaches(&task, TaskState::Failed).await, "trace_limit");
+
+    // The task ended on paper and in fact: its slice is stopped, no unit of
+    // it is left, and the person's view shows none.
+    systemd.stopped(&names.slice).await;
+    assert!(!active(&systemd, &names.agent));
+    assert!(!active(&systemd, &names.slice));
+    assert!(task.units().await.unwrap().is_empty());
+    channel_closes(&agent).await;
+    // The end of the units does not replace the reason.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(task.state().await.unwrap(), "failed");
+    assert_eq!(task.state_reason().await.unwrap(), "trace_limit");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_as_soon_as_the_task_plans_leaves_no_unit_and_no_agent() {
+    let bus = Bus::start();
+    let systemd = Systemd::start(&bus).await;
+    // The slice takes a while to be created, as on a busy user manager.
+    systemd.lock().start_delays = vec![("app-atenia-task-".into(), Duration::from_millis(500))];
+    let home = Home::new();
+    let _taskd = taskd(&home, &bus, planning(600)).await;
+    let conn = bus.connect().await;
+
+    // A client that follows TaskStateChanged (the shell) cancels the task
+    // the moment it is planning: between the transition and the units.
+    let mut changes = tasks(&conn)
+        .await
+        .receive_task_state_changed()
+        .await
+        .unwrap();
+    let creator = {
+        let conn = conn.clone();
+        tokio::spawn(async move {
+            tasks(&conn)
+                .await
+                .create("cancel me at once", &Dict::new())
+                .await
+        })
+    };
+    let id: TaskId = loop {
+        let signal = tokio::time::timeout(Duration::from_secs(10), changes.next())
+            .await
+            .expect("a TaskStateChanged")
+            .unwrap();
+        let args = signal.args().unwrap();
+        if args.new_state == "planning" {
+            break args.task_id.parse().unwrap();
+        }
+    };
+    let proxy = task(&conn, &id).await;
+    proxy.cancel().await.unwrap();
+    assert_eq!(proxy.state().await.unwrap(), "cancelled");
+    assert_eq!(proxy.state_reason().await.unwrap(), "cancelled");
+    // Create still answers with the task.
+    let (_, created) = creator.await.unwrap().unwrap();
+    assert_eq!(created, id.as_str());
+
+    // No agent service was created, and no unit of the task is left: it
+    // got either nothing or a slice that was stopped at once.
+    let names = UnitNames::of(&id);
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let started = systemd.lock().started.clone();
+    assert!(!started.contains(&names.agent), "{started:?}");
+    assert!(!systemd.lock().channels.contains_key(&names.agent));
+    if started.contains(&names.slice) {
+        assert!(systemd.lock().stopped.contains(&names.slice));
+    }
+    assert!(!active(&systemd, &names.slice));
+    assert_eq!(proxy.state().await.unwrap(), "cancelled");
+    assert_eq!(proxy.state_reason().await.unwrap(), "cancelled");
+    assert!(proxy.units().await.unwrap().is_empty());
+}
+
+/// Creates a task whose `StartTransientUnit` of the unit named with
+/// `prefix` takes 500 ms, and cancels it while that call is under way.
+/// Returns the task, its proxy, the stand-in and how long Cancel took.
+async fn cancel_while_starting(
+    bus: &Bus,
+    home: &Home,
+    prefix: &str,
+) -> (TaskId, Task1Proxy<'static>, Systemd, Duration, Running) {
+    let systemd = Systemd::start(bus).await;
+    systemd.lock().start_delays = vec![(prefix.into(), Duration::from_millis(500))];
+    let running = taskd(home, bus, planning(600)).await;
+    let conn = bus.connect().await;
+    let creator = {
+        let conn = conn.clone();
+        tokio::spawn(async move { create(&conn, "cancel me while my units start").await })
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let unit = loop {
+        if let Some(unit) = systemd
+            .lock()
+            .starting
+            .iter()
+            .find(|n| n.starts_with(prefix))
+            .cloned()
+        {
+            break unit;
+        }
+        assert!(Instant::now() < deadline, "no {prefix}* unit was asked for");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    let id = atenia_taskd::exec::units::task_of_unit(&unit).unwrap();
+    let proxy = task(&conn, &id).await;
+    let started = Instant::now();
+    proxy.cancel().await.unwrap();
+    let took = started.elapsed();
+    assert_eq!(proxy.state().await.unwrap(), "cancelled");
+    assert_eq!(proxy.state_reason().await.unwrap(), "cancelled");
+    let (created, _) = creator.await.unwrap();
+    assert_eq!(created, id);
+    (id, proxy, systemd, took, running)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_while_the_slice_is_created_stops_it_and_creates_no_agent() {
+    let bus = Bus::start();
+    let home = Home::new();
+    let (id, proxy, systemd, took, _taskd) =
+        cancel_while_starting(&bus, &home, "app-atenia-task-").await;
+    let names = UnitNames::of(&id);
+    // Cancel waited for the slice's StartTransientUnit and stopped the
+    // slice it created; the agent service was never asked for.
+    assert!(took >= Duration::from_millis(300), "Cancel took {took:?}");
+    assert_eq!(systemd.lock().started, std::slice::from_ref(&names.slice));
+    assert!(systemd.lock().stopped.contains(&names.slice));
+    assert!(!active(&systemd, &names.slice));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(!systemd.lock().starting.contains(&names.agent));
+    assert_eq!(proxy.state_reason().await.unwrap(), "cancelled");
+    assert!(proxy.units().await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cancel_while_the_agent_service_is_created_returns_once_it_is_stopped() {
+    let bus = Bus::start();
+    let home = Home::new();
+    let (id, proxy, systemd, took, _taskd) =
+        cancel_while_starting(&bus, &home, "atenia-agent-").await;
+    let names = UnitNames::of(&id);
+    // Cancel returned only after the agent service existed and was stopped
+    // with its slice.
+    assert!(took >= Duration::from_millis(300), "Cancel took {took:?}");
+    assert_eq!(
+        systemd.lock().started,
+        [names.slice.clone(), names.agent.clone()]
+    );
+    assert!(systemd.lock().stopped.contains(&names.slice));
+    assert!(!active(&systemd, &names.agent));
+    assert!(!active(&systemd, &names.slice));
+    // The agent's channel is closed, or closes, without a Hello answered.
+    let fd = systemd.lock().channels.remove(&names.agent).unwrap();
+    if let Ok(conn) = zbus::connection::Builder::unix_stream(UnixStream::from(fd))
+        .p2p()
+        .build()
+        .await
+    {
+        let agent = zbus::Proxy::new_owned(
+            conn,
+            "org.atenia.TaskRuntime1",
+            "/org/atenia/TaskRuntime1",
+            "org.atenia.TaskRuntime1",
+        )
+        .await
+        .unwrap();
+        channel_closes(&agent).await;
+    }
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(proxy.state_reason().await.unwrap(), "cancelled");
+    assert!(proxy.units().await.unwrap().is_empty());
 }

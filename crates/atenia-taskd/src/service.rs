@@ -282,7 +282,12 @@ impl Taskd {
             "task created"
         );
         self.export_task(&task.id).await?;
-        self.start_planning(&id, 0).await?;
+        match self.start_planning(&id, 0).await {
+            // A client that saw the new object cancelled the task before it
+            // could plan: it exists, cancelled.
+            Err(Error::IllegalTransition(_)) => {}
+            started => started?,
+        }
         Ok(id)
     }
 
@@ -290,18 +295,28 @@ impl Taskd {
     /// units, when taskd has task execution. `resume_seq` is the last trace
     /// event of a resumed task, else 0. Units that cannot be started fail the
     /// task with the reason of the failure.
+    ///
+    /// The units are claimed before the transition, so a Cancel that comes
+    /// at any point after it stops them, or keeps them from being created
+    /// ([`Executor::claim`]).
     async fn start_planning(&self, id: &TaskId, resume_seq: u64) -> Result<(), Error> {
         let Some(exec) = self.executor() else {
             return Ok(());
         };
+        let Some(claim) = exec.claim(id) else {
+            return Err(Error::IllegalTransition(
+                "the task's units are already being started".to_owned(),
+            ));
+        };
         self.transition(id, TaskState::Planning, None).await?;
         let record = self.task(id).await?;
-        if let Err(e) = exec.start(&record, resume_seq).await {
+        if let Err(e) = exec.start(claim, &record, resume_seq).await {
+            let Some(reason) = e.reason() else {
+                tracing::info!(atenia_task = %id, "task ended while its units were being started");
+                return Ok(());
+            };
             tracing::warn!(atenia_task = %id, error = %e, "task units not started");
-            if let Err(e) = self
-                .transition(id, TaskState::Failed, Some(e.reason()))
-                .await
-            {
+            if let Err(e) = self.transition(id, TaskState::Failed, Some(reason)).await {
                 tracing::warn!(atenia_task = %id, error = %e, "task not failed");
             }
         }
@@ -396,7 +411,7 @@ impl Taskd {
     /// Returns [`Error::IllegalTransition`] for a final task.
     pub async fn cancel(&self, id: &TaskId) -> Result<(), Error> {
         if let Some(exec) = self.executor() {
-            exec.stop(id).await;
+            exec.cancel(id).await;
         }
         self.transition(id, TaskState::Cancelled, Some(Code::Cancelled))
             .await
@@ -668,6 +683,10 @@ impl Taskd {
     /// Publishes a transition: `TaskStateChanged`, the task's changed
     /// properties, the counts, the trace events and the withdrawn decisions.
     /// Failures to signal are logged; the change is stored either way.
+    ///
+    /// Every transition passes here, so this is where a task that became
+    /// final has its units stopped (ADR-0004, ADR-0015 §7): a final task has
+    /// no running units, however it ended.
     async fn published(&self, t: &Transition, reason: Option<Code>) {
         tracing::info!(
             atenia_task = %t.task,
@@ -677,6 +696,11 @@ impl Taskd {
             withdrawn = t.withdrawn.len(),
             "task state changed"
         );
+        if t.to.is_final()
+            && let Some(exec) = self.executor()
+        {
+            exec.end(&t.task).await;
+        }
         let Some(conn) = self.conn() else {
             return;
         };

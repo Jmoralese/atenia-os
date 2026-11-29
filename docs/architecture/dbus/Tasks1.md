@@ -15,7 +15,11 @@ ADR-0004): `Create` returns with the task `planning` in its own slice
 `app-atenia-task-<id>.slice` and agent service `atenia-agent-<id>.service`,
 under the planning limits of `taskd.toml` ([configuration
 reference](../../reference/configuration.md#taskdtoml)); `Units` names them
-while they run. `Cancel` stops the slice. When the agent service ends, its
+while they run. `Cancel` stops the slice and returns once it has stopped,
+also when it comes while the units are still being created (none is created
+after it). A task that ends any other way, such as the trace limit
+(`failed`, `trace_limit`), has its slice stopped too: a final task has no
+running units. When the agent service ends, its
 systemd result decides the end: `timeout` (`RuntimeMaxSec=` reached) is
 `timed_out` with reason `wall_time_exceeded`, `oom-kill` is `failed` with
 `oom`, and an exit status gives only the reasons an agent may report

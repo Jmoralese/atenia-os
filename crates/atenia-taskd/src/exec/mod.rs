@@ -10,9 +10,17 @@
 //! confirms with `GetUnitByPIDFD` that the service's main process is in the
 //! expected unit, watches the service until it ends, and maps how it ended
 //! to the task's state ([`outcome`]): `RuntimeMaxSec=` reached is
-//! `timed_out`. Cancelling stops the slice, and with it every process of the
-//! task. When taskd starts, it stops every task unit left from before,
-//! because none has a channel to it ([`Executor::reconcile`]).
+//! `timed_out`. When taskd starts, it stops every task unit left from
+//! before, because none has a channel to it ([`Executor::reconcile`]).
+//!
+//! **A final task has no running units.** Whatever moves a task to a final
+//! state (Cancel, the trace limit, the end of its units, and any later
+//! route) goes through `Taskd`'s one publication point, which stops the
+//! task's slice ([`Executor::end`]); Cancel stops it first and waits
+//! ([`Executor::cancel`]). A task's units are claimed ([`Executor::claim`])
+//! before the task moves to `planning`, so a stop that comes while they are
+//! being created always finds them: creating them and stopping them take the
+//! same per-task lock, and no unit is created for a task that has ended.
 //!
 //! What this version does not start: the tools and egress services of
 //! ADR-0004. They need an issued grant (the decision flow) and the toolhost,
@@ -24,7 +32,7 @@ pub mod runtime;
 pub mod systemd;
 pub mod units;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -58,6 +66,9 @@ const JOB_TIMEOUT: Duration = Duration::from_secs(60);
 /// it.
 const POLL: Duration = Duration::from_secs(5);
 
+/// Ended jobs [`Jobs`] keeps for a waiter that has not asked yet.
+const EARLY_JOBS: usize = 256;
+
 /// Why a task's units could not be started. The task then fails with the
 /// reason [`StartError::reason`] gives.
 #[derive(Debug, thiserror::Error)]
@@ -71,28 +82,130 @@ pub enum StartError {
     /// The task has no wall time left.
     #[error("no wall time left in the budget")]
     NoWallTime,
+    /// The task ended (it was cancelled, or reached a final state another
+    /// way) while its units were being created; what was created is
+    /// stopped.
+    #[error("the task ended while its units were being started")]
+    Ended,
 }
 
 impl StartError {
-    /// The task's state reason for this failure.
+    /// The reason the task fails with; `None` for [`StartError::Ended`],
+    /// whose task already has its final state.
     #[must_use]
-    pub const fn reason(&self) -> Code {
+    pub const fn reason(&self) -> Option<Code> {
         match self {
-            Self::Manager(_) => Code::Unavailable,
-            Self::Channel(_) => Code::Internal,
-            Self::NoWallTime => Code::WallTimeExceeded,
+            Self::Manager(_) => Some(Code::Unavailable),
+            Self::Channel(_) => Some(Code::Internal),
+            Self::NoWallTime => Some(Code::WallTimeExceeded),
+            Self::Ended => None,
         }
     }
 }
 
-/// One started agent service.
+/// The units of one task, from its claim ([`Executor::claim`]) until they
+/// end.
 #[derive(Debug)]
 struct Run {
     names: UnitNames,
-    /// Set by [`Executor::stop`]: the person cancelled, so the end of the
-    /// units is not the agent's outcome.
-    cancelled: AtomicBool,
+    /// Set once taskd has ended the task (Cancel, or any other move to a
+    /// final state): the end of the units is not the agent's outcome, and
+    /// no unit of the task is created any more.
+    ending: AtomicBool,
+    /// Held while the task's units are created, and taken by every stop, so
+    /// that a stop comes either before the check of `ending` that precedes
+    /// each `StartTransientUnit` or after the units exist.
+    creating: tokio::sync::Mutex<()>,
     session: Arc<Session>,
+}
+
+/// The right to start one task's units, taken before the task moves to
+/// `planning` ([`Executor::claim`]) and given to [`Executor::start`].
+/// Dropping it unused gives it up.
+#[derive(Debug)]
+pub struct Claim {
+    exec: Weak<Executor>,
+    id: TaskId,
+    run: Option<Arc<Run>>,
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        if let (Some(run), Some(exec)) = (self.run.take(), self.exec.upgrade()) {
+            exec.release(&self.id, &run);
+        }
+    }
+}
+
+/// The ends of the user manager's jobs (`JobRemoved`), read from one
+/// subscription that lives as long as the executor and is read without
+/// pause, so that no stop or start ever depends on subscribing at the time
+/// and no unread stream holds the connection's queue.
+///
+/// A job can end before its caller has the reply that names it; such an end
+/// is kept (the last [`EARLY_JOBS`]) until the caller asks.
+#[derive(Debug, Default)]
+struct Jobs(Mutex<JobsState>);
+
+#[derive(Debug, Default)]
+struct JobsState {
+    /// The subscription ended (the connection is gone).
+    closed: bool,
+    waiting: HashMap<OwnedObjectPath, oneshot::Sender<String>>,
+    early: VecDeque<(OwnedObjectPath, String)>,
+}
+
+impl Jobs {
+    fn state(&self) -> std::sync::MutexGuard<'_, JobsState> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Job `job` ended with `result`.
+    fn removed(&self, job: OwnedObjectPath, result: String) {
+        let mut s = self.state();
+        if let Some(waiter) = s.waiting.remove(&job) {
+            let _ = waiter.send(result);
+            return;
+        }
+        if s.early.len() == EARLY_JOBS {
+            s.early.pop_front();
+        }
+        s.early.push_back((job, result));
+    }
+
+    /// The subscription ended: nobody waits any more.
+    fn close(&self) {
+        let mut s = self.state();
+        s.closed = true;
+        s.waiting.clear();
+        s.early.clear();
+    }
+
+    /// Waits up to `timeout` for `job` to end and returns its result
+    /// (`done`, `canceled`, `failed`, ...); `None` if it did not end in
+    /// time or the subscription is gone.
+    async fn wait(&self, job: &OwnedObjectPath, timeout: Duration) -> Option<String> {
+        let ended = {
+            let mut s = self.state();
+            if let Some(i) = s.early.iter().position(|(j, _)| j == job) {
+                return s.early.remove(i).map(|(_, result)| result);
+            }
+            if s.closed {
+                return None;
+            }
+            let (tx, rx) = oneshot::channel();
+            s.waiting.insert(job.clone(), tx);
+            rx
+        };
+        let result = tokio::time::timeout(timeout, ended).await;
+        self.state().waiting.remove(job);
+        result.ok()?.ok()
+    }
+}
+
+/// Whether `e` is the manager's answer for a unit it has not loaded.
+fn no_such_unit(e: &zbus::Error) -> bool {
+    matches!(e, zbus::Error::MethodError(name, ..) if name.as_str() == "org.freedesktop.systemd1.NoSuchUnit")
 }
 
 /// Starts, watches and stops the units of tasks. See the [module
@@ -103,6 +216,7 @@ pub struct Executor {
     taskd: Weak<Taskd>,
     conn: Connection,
     manager: ManagerProxy<'static>,
+    jobs: Arc<Jobs>,
     planning: PlanningLimits,
     runs: Mutex<HashMap<TaskId, Arc<Run>>>,
 }
@@ -115,8 +229,9 @@ impl Executor {
     ///
     /// # Errors
     ///
-    /// Returns an error if the bus cannot be asked, or the manager refuses
-    /// to send this client its signals.
+    /// Returns an error if the bus cannot be asked, the manager's job
+    /// signals cannot be subscribed to, or the manager refuses to send this
+    /// client its signals.
     pub async fn connect(
         conn: &Connection,
         taskd: Weak<Taskd>,
@@ -130,12 +245,25 @@ impl Executor {
             .cache_properties(CacheProperties::No)
             .build()
             .await?;
+        let mut removed = manager.receive_job_removed().await?;
         manager.subscribe().await?;
+        let jobs = Arc::new(Jobs::default());
+        let feed = Arc::clone(&jobs);
+        tokio::spawn(async move {
+            while let Some(signal) = removed.next().await {
+                if let Ok(args) = signal.args() {
+                    feed.removed(args.job, args.result);
+                }
+            }
+            tracing::warn!("the user manager's job signals ended");
+            feed.close();
+        });
         Ok(Some(Arc::new_cyclic(|me| Self {
             me: me.clone(),
             taskd,
             conn: conn.clone(),
             manager,
+            jobs,
             planning,
             runs: Mutex::new(HashMap::new()),
         })))
@@ -145,8 +273,16 @@ impl Executor {
         self.runs.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Whether task `id` has units that this taskd started and that have not
-    /// ended yet.
+    /// Forgets `run` as task `id`'s units, if it still is.
+    fn release(&self, id: &TaskId, run: &Arc<Run>) {
+        let mut runs = self.runs();
+        if runs.get(id).is_some_and(|r| Arc::ptr_eq(r, run)) {
+            runs.remove(id);
+        }
+    }
+
+    /// Whether task `id` has units that this taskd claimed or started and
+    /// that have not ended yet.
     #[must_use]
     pub fn is_running(&self, id: &TaskId) -> bool {
         self.runs().contains_key(id)
@@ -162,8 +298,6 @@ impl Executor {
     /// Returns an error if the units cannot be listed; a unit that cannot be
     /// stopped is logged.
     pub async fn reconcile(&self) -> zbus::Result<Vec<TaskId>> {
-        // Subscribed before the first stop, so no JobRemoved is missed.
-        let mut removed = self.manager.receive_job_removed().await?;
         let rows = self
             .manager
             .list_units_by_patterns(&[], &units::UNIT_PATTERNS)
@@ -195,59 +329,77 @@ impl Executor {
         // would otherwise ask for units whose names are still taken by the
         // stopping ones, and an agent that ignores SIGTERM keeps its unit
         // for TimeoutStopSec=.
-        let waited = tokio::time::timeout(JOB_TIMEOUT, async {
-            while !jobs.is_empty() {
-                let Some(signal) = removed.next().await else {
-                    return;
-                };
-                if let Ok(args) = signal.args() {
-                    jobs.retain(|j| args.job != *j);
-                }
+        let deadline = Instant::now() + JOB_TIMEOUT;
+        let mut left = 0_usize;
+        for job in &jobs {
+            let time = deadline.saturating_duration_since(Instant::now());
+            if self.jobs.wait(job, time).await.is_none() {
+                left += 1;
             }
-        })
-        .await;
-        if waited.is_err() {
-            tracing::warn!(
-                left = jobs.len(),
-                "task units left from before did not stop in time"
-            );
+        }
+        if left > 0 {
+            tracing::warn!(left, "task units left from before did not stop in time");
         }
         Ok(tasks)
     }
 
+    /// Claims the units of task `id`, before the task moves to `planning`
+    /// or `running`: from now on a stop of the task ([`Executor::cancel`],
+    /// [`Executor::end`]) applies to them even before they exist. `None`
+    /// when the task's units are already claimed or running.
+    #[must_use]
+    pub fn claim(&self, id: &TaskId) -> Option<Claim> {
+        let mut runs = self.runs();
+        if runs.contains_key(id) {
+            return None;
+        }
+        let run = Arc::new(Run {
+            names: UnitNames::of(id),
+            ending: AtomicBool::new(false),
+            creating: tokio::sync::Mutex::new(()),
+            session: Arc::new(Session::default()),
+        });
+        runs.insert(id.clone(), Arc::clone(&run));
+        Some(Claim {
+            exec: Weak::clone(&self.me),
+            id: id.clone(),
+            run: Some(run),
+        })
+    }
+
     /// Starts the units of the task in `record`, which is `planning` or
-    /// `running`, and watches them until they end. `resume_seq` is the last
-    /// trace event of a resumed task, else 0. On success the task's `Units`
-    /// name the slice and the agent service.
+    /// `running` and was claimed with `claim`, and watches them until they
+    /// end. `resume_seq` is the last trace event of a resumed task, else 0.
+    /// On success the task's `Units` name the slice and the agent service.
     ///
     /// # Errors
     ///
     /// Returns a [`StartError`]; then no unit of the task is left running.
-    pub async fn start(&self, record: &TaskRecord, resume_seq: u64) -> Result<(), StartError> {
+    pub async fn start(
+        &self,
+        mut claim: Claim,
+        record: &TaskRecord,
+        resume_seq: u64,
+    ) -> Result<(), StartError> {
         let id = &record.task.id;
+        let Some(run) = claim.run.take() else {
+            return Err(StartError::Ended);
+        };
         let limits = match (&record.task.budget, record.task.state) {
             (Some(budget), TaskState::Running) => {
                 Limits::from_budget(budget, record.task.usage.wall_seconds)
-                    .ok_or(StartError::NoWallTime)?
             }
-            _ => self.planning.limits(),
+            _ => Some(self.planning.limits()),
         };
-        let names = UnitNames::of(id);
-        let session = Arc::new(Session::default());
-        let run = Arc::new(Run {
-            names: names.clone(),
-            cancelled: AtomicBool::new(false),
-            session: Arc::clone(&session),
-        });
-        self.runs().insert(id.clone(), Arc::clone(&run));
-        match self.launch(record, resume_seq, &limits, &run).await {
-            Ok(()) => Ok(()),
-            Err(e) => {
-                self.runs().remove(id);
-                let _ = self.manager.stop_unit(&names.slice, "replace").await;
-                Err(e)
-            }
+        let started = match limits {
+            Some(limits) => self.launch(record, resume_seq, &limits, &run).await,
+            None => Err(StartError::NoWallTime),
+        };
+        if started.is_err() {
+            self.release(id, &run);
+            self.stop_slice(&run.names.slice).await;
         }
+        started
     }
 
     async fn launch(
@@ -263,7 +415,6 @@ impl Executor {
         let theirs = OwnedFd::from(theirs);
 
         // Subscribe before starting, so that no signal is missed.
-        let mut jobs = self.manager.receive_job_removed().await?;
         let props = PropertiesProxy::builder(&self.conn)
             .destination(systemd::BUS_NAME)
             .path(systemd::unit_path(&names.agent))
@@ -272,28 +423,7 @@ impl Executor {
             .await?;
         let changes = props.receive_properties_changed().await?;
 
-        let slice = units::slice_properties(&id, limits);
-        self.manager
-            .start_transient_unit(
-                &names.slice,
-                "fail",
-                &systemd::wire_properties(&slice, theirs.as_fd()),
-                &[],
-            )
-            .await?;
-        let hidden = units::hidden_system_dirs(|d| std::path::Path::new(d).is_dir());
-        let agent = units::agent_properties(&id, names, limits, &hidden);
-        let job = self
-            .manager
-            .start_transient_unit(
-                &names.agent,
-                "fail",
-                &systemd::wire_properties(&agent, theirs.as_fd()),
-                &[],
-            )
-            .await?;
-        // The manager holds its own copies now; taskd keeps only its end.
-        drop(theirs);
+        let job = self.create_units(&id, run, limits, theirs).await?;
         tracing::info!(
             atenia_task = %id,
             slice = %names.slice,
@@ -345,13 +475,17 @@ impl Executor {
         let watched = Arc::clone(run);
         tokio::spawn(async move {
             let started = Instant::now();
-            let end = me.watch(&watched, &job, &mut jobs, changes).await;
+            let end = me.watch(&watched, &job, changes).await;
             drop(end_tx);
             me.ended(&id, &watched, end, counts_wall.then(|| started.elapsed()))
                 .await;
         });
 
-        if let Some(taskd) = self.taskd.upgrade() {
+        // A task that ended since the units were created keeps no units in
+        // its record; its stop stops them.
+        if !run.ending.load(Ordering::SeqCst)
+            && let Some(taskd) = self.taskd.upgrade()
+        {
             let units = TaskUnits {
                 slice: Some(names.slice.clone()),
                 agent: Some(names.agent.clone()),
@@ -361,12 +495,51 @@ impl Executor {
                 tracing::warn!(atenia_task = %record.task.id, error = %e, "units not recorded");
             }
         }
-        // A cancel that came while the units were being created stopped
-        // nothing; stop them now.
-        if run.cancelled.load(Ordering::SeqCst) {
-            let _ = self.manager.stop_unit(&names.slice, "replace").await;
-        }
         Ok(())
+    }
+
+    /// Creates task `id`'s slice and then its agent service, with `channel`
+    /// as the agent's standard input and output, and returns the agent's
+    /// start job. Under the run's lock, and never for a task that has ended:
+    /// a stop either comes before a check here or finds the units created.
+    async fn create_units(
+        &self,
+        id: &TaskId,
+        run: &Run,
+        limits: &Limits,
+        channel: OwnedFd,
+    ) -> Result<OwnedObjectPath, StartError> {
+        let names = &run.names;
+        let slice = units::slice_properties(id, limits);
+        let hidden = units::hidden_system_dirs(|d| std::path::Path::new(d).is_dir());
+        let agent = units::agent_properties(id, names, limits, &hidden);
+        let _creating = run.creating.lock().await;
+        if run.ending.load(Ordering::SeqCst) {
+            return Err(StartError::Ended);
+        }
+        self.manager
+            .start_transient_unit(
+                &names.slice,
+                "fail",
+                &systemd::wire_properties(&slice, channel.as_fd()),
+                &[],
+            )
+            .await?;
+        if run.ending.load(Ordering::SeqCst) {
+            return Err(StartError::Ended);
+        }
+        let job = self
+            .manager
+            .start_transient_unit(
+                &names.agent,
+                "fail",
+                &systemd::wire_properties(&agent, channel.as_fd()),
+                &[],
+            )
+            .await?;
+        // The manager holds its own copies now; taskd keeps only its end,
+        // and `channel` is closed here.
+        Ok(job)
     }
 
     /// Waits for the agent service's start job, confirms its main process,
@@ -376,29 +549,17 @@ impl Executor {
         &self,
         run: &Run,
         job: &OwnedObjectPath,
-        jobs: &mut systemd::JobRemovedStream,
         mut changes: zbus::fdo::PropertiesChangedStream,
     ) -> Option<End> {
         let agent = &run.names.agent;
-        let waited = tokio::time::timeout(JOB_TIMEOUT, async {
-            while let Some(signal) = jobs.next().await {
-                if let Ok(args) = signal.args()
-                    && args.job == *job
-                {
-                    return Some(args.result);
-                }
-            }
-            None
-        })
-        .await;
-        match waited {
-            Ok(Some(result)) if result == "done" => self.confirm(agent).await,
-            Ok(Some(result)) => {
+        match self.jobs.wait(job, JOB_TIMEOUT).await {
+            Some(result) if result == "done" => self.confirm(agent).await,
+            Some(result) => {
                 tracing::warn!(unit = %agent, %result, "agent service did not start");
             }
-            Ok(None) | Err(_) => {
+            None => {
                 tracing::warn!(unit = %agent, "no end of the agent's start job; stopping it");
-                let _ = self.manager.stop_unit(&run.names.slice, "replace").await;
+                self.stop_slice(&run.names.slice).await;
             }
         }
         let path = systemd::unit_path(agent);
@@ -470,7 +631,7 @@ impl Executor {
             Ok((_, unit, _)) => {
                 tracing::error!(expected = %agent, found = %unit, "agent process is in another unit");
                 if let Some(slice) = units::task_of_unit(agent).map(|t| UnitNames::of(&t).slice) {
-                    let _ = self.manager.stop_unit(&slice, "replace").await;
+                    self.stop_slice(&slice).await;
                 }
             }
             Err(e) => tracing::debug!(unit = %agent, error = %e, "main process not confirmed"),
@@ -478,11 +639,11 @@ impl Executor {
     }
 
     /// The units of task `id` ended with `end`: stops the slice and moves the
-    /// task to its outcome, unless the person cancelled it.
-    async fn ended(&self, id: &TaskId, run: &Run, end: Option<End>, active: Option<Duration>) {
-        self.runs().remove(id);
-        let _ = self.manager.stop_unit(&run.names.slice, "replace").await;
-        if run.cancelled.load(Ordering::SeqCst) {
+    /// task to its outcome, unless taskd had already ended the task.
+    async fn ended(&self, id: &TaskId, run: &Arc<Run>, end: Option<End>, active: Option<Duration>) {
+        self.release(id, run);
+        self.stop_slice(&run.names.slice).await;
+        if run.ending.load(Ordering::SeqCst) {
             return;
         }
         let Some(taskd) = self.taskd.upgrade() else {
@@ -513,34 +674,133 @@ impl Executor {
         }
     }
 
+    /// Asks the manager to stop `slice`, and with it every unit and process
+    /// in it, without waiting; returns the stop job if the slice is loaded.
+    async fn stop_slice(&self, slice: &str) -> Option<OwnedObjectPath> {
+        match self.manager.stop_unit(slice, "replace").await {
+            Ok(job) => Some(job),
+            Err(e) if no_such_unit(&e) => None,
+            Err(e) => {
+                tracing::warn!(slice = %slice, error = %e, "slice not stopped");
+                None
+            }
+        }
+    }
+
     /// Stops the units of task `id` because the person cancelled it, and
-    /// waits until the user manager has stopped them. Returns whether the
-    /// task had units.
-    pub async fn stop(&self, id: &TaskId) -> bool {
+    /// waits until the user manager has stopped them; units still being
+    /// created are stopped once their `StartTransientUnit` returns, and no
+    /// other one is created. Returns whether the task had units, created or
+    /// claimed.
+    pub async fn cancel(&self, id: &TaskId) -> bool {
+        self.halt(id, true).await
+    }
+
+    /// Stops the units of task `id`, which taskd has moved to a final state,
+    /// without waiting: for a task that did not end by its units ending (the
+    /// trace limit, for example), they would otherwise run until
+    /// `RuntimeMaxSec=`. The task keeps the state and reason it ended with.
+    pub async fn end(&self, id: &TaskId) {
+        self.halt(id, false).await;
+    }
+
+    async fn halt(&self, id: &TaskId, wait: bool) -> bool {
         let Some(run) = self.runs().get(id).cloned() else {
             return false;
         };
-        run.cancelled.store(true, Ordering::SeqCst);
-        let Ok(mut jobs) = self.manager.receive_job_removed().await else {
+        let first = !run.ending.swap(true, Ordering::SeqCst);
+        if !first && !wait {
+            // Already stopped by whoever ended the task first.
+            return true;
+        }
+        // After this, either the units exist or none will be created.
+        drop(run.creating.lock().await);
+        let Some(job) = self.stop_slice(&run.names.slice).await else {
+            tracing::info!(atenia_task = %id, "the task ended before its units were created");
             return true;
         };
-        match self.manager.stop_unit(&run.names.slice, "replace").await {
-            Ok(job) => {
-                let waited = tokio::time::timeout(JOB_TIMEOUT, async {
-                    while let Some(signal) = jobs.next().await {
-                        if signal.args().is_ok_and(|a| a.job == job) {
-                            return;
-                        }
-                    }
-                })
-                .await;
-                if waited.is_err() {
-                    tracing::warn!(atenia_task = %id, "the task's slice did not stop in time");
-                }
-            }
-            Err(e) => tracing::warn!(atenia_task = %id, error = %e, "slice not stopped"),
+        if wait && self.jobs.wait(&job, JOB_TIMEOUT).await.is_none() {
+            tracing::warn!(atenia_task = %id, "the task's slice did not stop in time");
         }
-        tracing::info!(atenia_task = %id, slice = %run.names.slice, "task units stopped");
+        tracing::info!(atenia_task = %id, slice = %run.names.slice, cancel = wait, "task units stopped");
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn job(n: u32) -> OwnedObjectPath {
+        OwnedObjectPath::try_from(format!("/org/freedesktop/systemd1/job/{n}")).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_job_that_ended_before_its_waiter_asked_is_found() {
+        let jobs = Jobs::default();
+        jobs.removed(job(1), "done".into());
+        jobs.removed(job(2), "canceled".into());
+        assert_eq!(
+            jobs.wait(&job(2), Duration::ZERO).await.as_deref(),
+            Some("canceled")
+        );
+        assert_eq!(
+            jobs.wait(&job(1), Duration::ZERO).await.as_deref(),
+            Some("done")
+        );
+        // Each end is handed out once.
+        assert_eq!(jobs.wait(&job(1), Duration::ZERO).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_waiter_gets_the_end_that_comes_later() {
+        let jobs = Arc::new(Jobs::default());
+        let feed = Arc::clone(&jobs);
+        let waiter = tokio::spawn(async move { jobs.wait(&job(7), Duration::from_secs(10)).await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        feed.removed(job(6), "done".into());
+        feed.removed(job(7), "failed".into());
+        assert_eq!(waiter.await.unwrap().as_deref(), Some("failed"));
+        assert!(feed.state().waiting.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_job_that_does_not_end_times_out_and_leaves_no_waiter() {
+        let jobs = Jobs::default();
+        assert_eq!(jobs.wait(&job(3), Duration::from_millis(20)).await, None);
+        assert!(jobs.state().waiting.is_empty());
+    }
+
+    #[tokio::test]
+    async fn without_the_subscription_nobody_waits() {
+        let jobs = Arc::new(Jobs::default());
+        let feed = Arc::clone(&jobs);
+        let waiter = tokio::spawn({
+            let jobs = Arc::clone(&jobs);
+            async move { jobs.wait(&job(4), Duration::from_secs(60)).await }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        feed.close();
+        assert_eq!(waiter.await.unwrap(), None);
+        // Later waits return at once.
+        let started = Instant::now();
+        assert_eq!(jobs.wait(&job(5), Duration::from_secs(60)).await, None);
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[tokio::test]
+    async fn only_the_last_early_ends_are_kept() {
+        let jobs = Jobs::default();
+        for n in 0..u32::try_from(EARLY_JOBS).unwrap() + 10 {
+            jobs.removed(job(n), "done".into());
+        }
+        assert_eq!(jobs.state().early.len(), EARLY_JOBS);
+        assert_eq!(jobs.wait(&job(0), Duration::ZERO).await, None);
+        assert_eq!(
+            jobs.wait(&job(u32::try_from(EARLY_JOBS).unwrap() + 9), Duration::ZERO)
+                .await
+                .as_deref(),
+            Some("done")
+        );
     }
 }
