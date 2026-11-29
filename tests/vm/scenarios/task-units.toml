@@ -116,6 +116,17 @@ run = '''id=$(cat /tmp/tu-probe)
 systemctl --machine=live@.host --user status --no-pager "app-atenia-task-$id.slice" | sed "s/$id/ID/g" | tee /dev/stderr | grep -E '^ +(Tasks|Memory|CPU):' | sed -E 's/^ +//; s/^(Tasks): [0-9]+/\1: N/; s/^(Memory): [0-9.]+[BKMG]/\1: N/; s/, (available|peak): [^,)]*//g; s/^(CPU): .*/\1/' '''
 expect_stdout = '^Tasks: N \(limit: 64\)\nMemory: N \(high: 921\.[56]M,? max: 1G\)\nCPU$'
 
+# What systemctl shows is the manager's view; the kernel enforces what is in
+# the slice's cgroup files. memory.high is rounded down to whole pages.
+[[step]]
+name = "the kernel holds the slice's limits in its cgroup, with the agent's process inside"
+run = '''id=$(cat /tmp/tu-probe)
+cg=/sys/fs/cgroup$(systemctl --machine=live@.host --user show -P ControlGroup "app-atenia-task-$id.slice")
+for f in memory.max memory.high cpu.max pids.max; do printf '%s=%s\n' "$f" "$(cat "$cg/$f")"; done
+pid=$(systemctl --machine=live@.host --user show -P MainPID "atenia-agent-$id.service")
+grep -qx "$pid" "$cg/atenia-agent-$id.service/cgroup.procs" && echo "agent in its cgroup"'''
+expect_stdout = '^memory\.max=1073741824\nmemory\.high=96636[0-9]{4}\ncpu\.max=100000 100000\npids\.max=64\nagent in its cgroup$'
+
 # systemctl show prints the empty allow-list of RestrictAddressFamilies= as
 # nothing and SystemCallErrorNumber= as a number on systemd 262; the sockets
 # probe below shows that the empty list refuses every family.
@@ -228,13 +239,18 @@ expect_stdout = '^Overall exposure level for atenia-agent-ID\.service: [0-9.]+ [
 timeout_s = 60
 
 [[step]]
-name = "Cancel stops the slice: the task is cancelled and no unit of it is left"
+name = "Cancel stops the slice: the task is cancelled and no unit, process or cgroup of it is left"
 run = '''id=$(cat /tmp/tu-probe)
+pid=$(systemctl --machine=live@.host --user show -P MainPID "atenia-agent-$id.service")
+cg=/sys/fs/cgroup$(systemctl --machine=live@.host --user show -P ControlGroup "app-atenia-task-$id.slice")
+kill -0 "$pid" && test -d "$cg" && echo running
 tu call "$id" Cancel
 tu get "$id" State; tu get "$id" StateReason; tu get "$id" Units
 sleep 2
-systemctl --machine=live@.host --user list-units --all --no-legend "atenia-agent-$id.service" "app-atenia-task-$id.slice" | wc -l'''
-expect_stdout = '^s "cancelled"\ns "cancelled"\na\{ss\} 0\n0$'
+systemctl --machine=live@.host --user list-units --all --no-legend "atenia-agent-$id.service" "app-atenia-task-$id.slice" | wc -l
+kill -0 "$pid" 2>/dev/null || echo "process gone"
+test -e "$cg" || echo "cgroup gone"'''
+expect_stdout = '^running\ns "cancelled"\ns "cancelled"\na\{ss\} 0\n0\nprocess gone\ncgroup gone$'
 timeout_s = 60
 
 # --- part 2: smaller planning limits; timeout, OOM, TasksMax, exits ----------
@@ -258,8 +274,11 @@ tu call "$id" Resume
 systemctl --machine=live@.host --user show -P RuntimeMaxUSec "atenia-agent-$id.service"
 systemctl --machine=live@.host --user show -P MemoryMax -P TasksMax "app-atenia-task-$id.slice" | paste -sd' '
 tu wait "$id" timed_out 60
-journalctl -q --no-pager -o cat | grep -c "atenia-agent-$id.service: Failed with result 'timeout'"'''
-expect_stdout = '^8s\n(134217728 32|32 134217728)\ns "timed_out"\ns "wall_time_exceeded"\n1$'
+journalctl -q --no-pager -o cat | grep -c "atenia-agent-$id.service: Failed with result 'timeout'"
+tu get "$id" Units
+sleep 2
+systemctl --machine=live@.host --user list-units --all --no-legend "atenia-agent-$id.service" "app-atenia-task-$id.slice" | wc -l'''
+expect_stdout = '^8s\n(134217728 32|32 134217728)\ns "timed_out"\ns "wall_time_exceeded"\n1\na\{ss\} 0\n0$'
 timeout_s = 120
 
 [[step]]
@@ -270,19 +289,34 @@ run = '''printf '[planning]\nmemory_max_bytes = 134217728\ntasks_max = 32\nwall_
 systemctl --machine=live@.host --user restart atenia-taskd.service
 id=$(tu new "oom" oom)
 tu wait "$id" failed 110
-journalctl -q --no-pager -o cat | grep -c "atenia-agent-$id.service: Failed with result 'oom-kill'"'''
-expect_stdout = '^s "failed"\ns "oom"\n1$'
+journalctl -q --no-pager -o cat | grep -c "atenia-agent-$id.service: Failed with result 'oom-kill'"
+tu get "$id" Units'''
+expect_stdout = '^s "failed"\ns "oom"\n1\na\{ss\} 0$'
 timeout_s = 180
 
 [[step]]
-name = "TasksMax= of the slice stops a task from starting more threads"
-run = '''id=$(tu new "threads" threads)
+name = "TasksMax= of the slice stops a task from starting more threads; cancel ends every one"
+# With cpu_quota_percent = 25 for this task only: cpu.max shows that the
+# configured quota reaches the kernel. Whether the kernel holds a busy task
+# to it is not checked here (no test agent mode spins).
+run = '''printf '[planning]\nmemory_max_bytes = 134217728\ncpu_quota_percent = 25\ntasks_max = 32\nwall_seconds = 120\n' >/etc/atenia/taskd.toml
+systemctl --machine=live@.host --user restart atenia-taskd.service
+id=$(tu new "threads" threads)
 for _ in $(seq 30); do tu log "$id" | grep -q '"probe":"threads"' && break; sleep 1; done
 n=$(tu log "$id" | sed -n 's/^probe .*"started":\([0-9]*\).*/\1/p')
 [ -n "$n" ] && [ "$n" -gt 0 ] && [ "$n" -lt 32 ] && echo "limited ($n)"
-tu call "$id" Cancel; tu get "$id" State'''
-expect_stdout = '^limited \([0-9]+\)\ns "cancelled"$'
-timeout_s = 90
+cg=/sys/fs/cgroup$(systemctl --machine=live@.host --user show -P ControlGroup "app-atenia-task-$id.slice")
+printf 'cpu.max=%s\npids.max=%s\n' "$(cat "$cg/cpu.max")" "$(cat "$cg/pids.max")"
+pid=$(systemctl --machine=live@.host --user show -P MainPID "atenia-agent-$id.service")
+echo "threads $(ls "/proc/$pid/task" | wc -l)" | sed -E 's/ (2[0-9]|3[0-2])$/ many/'
+tu call "$id" Cancel; tu get "$id" State
+sleep 2
+kill -0 "$pid" 2>/dev/null || echo "process gone"
+test -e "$cg" || echo "cgroup gone"
+printf '[planning]\nmemory_max_bytes = 134217728\ntasks_max = 32\nwall_seconds = 120\n' >/etc/atenia/taskd.toml
+systemctl --machine=live@.host --user restart atenia-taskd.service'''
+expect_stdout = '^limited \([0-9]+\)\ncpu\.max=25000 100000\npids\.max=32\nthreads many\ns "cancelled"\nprocess gone\ncgroup gone$'
+timeout_s = 120
 
 [[step]]
 name = "an agent's exit status gives only reasons an agent may report (#49)"
