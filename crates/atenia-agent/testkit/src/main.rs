@@ -32,8 +32,8 @@
 //!    call, serves the same store, trace included.
 //!
 //! While the agent's first `Hello` is open it reads what the running unit
-//! has (properties, `/proc` status, namespaces, its view of `/home` and
-//! `/run`) and prints it. It prints one JSON line per step. It is a test
+//! has (properties, `/proc` status, namespaces, its view of `/home`, `/run`
+//! and `/run/user`) and prints it. It prints one JSON line per step. It is a test
 //! program and is installed only on test images.
 
 use std::collections::VecDeque;
@@ -489,6 +489,10 @@ async fn probe(unit: &str) -> Value {
         "own_namespace": own_ns,
         "home": entries(&pid, "/home"),
         "run": entries(&pid, "/run"),
+        // ProtectHome=tmpfs mounts an empty tmpfs on /run/user inside the
+        // empty /run, so /run shows that one directory; the person's
+        // runtime directory and its bus socket must not be below it.
+        "run_user": entries(&pid, "/run/user"),
     })
 }
 

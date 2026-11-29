@@ -16,8 +16,9 @@ outside `PATH`: only taskd starts it.
 
 Nothing but taskd. The agent unit has no network (`PrivateNetwork=yes`), may
 not create a socket of any kind (`RestrictAddressFamilies=none`), sees an
-empty home and an empty `/run`, and runs as PID 1 of its own process
-namespace. Its only channel is the socket taskd passes as its standard input
+empty home and an empty `/run` (with only the empty `/run/user` that
+`ProtectHome=tmpfs` mounts there, so no runtime directory and no bus
+socket), and runs as PID 1 of its own process namespace. Its only channel is the socket taskd passes as its standard input
 and output, on which it speaks the peer-to-peer D-Bus interface
 `org.atenia.TaskRuntime1`
 ([docs/architecture/dbus/internal.md](../architecture/dbus/internal.md)).

@@ -120,10 +120,13 @@ name = "the agent unit has no network, no socket families, no namespaces of its 
 run = "grep '\"step\":\"unit\"' /run/agent-vm/a.jsonl | grep -o '\"\\(PrivateNetwork\\|RestrictAddressFamilies\\|RestrictNamespaces\\|MemoryDenyWriteExecute\\|NoNewPrivileges\\|ProtectHome\\|ProtectSystem\\|PrivatePIDs\\|MemoryMax\\|TasksMax\\|RuntimeMaxUSec\\)\":\"[^\"]*\"' | sort | paste -sd' '"
 expect_stdout = '^"MemoryDenyWriteExecute":"yes" "MemoryMax":"268435456" "NoNewPrivileges":"yes" "PrivateNetwork":"yes" "PrivatePIDs":"yes" "ProtectHome":"tmpfs" "ProtectSystem":"strict" "RestrictAddressFamilies":"" "RestrictNamespaces":"yes" "RuntimeMaxUSec":"2min" "TasksMax":"32"$'
 
+# /run is the empty tmpfs of TemporaryFileSystem=/run with one entry, user:
+# ProtectHome=tmpfs mounts an empty tmpfs on /run/user, so the test account's
+# runtime directory (/run/user/1000, its bus socket) is not there.
 [[step]]
-name = "the running agent has no new privileges, a seccomp filter, PID 1 of its own PID namespace, its own network, mount and IPC namespaces, an empty home and an empty /run"
-run = "grep '\"step\":\"unit\"' /run/agent-vm/a.jsonl | grep -o '\"main_pid_found\":[a-z]*\\|\"no_new_privs\":\"[0-9]*\"\\|\"seccomp\":\"[0-9]*\"\\|\"ns_pid\":\"[0-9]* [0-9]*\"\\|\"\\(ipc\\|mnt\\|net\\|pid\\)\":[a-z]*\\|\"home\":\\[[^]]*\\]\\|\"run\":\\[[^]]*\\]' | sed 's/\"ns_pid\":\"[0-9]* /\"ns_pid\":\"* /' | paste -sd' '"
-expect_stdout = '^"home":\[\] "main_pid_found":true "no_new_privs":"1" "ns_pid":"\* 1" "ipc":true "mnt":true "net":true "pid":true "run":\[\] "seccomp":"2"$'
+name = "the running agent has no new privileges, a seccomp filter, PID 1 of its own PID namespace, its own network, mount and IPC namespaces, an empty home and a /run without the runtime directory"
+run = "grep '\"step\":\"unit\"' /run/agent-vm/a.jsonl | grep -o '\"main_pid_found\":[a-z]*\\|\"no_new_privs\":\"[0-9]*\"\\|\"seccomp\":\"[0-9]*\"\\|\"ns_pid\":\"[0-9]* [0-9]*\"\\|\"\\(ipc\\|mnt\\|net\\|pid\\)\":[a-z]*\\|\"home\":\\[[^]]*\\]\\|\"run\":\\[[^]]*\\]\\|\"run_user\":\\[[^]]*\\]' | sed 's/\"ns_pid\":\"[0-9]* /\"ns_pid\":\"* /' | paste -sd' '"
+expect_stdout = '^"home":\[\] "main_pid_found":true "no_new_privs":"1" "ns_pid":"\* 1" "ipc":true "mnt":true "net":true "pid":true "run":\["user"\] "run_user":\[\] "seccomp":"2"$'
 
 [[step]]
 name = "the packaged taskd, activated by the call, serves the trace: taskd's events for every model and tool call, the agent's notes, in order"
