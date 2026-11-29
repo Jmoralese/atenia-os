@@ -813,9 +813,15 @@ async fn no_property_of_a_task_or_a_decision_can_be_written() {
 /// Runs the binary in `home` and returns its exit status and log, failing
 /// the test if it is still running after 20 s.
 fn run_to_exit(home: &Home, bus: &Bus) -> (std::process::ExitStatus, String) {
+    run_to_exit_on(home, bus, &bus.address)
+}
+
+/// [`run_to_exit`] with `ATENIA_TASKD_BUS_ADDRESS` set to `address`.
+fn run_to_exit_on(home: &Home, bus: &Bus, address: &str) -> (std::process::ExitStatus, String) {
     let log = home.path().join("start.log");
     let mut child = home
         .command(bus)
+        .env("ATENIA_TASKD_BUS_ADDRESS", address)
         .env("ATENIA_LOG", "info")
         .stdout(Stdio::null())
         .stderr(std::fs::File::create(&log).unwrap())
@@ -916,4 +922,44 @@ async fn the_test_bus_address_is_refused_by_a_bus_that_accepts_only_external() {
         log.contains("ANONYMOUS rejected by the server"),
         "the log does not say why:\n{log}"
     );
+}
+
+/// The release binary takes `ATENIA_TASKD_BUS_ADDRESS` only for a socket in
+/// a directory of its own user with mode 0700 (issue #92): a TCP or abstract
+/// address, or the test bus once its directory is open to others, stops it
+/// before it serves, with the reason in the log.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_test_bus_address_must_be_a_private_socket() {
+    let bus = Bus::start();
+    let home = Home::new();
+    for (address, reason) in [
+        (
+            "tcp:host=127.0.0.1,port=1",
+            "not a single unix:path= address",
+        ),
+        (
+            "unix:abstract=atenia-taskd-test",
+            "not a single unix:path= address",
+        ),
+    ] {
+        let (status, log) = run_to_exit_on(&home, &bus, address);
+        assert!(!status.success(), "{address}: {status}\n{log}");
+        assert!(log.contains(reason), "{address}: {log}");
+    }
+
+    let socket = bus
+        .address
+        .strip_prefix("unix:path=")
+        .and_then(|rest| rest.split(',').next())
+        .expect("dbus-daemon listens on unix:path=");
+    let dir = Path::new(socket).parent().unwrap();
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let (status, log) = run_to_exit(&home, &bus);
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(!status.success(), "{status}\n{log}");
+    assert!(log.contains("with mode 0700"), "{log}");
+
+    // The same bus, private again, is served.
+    let taskd = Taskd::start(&home, &bus, "info").await;
+    drop(taskd);
 }
