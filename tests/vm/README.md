@@ -100,6 +100,7 @@ Every step has a `name` (unique), an optional `timeout_s`, and exactly one of:
 | `run = "<command>"` | Runs the command as root with `bash` in the guest; checks `expect_exit` (default `0`), and `expect_stdout` / `expect_stderr` if given. At most 2048 bytes. |
 | `screenshot = "<name>"` | Saves the screen as `screenshots/<name>.png` (QMP `screendump`). `compare` and `tolerance` are refused until T035 implements them. |
 | `copy_out = "/guest/path"` | Copies a guest file to `files/guest/path`. |
+| `keys = ["<chord>", ...]` | Presses keys on the guest's keyboard, chord after chord (QMP `send-key`, 150 ms apart). A chord is QEMU key codes (`qcode`) joined by `-`, as QEMU's `sendkey` writes them: `"a"`, `"shift-a"`, `"ret"`, `"tab"`, `"ctrl-alt-t"`. At most 256 chords of at most 4 keys; QEMU refuses an unknown code and the step fails. The keys go to whatever has the keyboard focus: check the effect with a `run` step. |
 | `reboot = true` | Saves the journal, then runs `systemctl reboot`. Follow it with a `wait_for` for the login. |
 | `poweroff = true` | Saves the journal, presses the ACPI power button and waits for QEMU to exit. Only as the last step. |
 
@@ -120,8 +121,8 @@ before any VM starts, so a typo cannot silently weaken a test.
 
 ## How it works
 
-* **QEMU** runs headless (`-display none` with a VGA device, so screenshots
-  work), q35, `-nodefaults`, KVM with `-cpu host` or TCG with `-cpu max`. An
+* **QEMU** runs headless (`-display none` with a `virtio-vga` device, so
+  screenshots work and the guest's compositor has a virtio-gpu output), q35, `-nodefaults`, KVM with `-cpu host` or TCG with `-cpu max`. An
   ISO is a read-only CD-ROM; a disk image is opened with `snapshot=on`, so the
   base image is never modified. The network is QEMU user networking with
   `restrict=on`: the guest gets an address by DHCP but cannot reach the host
@@ -140,7 +141,7 @@ before any VM starts, so a typo cannot silently weaken a test.
   directory and QEMU connects to both when it starts, the serial console and
   QMP, so no console output is lost before the harness is connected.
 * **Commands** (`run`, `copy_out`, the journal): the image must log root in
-  on `ttyS0` (a test image, [ADR-0014](../../docs/adr/0014-serial-autologin-test-images.md)).
+  on `ttyS0` (a test image, [ADR-0017](../../docs/adr/0017-live-medium-login.md)).
   Before the first command the harness sends one setup line that turns off
   echo, line editing, prompts and kernel messages on the console
   (`dmesg -n 1`; the boot messages before it are in `serial.log`). The line

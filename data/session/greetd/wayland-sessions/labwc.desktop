@@ -1,0 +1,13 @@
+# Seen by the greeter only: the greeter command puts
+# /usr/share/atenia/greetd/data first in XDG_DATA_DIRS, and ReGreet takes the
+# first session file of each name and skips the hidden ones. This hides the
+# plain labwc session that the labwc package installs in
+# /usr/share/wayland-sessions/, so "AtenIA OS" is the only session offered:
+# plain labwc starts without the AtenIA configuration and without
+# atenia-session.target. Nothing else reads this directory.
+[Desktop Entry]
+Type=Application
+Name=labwc
+Exec=labwc
+Hidden=true
+NoDisplay=true

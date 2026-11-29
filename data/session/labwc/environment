@@ -1,0 +1,8 @@
+# Vendor environment of the AtenIA OS session (labwc-config(5)), installed as
+# /usr/share/atenia/xdg/labwc/environment. One variable=value per line; an
+# environment file of the administrator (/etc/xdg/labwc/) or of the person
+# (~/.config/labwc/) is read after this one and overrides it.
+
+# The cursor theme the atenia-session package installs (adwaita-cursors).
+XCURSOR_THEME=Adwaita
+XCURSOR_SIZE=24

@@ -9,6 +9,10 @@
 # [Install] section, so the profile in Git holds no symlinks (a Windows
 # checkout cannot keep them).
 #
+# greetd.service is the display manager (its [Install] section makes it
+# display-manager.service, which graphical.target, the default target, wants):
+# it puts the graphical session on the first virtual console.
+#
 # The VM guest services start only in their own hypervisor: their units, and
 # the drop-ins in /etc/systemd/system/*.d/10-atenia-virt.conf, carry a
 # ConditionVirtualization= that systemd evaluates with the same detection as
@@ -27,4 +31,4 @@ When = PostTransaction
 Depends = systemd
 Depends = sh
 Depends = coreutils
-Exec = /bin/sh -c '/usr/bin/systemctl enable atenia-pacman-keyring.service systemd-networkd.service systemd-resolved.service systemd-timesyncd.service vboxservice.service vmtoolsd.service vmware-vmblock-fuse.service; status=$?; /usr/bin/rm -f -- /etc/pacman.d/hooks/zz-atenia-enable-units.hook; exit "$status"'
+Exec = /bin/sh -c '/usr/bin/systemctl enable atenia-pacman-keyring.service greetd.service systemd-networkd.service systemd-resolved.service systemd-timesyncd.service vboxservice.service vmtoolsd.service vmware-vmblock-fuse.service; status=$?; /usr/bin/rm -f -- /etc/pacman.d/hooks/zz-atenia-enable-units.hook; exit "$status"'

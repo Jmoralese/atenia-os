@@ -1,0 +1,8 @@
+#!/bin/sh
+# Vendor shutdown script of the AtenIA OS session (labwc-config(5)), installed
+# as /usr/share/atenia/xdg/labwc/shutdown. labwc runs it when it is about to
+# exit. Stopping graphical-session.target stops atenia-session.target
+# (BindsTo=) and every service that is PartOf= either, before the Wayland
+# socket goes away.
+
+systemctl --user stop graphical-session.target

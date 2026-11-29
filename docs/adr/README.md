@@ -23,9 +23,10 @@ is updated.
 | [0011](0011-reproducible-builds.md) | Pinned inputs: Arch Linux Archive date, pinned dev container, locked dependencies | accepted | 2026-11-28 |
 | [0012](0012-taint-model.md) | Taint model: integrity and confidentiality labels, computed by taskd | accepted | 2026-11-28 |
 | [0013](0013-vm-test-harness.md) | A Rust QEMU harness with declarative TOML scenarios | accepted | 2026-11-28 |
-| [0014](0014-serial-autologin-test-images.md) | Root autologin on the serial console is for test images; the F0 live medium is one | accepted | 2026-11-28 |
+| [0014](0014-serial-autologin-test-images.md) | Root autologin on the serial console is for test images; the F0 live medium is one | superseded by [ADR-0017](0017-live-medium-login.md) | 2026-11-28 |
 | [0015](0015-threat-model-controls.md) | Controls added by the threat model (refines 0004 to 0009) | accepted | 2026-11-28 |
 | [0016](0016-taskd-store.md) | taskd keeps tasks in one SQLite store, scrubs it on Delete and bounds what a task can make it hold | proposed | 2026-11-28 |
+| [0017](0017-live-medium-login.md) | The live medium logs root in on the serial console only; its screen starts an unprivileged live session once per boot (supersedes 0014) | proposed | 2026-11-29 |
 
 ADR-0001 and ADR-0010 record decisions Javier Morales made on 2026-11-28. The
 others were proposed by the architect agent and are accepted when the pull

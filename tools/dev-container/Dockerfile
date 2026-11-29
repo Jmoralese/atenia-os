@@ -36,6 +36,7 @@ LABEL org.opencontainers.image.title="atenia-dev" \
 #   archiso                               ISO builds
 #   namcap                                package checks (packaging/)
 #   qemu-base, edk2-ovmf                  VM tests (BIOS and UEFI)
+#   qemu-hw-display-virtio-gpu, -vga      the VM tests' screen (virtio-vga)
 #   gtk4, gtk4-layer-shell                atenia-shell
 #   dbus, systemd-libs, sqlite            daemons
 #   python                                helper scripts
@@ -59,6 +60,8 @@ RUN set -eu; \
             namcap \
             python \
             qemu-base \
+            qemu-hw-display-virtio-gpu \
+            qemu-hw-display-virtio-vga \
             rustup \
             shaderc \
             shellcheck \

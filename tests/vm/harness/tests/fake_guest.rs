@@ -172,12 +172,23 @@ fn run_guest(mut stream: UnixStream, config: &GuestConfig, log: &Mutex<GuestLog>
 #[derive(Clone, Default)]
 struct FakeMachine {
     state: Arc<Mutex<(bool, Vec<PathBuf>)>>,
+    /// Chords pressed, as `ctrl-alt-t`; a chord with the key `bad` is
+    /// refused, as QEMU refuses an unknown key code.
+    keys: Arc<Mutex<Vec<String>>>,
 }
 
 impl Machine for FakeMachine {
     fn screendump(&mut self, path: &Path) -> Result<(), String> {
         std::fs::write(path, b"\x89PNG\r\n\x1a\nfake").map_err(|e| e.to_string())?;
         self.state.lock().unwrap().1.push(path.to_owned());
+        Ok(())
+    }
+
+    fn send_keys(&mut self, chord: &[String]) -> Result<(), String> {
+        if chord.iter().any(|k| k == "bad") {
+            return Err("Parameter 'data' does not accept value 'bad'".to_owned());
+        }
+        self.keys.lock().unwrap().push(chord.join("-"));
         Ok(())
     }
 
@@ -360,6 +371,38 @@ fn a_wrong_exit_status_fails() {
         .unwrap_err();
     assert_eq!(failure.reason, "exit status was 1, expected 0");
     assert!(failure.actual.contains(&"stderr \"oops\\n\"".to_owned()));
+}
+
+#[test]
+fn keys_are_pressed_chord_by_chord_in_order() {
+    let mut h = harness(GuestConfig::default());
+    h.runner
+        .run_steps(&steps(
+            "[[step]]\nname = \"k\"\nkeys = [\"ctrl-alt-t\", \"shift-a\", \"ret\"]\n",
+        ))
+        .unwrap();
+    assert_eq!(
+        *h.machine.keys.lock().unwrap(),
+        ["ctrl-alt-t", "shift-a", "ret"]
+    );
+}
+
+#[test]
+fn a_key_the_hypervisor_refuses_fails_the_step_and_stops_there() {
+    let mut h = harness(GuestConfig::default());
+    let failure = h
+        .runner
+        .run_steps(&steps(
+            "[[step]]\nname = \"k\"\nkeys = [\"a\", \"ctrl-bad\", \"b\"]\n",
+        ))
+        .unwrap_err();
+    assert_eq!(failure.kind, "keys");
+    assert_eq!(
+        failure.reason,
+        "pressing ctrl-bad failed: Parameter 'data' does not accept value 'bad'"
+    );
+    assert_eq!(failure.actual, ["pressed 1 of 3 chords"]);
+    assert_eq!(*h.machine.keys.lock().unwrap(), ["a"]);
 }
 
 #[test]
