@@ -448,7 +448,7 @@ decision tray, generated surfaces, trace.
 | ST-1 | I | The thief reads the home: files, AtenIA state, memory, traces. | C58 | R19 |
 | ST-2 | I | The thief decrypts provider keys from the disk. | C48 (TPM2 when present), C58 | R19 |
 | ST-3 | I | Forgotten facts and deleted tasks survive in snapshots. | C57 | R19, R32 |
-| ST-4 | E | The thief boots the medium and gets root on the console. | C61 | R27 |
+| ST-4 | E | The thief boots the medium and gets root on the serial console. | C61 | R27 |
 
 ### 7.13 Build, packaging and release
 
@@ -525,7 +525,7 @@ ADR-0005, ADR-0009, ADR-0012); the rest were found in this threat model.
 | R24 | **Labels depend on manifests being right.** A manifest that wrongly declares `output_integrity = "user"` or `output_confidentiality = "public"` defeats taint for that tool. | Manifests are the trusted source of what a tool does (ADR-0006). | A8 error, A9 | Manifests are root-owned and reviewed |
 | R25 | **polkit's `auth_admin_keep` caches authorization** for taskd for a short time, so a second privileged grant soon after the first does not ask for the administrator password again. Each grant still needs the person's `grant` decision. | That is what `_keep` means [polkit8]. | A1 through a plan the person approves | C42 |
 | R26 | **Audit records show metadata to administrators.** capd's journal entries (grant, task, tool, action, digest, result) are readable by whoever can read the system journal. | Audit must live outside the person's control (ADR-0005). | A8 | Arguments are never logged (C32) |
-| R27 | **The live ISO gives root on the console** (and on the serial line) to whoever has the machine, as releng does. | It is a live medium for testing, with no person's data (ADR-0014 point 1). Before the first installer or release image, serial autologin becomes test-only (ADR-0014 point 2, follow-up #30). | A5 | C61 for release and installed systems |
+| R27 | **The live ISO gives root on the serial line** (`ttyS0`) to whoever has the machine. On screen (`tty1`) it starts, once per boot, a graphical session for the unprivileged, password-locked `live` account, not root (ADR-0014 point 1 as amended by T028). | It is a live medium for testing, with no person's data (ADR-0014 point 1). Before the first installer or release image, serial autologin becomes test-only (ADR-0014 point 2, follow-up #30). | A5 | C61 for release and installed systems |
 | R28 | **No screen lock is designed yet.** An unattended, unlocked session gives its user's authority to whoever sits at it. | Not decided by any ADR; see §11, gap G1. | A5 | none yet |
 | R29 | **Results can address the person.** A result can tell the person to run a command or visit a site; AtenIA renders it as plain text but cannot stop the person from following it. | Results must be able to carry text. | A1 | C45; untrusted origin is shown in the trace |
 | R30 | **Every containment control relies on the kernel.** A kernel privilege-escalation bug, or a micro-architectural side channel, defeats the sandbox. | AtenIA uses kernel mechanisms; it is not a hypervisor (ADR-0006, option S3 rejected). | A2, A3 | Several independent mechanisms per boundary (C01 to C14), a small kernel attack surface (C10, C11, C13), and the archive date moves for kernel fixes |
