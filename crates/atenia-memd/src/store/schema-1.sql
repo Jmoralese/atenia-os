@@ -2,9 +2,14 @@
 -- index (`fact_vectors`, a sqlite-vec vec0 table) is created when the first
 -- embedding arrives, because its dimensions come from the model.
 
+-- `seq` of entities and facts is AUTOINCREMENT, so a number is never given
+-- again after its row is deleted: an export uses the highest numbers at its
+-- start as its end (`Store::export_scope`), and a reused number would let a
+-- later row into it.
+
 -- People, projects, documents and decisions (Memory1 `CreateEntity`).
 CREATE TABLE entities (
-    seq        INTEGER PRIMARY KEY,
+    seq        INTEGER PRIMARY KEY AUTOINCREMENT,
     id         TEXT    NOT NULL UNIQUE,
     kind       TEXT    NOT NULL CHECK (kind IN ('person', 'project', 'document', 'decision')),
     name       TEXT    NOT NULL,
@@ -18,7 +23,7 @@ CREATE INDEX entities_by_kind ON entities (kind, id);
 -- the fact waits for a vector of the current index (`embedding_index`), 1
 -- when it has one, and 2 when the model refused its text.
 CREATE TABLE facts (
-    seq             INTEGER PRIMARY KEY,
+    seq             INTEGER PRIMARY KEY AUTOINCREMENT,
     id              TEXT    NOT NULL UNIQUE,
     kind            TEXT    NOT NULL,
     text            TEXT    NOT NULL,
@@ -49,8 +54,11 @@ CREATE TABLE embedding_index (
     dims  INTEGER NOT NULL CHECK (dims > 0)
 ) STRICT;
 
--- A row here means a Forget or ForgetEntity committed but its VACUUM has not
--- run yet; memd runs it at its next start (ADR-0015 section 8).
+-- A row here means a Forget or ForgetEntity committed and its scrub (VACUUM,
+-- then a checkpoint that empties the write-ahead log) has not completed yet;
+-- memd runs it again at its next start (ADR-0015 section 8). The row is
+-- removed only after that checkpoint, so a crash at any point of the scrub
+-- leaves it.
 CREATE TABLE scrub_pending (
     only INTEGER PRIMARY KEY CHECK (only = 1)
 ) STRICT;

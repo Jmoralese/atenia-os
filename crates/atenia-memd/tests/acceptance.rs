@@ -534,11 +534,9 @@ async fn stalled_exports_block_neither_forget_nor_other_calls() {
             assert_eq!(facts, expected, "the later export is incomplete");
         } else {
             // Read before the Forget: a copy outside the store (R32). An
-            // export reads the store a batch at a time, not as one
-            // snapshot, so the fact added while it waited follows.
-            let mut expected = ids.clone();
-            expected.push(added.clone());
-            assert_eq!(facts, expected, "a stalled export is incomplete");
+            // export holds what memd stored when it began, so the fact
+            // added while it waited is not in it.
+            assert_eq!(facts, ids, "a stalled export does not hold its start");
         }
     }
     assert_eq!(late, 1);
@@ -550,7 +548,6 @@ async fn stalled_exports_block_neither_forget_nor_other_calls() {
 /// hold: such an export would not read back (into an Import, or into any
 /// tool that resolves `entity_ids`) as what memd stored.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "fails on 748503c: an export taken during writes names entities it does not contain (tester finding, T026)"]
 async fn an_export_taken_during_writes_names_only_entities_it_contains() {
     let bus = Bus::start();
     let home = Home::new();
@@ -558,9 +555,10 @@ async fn an_export_taken_during_writes_names_only_entities_it_contains() {
     let _memd = Memd::start(&home, &bus, "info").await;
     let conn = bus.connect().await;
     let memory = memory(&conn).await;
+    let mut before = Vec::new();
     for i in 0..12 {
         let text = format!("SNAP-{i:02} {}", "bulk ".repeat(3000));
-        memory.remember(&text, &Dict::new()).await.unwrap();
+        before.push(memory.remember(&text, &Dict::new()).await.unwrap());
     }
     wait_status(&memory, "ready").await;
     let (read, write) = std::io::pipe().unwrap();
@@ -574,7 +572,7 @@ async fn an_export_taken_during_writes_names_only_entities_it_contains() {
         .create_entity("person", "created during the export", &Dict::new())
         .await
         .unwrap();
-    memory
+    let during = memory
         .remember(
             "about the new entity",
             &opts(&[("entity_ids", owned_value(vec![entity.clone()]).unwrap())]),
@@ -583,6 +581,15 @@ async fn an_export_taken_during_writes_names_only_entities_it_contains() {
         .unwrap();
     let (_, text) = futures_join(vec![read]).await.remove(0);
     let parsed = atenia_memd::export::parse(&text).unwrap();
+    // The export holds what memd stored when it began: the fact and the
+    // entity stored during it wait for the next export.
+    let facts: Vec<String> = parsed.facts.iter().map(|f| f.fact.id.to_string()).collect();
+    assert_eq!(
+        facts, before,
+        "the export does not hold what memd held at its start"
+    );
+    assert!(!facts.contains(&during));
+    assert_eq!(parsed.entities, Vec::new());
     let held: HashSet<String> = parsed.entities.iter().map(|e| e.id.to_string()).collect();
     for f in &parsed.facts {
         for e in &f.fact.metadata.entity_ids {

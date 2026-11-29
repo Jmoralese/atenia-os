@@ -10,9 +10,12 @@
 //! ```
 //!
 //! The header comes first, then every entity, then every fact, each in the
-//! order it was stored. Times are microseconds since the Unix epoch. A
+//! order it was stored. An export holds what memd stored when it began, less
+//! what was forgotten before the export reached it, so every entity a fact
+//! names has its line. Times are microseconds since the Unix epoch. A
 //! fact's `embedding` is present only when the export asked for embeddings
-//! (`include_embeddings`) and the fact has a vector: the vector's exact
+//! (`include_embeddings`) and the fact has a vector of the model and
+//! dimensions the header names: the vector's exact
 //! bytes, little-endian float32, in standard base64, so that it reads back
 //! bit for bit. Every fact carries its provenance: `source`, `created_at`,
 //! `labels` and `task_id` (null for a fact the person entered).

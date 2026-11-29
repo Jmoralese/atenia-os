@@ -87,8 +87,9 @@ other tools are the person's to manage.
 provenance, as JSON Lines (`atenia.memory-export/1`) to a descriptor the
 caller passes; with `include_embeddings` it also writes each fact's vector,
 exactly as stored. The export is written in the background and never blocks
-memd. An export is a copy outside memd: forgetting a fact later does not
-reach it.
+memd. It holds what memd stored when it began: what you add while it is
+written goes into the next export. An export is a copy outside memd:
+forgetting a fact later does not reach it.
 
 ## Logs
 

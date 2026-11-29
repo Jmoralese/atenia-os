@@ -206,7 +206,8 @@ fn a_fact_stored_in_an_earlier_session_is_scrubbed_from_the_database_file() {
     let marker = "EARLIER-SESSION-5d2f the fact";
     let id = f.fact(&mut store, marker, &[]);
     drop(store);
-    // Reopening truncates the log: the fact is now only in the database file.
+    // Closing the only connection checkpoints the log and removes it
+    // (SQLite): the fact is now only in the database file.
     let mut store = f.open();
     assert_eq!(f.wal_bytes(), 0);
     let before = f.traces(marker);
@@ -785,6 +786,137 @@ fn a_forgotten_fact_is_not_found_by_its_own_embedding() {
     assert_eq!(query(&store).first(), Some(&id), "control");
     store.forget(std::slice::from_ref(&id)).unwrap();
     assert!(!query(&store).contains(&id));
+}
+
+/// Another program's read transaction at memd's start makes nothing
+/// pending when nothing was forgotten: `scrub_pending` means a delete is
+/// not scrubbed yet (Memory1.md), not that the log is in use.
+#[test]
+fn a_reader_at_open_makes_no_scrub_pending_without_a_delete() {
+    let f = Fixture::new();
+    let mut store = f.open();
+    f.fact(&mut store, "READER-AT-OPEN-71c3 the fact", &[]);
+    let reader = Connection::open(&f.path).unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    let _: i64 = reader
+        .query_row("SELECT count(*) FROM facts", [], |r| r.get(0))
+        .unwrap();
+    drop(store);
+    assert!(
+        f.wal_bytes() > 0,
+        "control: the reader keeps the log in use"
+    );
+    let store = f.open();
+    assert!(!store.scrub_pending());
+    reader.execute_batch("COMMIT").unwrap();
+}
+
+/// The mark of a delete stays until the log is checkpointed, not only
+/// until the `VACUUM`: a memd stopped between the two still finds the
+/// scrub pending at its next start.
+#[test]
+fn the_scrub_mark_stays_until_the_checkpoint_completes() {
+    let f = Fixture::new();
+    let mut store = f.open();
+    let marker = "MARK-UNTIL-CHECKPOINT-5e0a the fact";
+    let id = f.fact(&mut store, marker, &[]);
+    let reader = Connection::open(&f.path).unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    let _: i64 = reader
+        .query_row("SELECT count(*) FROM facts", [], |r| r.get(0))
+        .unwrap();
+    // The VACUUM runs (readers do not block a WAL writer); the checkpoint
+    // is blocked.
+    let e = store.forget(std::slice::from_ref(&id)).unwrap_err();
+    assert!(
+        matches!(e, StoreError::ScrubIncomplete { vacuum: false, .. }),
+        "{e:?}"
+    );
+    assert_eq!(count(&store, "SELECT count(*) FROM scrub_pending"), 1);
+    reader.execute_batch("COMMIT").unwrap();
+    drop(reader);
+    store.scrub().unwrap();
+    assert_eq!(count(&store, "SELECT count(*) FROM scrub_pending"), 0);
+    assert_eq!(f.wal_bytes(), 0);
+    assert_eq!(f.traces(marker), Vec::new());
+}
+
+/// Sequence numbers are never given again, so the end of an export's scope
+/// never lets a row stored later into it.
+#[test]
+fn sequence_numbers_are_never_given_again() {
+    let f = Fixture::new();
+    let mut store = f.open();
+    let entity = f.entity(&mut store, EntityKind::Person, "first");
+    let fact = f.fact(&mut store, "first fact", std::slice::from_ref(&entity));
+    let scope = store.export_scope().unwrap();
+    assert_eq!((scope.last_entity, scope.last_fact), (1, 1));
+    store.forget_entity(&entity, true).unwrap();
+    assert!(matches!(
+        store.get_fact(&fact),
+        Err(StoreError::FactNotFound(_))
+    ));
+    let later_entity = f.entity(&mut store, EntityKind::Person, "later");
+    f.fact(
+        &mut store,
+        "later fact",
+        std::slice::from_ref(&later_entity),
+    );
+    let after = store.export_scope().unwrap();
+    assert_eq!((after.last_entity, after.last_fact), (2, 2));
+    assert_eq!(
+        store.entities_after(0, scope.last_entity, 64).unwrap(),
+        Vec::new()
+    );
+    assert_eq!(
+        store.facts_after(0, scope.last_fact, 64, None).unwrap(),
+        Vec::new()
+    );
+}
+
+/// An export's scope ends where it began, and its vectors are those of the
+/// model its header names: after a rebuild for another model none is read.
+#[test]
+fn an_export_scope_ends_at_its_start_and_its_vectors_match_its_header() {
+    let f = Fixture::new();
+    let mut store = f.open();
+    let entity = f.entity(&mut store, EntityKind::Project, "in scope");
+    let fact = f.fact(&mut store, "in scope", std::slice::from_ref(&entity));
+    let scope = store.export_scope().unwrap();
+    assert_eq!(scope.index, Some((MODEL.to_owned(), DIMS)));
+    f.entity(&mut store, EntityKind::Project, "later");
+    f.fact(&mut store, "later", &[]);
+
+    let entities = store.entities_after(0, scope.last_entity, 64).unwrap();
+    assert_eq!(
+        entities.iter().map(|(_, e)| &e.id).collect::<Vec<_>>(),
+        [&entity]
+    );
+    let read = |store: &Store| {
+        store
+            .facts_after(0, scope.last_fact, 64, scope.index.as_ref())
+            .unwrap()
+    };
+    let facts = read(&store);
+    assert_eq!(facts.len(), 1);
+    assert_eq!(facts[0].1.fact.id, fact);
+    assert_eq!(facts[0].1.embedding, Some(embedding("in scope").to_bytes()));
+
+    let other = Embedding {
+        model: "other-model".to_owned(),
+        values: vec![1.0, 0.0, 0.0],
+    };
+    assert_eq!(store.set_vector(&fact, &other).unwrap(), Indexed::Reset);
+    let facts = read(&store);
+    assert_eq!(facts.len(), 1);
+    assert_eq!(facts[0].1.embedding, None, "a vector of another model");
+    // Without a header model, no vector is read at all.
+    assert_eq!(
+        store.facts_after(0, scope.last_fact, 64, None).unwrap()[0]
+            .1
+            .embedding,
+        None
+    );
 }
 
 #[test]

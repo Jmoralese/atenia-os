@@ -77,7 +77,8 @@ pub const INDEX_INTERVAL: Duration = Duration::from_secs(30);
 /// How often a pending scrub is retried when no call comes.
 pub const SCRUB_RETRY_INTERVAL: Duration = Duration::from_secs(10);
 
-/// Facts or entities read for one export write.
+/// Facts or entities read for one export write: each batch is one store
+/// call, so a stalled export holds no read transaction.
 const EXPORT_BATCH: u32 = 64;
 
 /// Exports written at the same time.
@@ -372,17 +373,31 @@ impl Memd {
         *last = Some(now);
     }
 
+    /// Writes one export: what the store held when it began (its
+    /// [`ExportScope`](crate::store::ExportScope)), less what is forgotten
+    /// before the export reaches it. Rows stored while it is written are
+    /// left for the next export.
+    ///
+    /// The store is read a batch at a time, each in its own call, never in
+    /// one read transaction, so an export whose reader stalls does not
+    /// block the `Forget` checkpoint. It still names only entities it
+    /// holds: a fact in scope was stored before the export began, and so
+    /// was every entity it names; no call adds a link to a stored fact, and
+    /// an entity is deleted only together with its links, so an entity a
+    /// fact names when the fact is read was stored throughout the entity
+    /// phase, which wrote it. Vectors are written only while they are of
+    /// the header's model and dimensions ([`Store::facts_after`]).
     async fn export_to(
         &self,
         mut writer: DescriptorWriter,
         options: ExportOptions,
     ) -> Result<(usize, usize), String> {
         let now = Timestamp::now().ok_or("the system clock is before 1970")?;
-        let index = self
-            .with_store(|s| s.index())
+        let scope = self
+            .with_store(|s| s.export_scope())
             .await
             .map_err(|e| e.to_string())?;
-        let header = Line::header(now, index)
+        let header = Line::header(now, scope.index.clone())
             .to_json_line()
             .map_err(|e| e.to_string())?;
         writer
@@ -391,9 +406,10 @@ impl Memd {
             .map_err(|e| e.to_string())?;
         let mut after = 0;
         let mut entities = 0;
+        let through = scope.last_entity;
         loop {
             let batch = self
-                .with_store(move |s| s.entities_after(after, EXPORT_BATCH))
+                .with_store(move |s| s.entities_after(after, through, EXPORT_BATCH))
                 .await
                 .map_err(|e| e.to_string())?;
             let Some((last, _)) = batch.last() else {
@@ -412,10 +428,16 @@ impl Memd {
         }
         let mut after = 0;
         let mut facts = 0;
-        let with_embeddings = options.include_embeddings;
+        let through = scope.last_fact;
+        let vectors_of = if options.include_embeddings {
+            scope.index
+        } else {
+            None
+        };
         loop {
+            let wanted = vectors_of.clone();
             let batch = self
-                .with_store(move |s| s.facts_after(after, EXPORT_BATCH, with_embeddings))
+                .with_store(move |s| s.facts_after(after, through, EXPORT_BATCH, wanted.as_ref()))
                 .await
                 .map_err(|e| e.to_string())?;
             let Some((last, _)) = batch.last() else {

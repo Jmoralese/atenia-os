@@ -17,7 +17,9 @@
 //!   the scrub is complete only when the checkpoint was not blocked and the
 //!   `-wal` file is zero bytes ([`Store::scrub`]). A scrub that cannot
 //!   complete is retried a bounded number of times, then reported as pending
-//!   (issue #40) and retried later and at the next start.
+//!   (issue #40) and retried later and at the next start. The pending mark
+//!   is stored with the delete and removed only after the checkpoint, so
+//!   the scrub is pending exactly while a delete is not scrubbed.
 //!
 //! Nothing in this module logs or returns the text of a fact, an entity's
 //! name or a source (issue #41): errors name what was read and why it is
@@ -240,6 +242,19 @@ pub struct FactRecord {
     pub embedding: Option<Vec<u8>>,
 }
 
+/// What an export holds: the entities and facts stored when it began, read
+/// in one statement ([`Store::export_scope`]). Sequence numbers are never
+/// given again (`AUTOINCREMENT`), so a row stored later is never in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportScope {
+    /// The model and dimensions of the stored vectors, if any.
+    pub index: Option<(String, usize)>,
+    /// The highest entity sequence number; 0 without entities.
+    pub last_entity: i64,
+    /// The highest fact sequence number; 0 without facts.
+    pub last_fact: i64,
+}
+
 /// The scrub work left after a delete.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct Scrub {
@@ -309,18 +324,14 @@ impl Store {
         }
         store.expect_pragma("journal_mode", "WAL", "wal")?;
         store.migrate(applied)?;
-        // A delete whose VACUUM never ran (memd stopped first) is finished
-        // now; every start also truncates the log, which removes the frames
-        // of a delete whose checkpoint never completed.
-        let marked: bool =
-            store
-                .conn
-                .query_row("SELECT EXISTS (SELECT 1 FROM scrub_pending)", [], |r| {
-                    r.get(0)
-                })?;
+        // A delete whose scrub never completed (memd stopped before its
+        // VACUUM or its checkpoint) is scrubbed again now. Without the mark
+        // nothing is pending, whoever else has the store open: a reader of
+        // another program blocks only a checkpoint memd needs (#40).
+        let marked = store.marked()?;
         store.scrub = Scrub {
             vacuum: marked,
-            checkpoint: true,
+            checkpoint: marked,
         };
         match store.scrub() {
             Ok(()) | Err(StoreError::ScrubIncomplete { .. }) => Ok(store),
@@ -928,7 +939,7 @@ impl Store {
 
     /// Commits a delete. With `deleted`, the same transaction marks the
     /// scrub pending in the database, so that a memd stopped before its
-    /// `VACUUM` runs it at the next start; the caller then sets
+    /// scrub completed runs it again at the next start; the caller then sets
     /// [`Store::scrub`]'s work with [`Store::needs_scrub`].
     fn commit_delete(tx: Transaction<'_>, deleted: bool) -> Result<(), StoreError> {
         if deleted {
@@ -970,10 +981,11 @@ impl Store {
     }
 
     /// Runs the scrub work that is pending, once: `VACUUM`, which rebuilds
-    /// the file without free pages and clears the persistent mark, then
-    /// `wal_checkpoint(TRUNCATE)`, which copies every frame into the
-    /// database and truncates the `-wal` to zero bytes (ADR-0015 section 8).
-    /// Nothing pending is success.
+    /// the file without free pages, then `wal_checkpoint(TRUNCATE)`, which
+    /// copies every frame into the database and truncates the `-wal` to
+    /// zero bytes (ADR-0015 section 8). Only then is the persistent mark
+    /// removed; that removal writes to the log, which is checkpointed
+    /// again. Nothing pending is success.
     ///
     /// memd has one connection and holds no statement open between calls,
     /// so no read transaction of its own can block the checkpoint; another
@@ -981,16 +993,12 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// Returns [`StoreError::ScrubIncomplete`] if the `VACUUM` failed, the
-    /// checkpoint was blocked or the log is not empty afterwards; the rest
-    /// of the work stays pending.
+    /// Returns [`StoreError::ScrubIncomplete`] if the `VACUUM` failed, a
+    /// checkpoint was blocked or the log is not empty afterwards, or the
+    /// mark could not be removed; the rest of the work stays pending.
     pub fn scrub(&mut self) -> Result<(), StoreError> {
         if self.scrub.vacuum {
-            let vacuumed = self
-                .conn
-                .execute_batch("VACUUM")
-                .and_then(|()| self.conn.execute("DELETE FROM scrub_pending", []).map(drop));
-            match vacuumed {
+            match self.conn.execute_batch("VACUUM") {
                 Ok(()) => self.scrub.vacuum = false,
                 Err(e) => {
                     tracing::warn!(error = %e, "the scrub's VACUUM failed; it stays pending");
@@ -1003,18 +1011,50 @@ impl Store {
             }
         }
         if self.scrub.checkpoint {
-            let busy: i64 = self
-                .conn
-                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
-            let wal_bytes = self.wal_bytes()?;
-            if busy != 0 || wal_bytes != 0 {
-                return Err(StoreError::ScrubIncomplete {
-                    vacuum: false,
-                    busy,
-                    wal_bytes,
-                });
+            self.checkpoint()?;
+            // The log now holds nothing of the delete. Removing the mark
+            // writes the scrub_pending page to it (no content: VACUUM rebuilt
+            // the file), and that frame is checkpointed too. If this second
+            // checkpoint is blocked, the next attempt finds no mark and only
+            // checkpoints.
+            if self.marked()? {
+                if let Err(e) = self.conn.execute("DELETE FROM scrub_pending", []) {
+                    tracing::warn!(error = %e, "the scrub's mark was not removed; it stays pending");
+                    return Err(StoreError::ScrubIncomplete {
+                        vacuum: false,
+                        busy: 0,
+                        wal_bytes: self.wal_bytes()?,
+                    });
+                }
+                self.checkpoint()?;
             }
             self.scrub.checkpoint = false;
+        }
+        Ok(())
+    }
+
+    /// Whether the persistent scrub mark is set.
+    fn marked(&self) -> Result<bool, StoreError> {
+        Ok(self
+            .conn
+            .query_row("SELECT EXISTS (SELECT 1 FROM scrub_pending)", [], |r| {
+                r.get(0)
+            })?)
+    }
+
+    /// `wal_checkpoint(TRUNCATE)`, which must not be blocked and must leave
+    /// the `-wal` empty.
+    fn checkpoint(&self) -> Result<(), StoreError> {
+        let busy: i64 = self
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+        let wal_bytes = self.wal_bytes()?;
+        if busy != 0 || wal_bytes != 0 {
+            return Err(StoreError::ScrubIncomplete {
+                vacuum: false,
+                busy,
+                wal_bytes,
+            });
         }
         Ok(())
     }
@@ -1031,8 +1071,40 @@ impl Store {
 
     // -------------------------------------------------------------- export
 
-    /// Up to `limit` entities with a sequence number above `after`, in
-    /// order, with their sequence numbers.
+    /// What an export that begins now holds, read in one statement (so from
+    /// one snapshot): the vector index, and the highest entity and fact
+    /// sequence numbers.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] if it cannot be read.
+    pub fn export_scope(&self) -> Result<ExportScope, StoreError> {
+        let (last_entity, last_fact, model, dims): (i64, i64, Option<String>, Option<i64>) =
+            self.conn.query_row(
+                "SELECT (SELECT coalesce(max(seq), 0) FROM entities), \
+                        (SELECT coalesce(max(seq), 0) FROM facts), \
+                        (SELECT model FROM embedding_index), \
+                        (SELECT dims FROM embedding_index)",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
+        let index = match (model, dims) {
+            (Some(model), Some(dims)) => Some((
+                model,
+                usize::try_from(dims).map_err(|_| StoreError::Corrupt("dimensions"))?,
+            )),
+            (None, None) => None,
+            _ => return Err(StoreError::Corrupt("embedding index")),
+        };
+        Ok(ExportScope {
+            index,
+            last_entity,
+            last_fact,
+        })
+    }
+
+    /// Up to `limit` entities with a sequence number above `after` and at
+    /// most `through`, in order, with their sequence numbers.
     ///
     /// # Errors
     ///
@@ -1040,12 +1112,14 @@ impl Store {
     pub fn entities_after(
         &self,
         after: i64,
+        through: i64,
         limit: u32,
     ) -> Result<Vec<(i64, EntityRecord)>, StoreError> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT seq, id, kind, name, created_at FROM entities WHERE seq > ?1 ORDER BY seq LIMIT ?2",
+            "SELECT seq, id, kind, name, created_at FROM entities \
+             WHERE seq > ?1 AND seq <= ?2 ORDER BY seq LIMIT ?3",
         )?;
-        stmt.query_map(params![after, i64::from(limit)], |r| {
+        stmt.query_map(params![after, through, i64::from(limit)], |r| {
             Ok((
                 r.get::<_, i64>(0)?,
                 r.get::<_, String>(1)?,
@@ -1069,8 +1143,11 @@ impl Store {
         .collect()
     }
 
-    /// Up to `limit` facts with a sequence number above `after`, in order,
-    /// with their sequence numbers and, with `embeddings`, their vectors.
+    /// Up to `limit` facts with a sequence number above `after` and at most
+    /// `through`, in order, with their sequence numbers. With `vectors_of`,
+    /// each fact's vector comes too, but only while the index holds vectors
+    /// of that model and those dimensions: after a rebuild for another
+    /// model, no vector is returned, so none contradicts an export's header.
     ///
     /// # Errors
     ///
@@ -1078,15 +1155,21 @@ impl Store {
     pub fn facts_after(
         &self,
         after: i64,
+        through: i64,
         limit: u32,
-        embeddings: bool,
+        vectors_of: Option<&(String, usize)>,
     ) -> Result<Vec<(i64, FactRecord)>, StoreError> {
+        let embeddings = match vectors_of {
+            Some(wanted) => self.index()?.as_ref() == Some(wanted),
+            None => false,
+        };
         let seqs: Vec<(i64, bool)> = self
             .conn
             .prepare_cached(
-                "SELECT seq, indexed = 1 FROM facts WHERE seq > ?1 ORDER BY seq LIMIT ?2",
+                "SELECT seq, indexed = 1 FROM facts \
+                 WHERE seq > ?1 AND seq <= ?2 ORDER BY seq LIMIT ?3",
             )?
-            .query_map(params![after, i64::from(limit)], |r| {
+            .query_map(params![after, through, i64::from(limit)], |r| {
                 Ok((r.get(0)?, r.get(1)?))
             })?
             .collect::<Result<_, _>>()?;

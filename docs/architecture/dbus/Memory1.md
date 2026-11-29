@@ -152,6 +152,13 @@ carries it as the base64 of its little-endian float32 bytes, so the export
 reads back bit for bit. The format is documented in the `atenia_memd::export`
 module, which also parses it.
 
+An export holds what memd stored when the call began, less what is forgotten
+before the export reaches it; entities and facts stored while it is written
+are left for the next export. So every entity a fact names has its line, and
+a vector is written only while it is of the model and dimensions the header
+names (a fact whose vector was replaced by another model's meanwhile is
+written without one).
+
 The call returns once memd has taken the descriptor; the export is written in
 the background (at most 4 at a time), a bounded chunk at a time, without ever
 blocking memd, and memd closes `fd` when it is done. `fd` must be the write end
