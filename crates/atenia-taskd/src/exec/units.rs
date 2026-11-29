@@ -7,7 +7,7 @@
 //!
 //! A task with ID `<id>` gets the slice `app-atenia-task-<id>.slice`, with the
 //! budget's limits, and the agent service `atenia-agent-<id>.service` in it.
-//! The tools and egress services of ADR-0004 (and the four settings ADR-0017
+//! The tools and egress services of ADR-0004 (and the four settings ADR-0018
 //! changes for the tools unit) need an issued grant and the toolhost; they are
 //! not started by this version of taskd (see the module documentation of
 //! [`super`]).
