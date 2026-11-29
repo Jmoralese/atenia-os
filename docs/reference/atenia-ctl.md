@@ -157,11 +157,15 @@ The character properties are those of Unicode 18.0.0 (`unicode-properties`
 
 ## Limits of this version
 
-* taskd stores and lists tasks but does not plan or run them yet (T013,
-  T014), and decisions are answered by taskd from T024: until then `task
-  run` stops at its `--timeout` with the task `created`, and `decision`
-  commands find nothing to answer. The full run is tested against a fake
-  taskd on a private bus (`crates/atenia-ctl/tests/task.rs`).
+* taskd runs each task in its own agent unit (T013) with atenia-agent
+  (T014), but does not yet serve the agent's model and tool calls
+  (`TaskRuntime1.ModelCall` and `ToolCall`, issue #150), so on the live
+  system `task run` follows a task to `failed (internal)` at the end of
+  planning and prints that result and its trace
+  (`tests/vm/scenarios/ctl.toml`). Decisions are answered by taskd from
+  T024: until then `decision` commands find nothing to answer. A full run
+  to `done`, with approval, is tested against a fake taskd on a private bus
+  (`crates/atenia-ctl/tests/task.rs`).
 * routerd is not on the ISO yet, so `provider` commands report exit status
   3 there.
 * atenia-ctl trusts the service that owns a name on the session bus; any
