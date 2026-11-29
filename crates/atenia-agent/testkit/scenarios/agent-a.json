@@ -1,0 +1,36 @@
+{
+  "request": "Read the notes and summarise them.",
+  "budget": {
+    "steps": 8,
+    "input_tokens": 100000,
+    "output_tokens": 10000,
+    "money": {"micros": 1000000, "currency": "EUR"},
+    "wall_seconds": 120,
+    "memory_max_bytes": 268435456,
+    "cpu_quota_percent": 100,
+    "tasks_max": 32
+  },
+  "tools": [
+    {
+      "tool": "atenia.test",
+      "name": "read",
+      "description": "Reads a text file of the project.",
+      "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}
+    }
+  ],
+  "model": [
+    {"events": [
+      {"type": "tool_call", "id": "call-1", "name": "atenia_test__read", "arguments": {"path": "/home/tester/src/notes.txt"}},
+      {"type": "usage", "input_tokens": 120, "output_tokens": 18},
+      {"type": "stop", "reason": "tool_use"}
+    ]},
+    {"events": [
+      {"type": "text", "text": "The notes list three errands."},
+      {"type": "usage", "input_tokens": 160, "output_tokens": 9},
+      {"type": "stop", "reason": "end_turn"}
+    ]}
+  ],
+  "tool_replies": [
+    {"outcome": "ok", "result": {"content": [{"type": "text", "text": "milk, stamps, keys"}]}}
+  ]
+}

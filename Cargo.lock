@@ -62,6 +62,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "atenia-agent"
+version = "0.0.0"
+dependencies = [
+ "atenia-common",
+ "atenia-proto",
+ "atenia-routerd",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "zbus",
+]
+
+[[package]]
+name = "atenia-agent-testkit"
+version = "0.0.0"
+dependencies = [
+ "atenia-agent",
+ "atenia-common",
+ "atenia-proto",
+ "atenia-routerd",
+ "atenia-taskd",
+ "futures-util",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "zbus",
+]
+
+[[package]]
 name = "atenia-capd"
 version = "0.0.0"
 dependencies = [
