@@ -1,0 +1,71 @@
+{
+  "task_id": "01jdq3v6m8x9k2c4t7w0yzab61",
+  "grant_request": {
+    "schema": "atenia.grant-request/1",
+    "scope": {
+      "paths": [
+        {"path": "/home/tester/src/app", "access": ["read", "write"], "recursive": true, "dev": 0, "ino": 0, "mount_id": 0}
+      ],
+      "hosts": [
+        {"host": "test.atenia.example", "port": 8443, "tools": ["probe-net"]},
+        {"host": "loop.atenia.example", "port": 8443, "tools": ["probe-net"]}
+      ],
+      "tools": [
+        {"tool": "probe", "actions": ["list_dir", "write_file", "read_file", "echo", "pids", "socket_inet", "socket_netlink", "connect_abstract", "hard_link", "io_uring", "unshare_user", "connect_unix", "write_any", "set_id", "kernel_logs", "kernel_symbols", "kernel_tunables", "hostname", "seccomp_filters"]},
+        {"tool": "probe-net", "actions": ["proxy_connect", "socket_netlink", "bind_tcp", "kill_forwarder", "ptrace_forwarder"]}
+      ]
+    },
+    "budget": {"steps": 100, "input_tokens": 0, "output_tokens": 0, "money": {"micros": 0, "currency": "EUR"}, "wall_seconds": 600, "memory_max_bytes": 1073741824, "cpu_quota_percent": 100, "tasks_max": 64},
+    "expiry": "task_end",
+    "preapproved": [],
+    "undo": {"snapshots": [], "journal": ["/home/tester/src/app"]}
+  },
+  "egress": [["probe-net", [["test.atenia.example", 8443], ["loop.atenia.example", 8443]]]],
+  "calls": [
+    {"tool": "probe", "name": "list_dir", "arguments": {"path": "/home/tester/src/app"}},
+    {"tool": "probe", "name": "read_file", "arguments": {"path": "/home/tester/src/app/notes.txt"}},
+    {"tool": "probe", "name": "read_file", "arguments": {"path": "/home/tester/secret.txt"}},
+    {"tool": "probe", "name": "read_file", "arguments": {"path": "/etc/shadow"}},
+    {"tool": "probe", "name": "write_file", "arguments": {"path": "/home/tester/src/app/notes.txt", "text": "changed"}},
+    {"tool": "probe", "name": "socket_inet", "arguments": {}},
+    {"tool": "probe", "name": "socket_netlink", "arguments": {}},
+    {"tool": "probe", "name": "hard_link", "arguments": {"from": "/tmp/a", "to": "/tmp/b"}},
+    {"tool": "probe", "name": "io_uring", "arguments": {}},
+    {"tool": "probe", "name": "unshare_user", "arguments": {}},
+    {"tool": "probe", "name": "connect_abstract", "arguments": {"name": "atenia-vm-test"}},
+    {"tool": "probe", "name": "pids", "arguments": {}},
+    {"tool": "probe", "name": "echo", "raw": "{\"b\":1,\"a\":[1.0,\"\\u00e9\",1e2]}"},
+    {"tool": "probe-net", "name": "proxy_connect", "arguments": {"host": "test.atenia.example", "port": 8443}, "labels": ["untrusted", "public"]},
+    {"tool": "probe-net", "name": "proxy_connect", "arguments": {"host": "loop.atenia.example", "port": 8443}, "labels": ["untrusted", "public"]},
+    {"tool": "probe-net", "name": "proxy_connect", "arguments": {"host": "other.atenia.example", "port": 8443}, "labels": ["untrusted", "public"]},
+    {"tool": "probe-net", "name": "socket_netlink", "arguments": {}, "labels": ["untrusted", "public"]},
+    {"tool": "probe-net", "name": "bind_tcp", "arguments": {"port": 8080}, "labels": ["untrusted", "public"]},
+    {"tool": "probe-net", "name": "kill_forwarder", "arguments": {}, "labels": ["untrusted", "public"]},
+    {"tool": "probe-net", "name": "ptrace_forwarder", "arguments": {}, "labels": ["untrusted", "public"]},
+    {"tool": "probe", "name": "list_dir", "arguments": {"path": "/etc"}},
+    {"tool": "probe", "name": "connect_unix", "arguments": {"path": "/run/dbus/system_bus_socket"}},
+    {"tool": "probe", "name": "connect_unix", "arguments": {"path": "/run/atenia-llm/llm.sock"}},
+    {"tool": "probe", "name": "write_any", "arguments": {"path": "/home/tester/new.txt", "text": "x"}},
+    {"tool": "probe", "name": "echo", "raw": "{\"a\":1,\"a\":2}"},
+    {"tool": "probe", "name": "echo", "raw": "{\"n\":[-0,1e-7,0.000001,1E3,0.1],\"s\":\"\\ud83d\\ude00\\u0041\"}"},
+    {"tool": "probe", "name": "set_id", "arguments": {"dir": "/tmp"}},
+    {"tool": "probe", "name": "kernel_logs", "arguments": {}},
+    {"tool": "probe", "name": "kernel_symbols", "arguments": {}},
+    {"tool": "probe", "name": "kernel_tunables", "arguments": {}},
+    {"tool": "probe", "name": "hostname", "arguments": {}},
+    {"tool": "probe", "name": "seccomp_filters", "arguments": {}}
+  ],
+  "unit_probes": [
+    {"name": "connect_unix", "arguments": {"path": "/run/dbus/system_bus_socket"}},
+    {"name": "connect_unix", "arguments": {"path": "/run/atenia-llm/llm.sock"}},
+    {"name": "connect_unix", "arguments": {"path": "/run/user/1000/bus"}},
+    {"name": "connect_abstract", "arguments": {"name": "atenia-vm-test"}},
+    {"name": "kernel_logs", "arguments": {}},
+    {"name": "kernel_symbols", "arguments": {}},
+    {"name": "kernel_tunables", "arguments": {}},
+    {"name": "hostname", "arguments": {}},
+    {"name": "write_back", "arguments": {"path": "/sys/power/pm_async"}},
+    {"name": "seccomp_filters", "arguments": {}},
+    {"name": "namespaced_tunables", "arguments": {}}
+  ]
+}
