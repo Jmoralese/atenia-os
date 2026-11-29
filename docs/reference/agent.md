@@ -1,9 +1,10 @@
 # atenia-agent, the agent loop
 
 Status: **pre-alpha**. The loop works and is tested against a stand-in for
-taskd, with routerd's mock model. taskd does not start agents yet (T013), the
-tool host is not merged (T020) and capd's checks of tool calls are not wired
-through taskd (T019), so no real task runs an agent today. Nothing here is a
+taskd, with routerd's mock model. taskd starts the agent in its task unit
+(T013), but serves only `Hello`, `Note` and `Finish` so far: without
+`ModelCall` and `ToolCall`, and without capd's checks of tool calls wired
+through taskd (T019), no real task runs the loop today. Nothing here is a
 security guarantee for a real system yet.
 
 `atenia-agent` is the program that works on one task: it asks a model what to
@@ -22,6 +23,26 @@ socket), and runs as PID 1 of its own process namespace. Its only channel is the
 and output, on which it speaks the peer-to-peer D-Bus interface
 `org.atenia.TaskRuntime1`
 ([docs/architecture/dbus/internal.md](../architecture/dbus/internal.md)).
+
+The unit starts it through the launcher, with an empty environment:
+
+```text
+/usr/bin/env -i /usr/lib/atenia/atenia-sandbox-exec unit --ro /usr \
+    --masked /sys/fs/cgroup --masked /dev/pts -- /usr/lib/atenia/atenia-agent <task-id>
+```
+
+The launcher checks that the cgroup file system and the terminals are
+masked, then executes the agent inside a Landlock domain that allows reading
+and executing `/usr` and nothing else, with signals and abstract sockets
+scoped to the domain. **The agent needs no file outside `/usr`**: besides
+the programs and libraries there, it uses only the descriptors it inherits,
+0 and 1 (the channel to taskd) and 2 (the journal's stream for its unit).
+The VM scenario `task-units` (part 0) shows the packaged agent running this
+way: it installs its `SIGTERM` handler, completes `Hello` and `Finish`, holds
+no file open, and ends at once when its unit is stopped. What the domain
+refuses is probed from inside the same unit by the test agent of that
+scenario. The task argument is for the reader of `ps` and the journal; the
+agent takes its task from `Hello`.
 
 * **Model calls** go to taskd, which sends them to the model router. The agent
   does not choose the model, cannot mark text as trusted (every message it

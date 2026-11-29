@@ -7,10 +7,18 @@
 # MemoryMax= as failed/oom, and the agent's exit status gives only reasons an
 # agent may report (issue #49).
 #
-# atenia-agent (T014) needs TaskRuntime1 methods taskd does not serve yet
-# (ModelCall, ToolCall). atenia-test-agent (package atenia-taskd-testkit,
-# test images only) takes its place: it speaks TaskRuntime1 to taskd over
-# its channel and does what the task's request says (crates/atenia-taskd/
+# Part 0 runs the packaged atenia-agent (T014) in its unit, under the
+# launcher (issue #133). A planning task has no budget, so the real agent
+# ends after Hello with Finish("internal") and exit status 47, a few
+# milliseconds after it starts. To look at it while it runs, `tu hold`
+# stops taskd (SIGSTOP) as soon as the agent's service has a cgroup: the
+# agent then waits on its channel for taskd's answer. The hold is kept well
+# under taskd's WatchdogSec= (30 s).
+#
+# The real agent cannot do more until taskd serves ModelCall and ToolCall.
+# From part 1 on, atenia-test-agent (package atenia-taskd-testkit, test
+# images only) takes its place: it speaks TaskRuntime1 to taskd over its
+# channel and does what the task's request says (crates/atenia-taskd/
 # testkit). With the request "probe <targets>" it tries, from inside the
 # agent unit and while the graphical session is up, what ADR-0004
 # ("Confirmation") says a task unit cannot reach, and writes one `probe {...}`
@@ -47,19 +55,26 @@ expect_stdout = "^running$"
 timeout_s = 180
 
 [[step]]
-name = "taskd, the launcher and the test agent are installed; systemd is 257 or later"
-run = '''pacman -Qq atenia-taskd atenia-taskd-testkit atenia-toolhost
+name = "taskd, the agent, the launcher and the test agent are installed; systemd is 257 or later"
+run = '''pacman -Qq atenia-agent atenia-taskd atenia-taskd-testkit atenia-toolhost
+pacman -Qqo /usr/lib/atenia/atenia-agent
+cmp -s /usr/lib/atenia/test/atenia-test-agent /usr/lib/atenia/atenia-agent || echo "not the stand-in"
 systemctl --version | head -1'''
-expect_stdout = '^atenia-taskd\natenia-taskd-testkit\natenia-toolhost\nsystemd (25[7-9]|2[6-9][0-9]) '
+expect_stdout = '^atenia-agent\natenia-taskd\natenia-taskd-testkit\natenia-toolhost\natenia-agent\nnot the stand-in\nsystemd (25[7-9]|2[6-9][0-9]) '
 
 # tu: a helper for the steps below. `tu new <request> <name>` creates a
 # task as `live` and keeps its ID in /tmp/tu-<name>; `tu get <id> <prop>`,
 # `tu call <id> <method>`, `tu wait <id> <state> [s]`, `tu log <id>` (the
 # agent's standard error) and `tu probe <id> <group>` (one probe line).
+# `tu hold <request> <name>` creates a task and stops taskd with SIGSTOP as
+# soon as the task's agent service has a cgroup, before taskd can answer the
+# agent; it succeeds once the main process is atenia-agent with a SIGTERM
+# handler (signal 15 set in SigCgt), and fails, with taskd continued, if the
+# agent ended first (the scenario steps then try again, at most five times).
+# `tu cont` continues taskd. No task may have units when it starts.
 [[step]]
-name = "the test agent takes the place of atenia-agent; the helper"
-run = '''install -m 0755 /usr/lib/atenia/test/atenia-test-agent /usr/lib/atenia/atenia-agent
-cat >/usr/local/bin/tu <<'EOF'
+name = "the helper"
+run = '''cat >/usr/local/bin/tu <<'EOF'
 #!/bin/bash
 b() { busctl --machine=live@.host --user "$@"; }
 p=/org/atenia/Tasks1/task/$2
@@ -72,10 +87,43 @@ wait) for _ in $(seq "${4:-60}"); do [ "$(tu get "$2" State)" = "s \"$3\"" ] && 
 log) journalctl -q --no-pager -o cat _SYSTEMD_USER_UNIT="atenia-agent-$2.service" ;;
 probe) for _ in $(seq 60); do tu log "$2" | grep -q '"probe":"done"' && break; sleep 1; done
   tu log "$2" | grep "^probe .*\"probe\":\"$3\"" | sed 's/^probe //' ;;
+cont) kill -CONT "$(systemctl --machine=live@.host --user show -P MainPID atenia-taskd.service)" ;;
+hold) exec tu-hold "$2" "$3" ;;
 esac
 EOF
 chmod 0755 /usr/local/bin/tu
-cmp /usr/lib/atenia/test/atenia-test-agent /usr/lib/atenia/atenia-agent && echo ok'''
+test -x /usr/local/bin/tu && echo ok'''
+expect_stdout = '^ok$'
+
+[[step]]
+name = "the hold helper"
+run = '''cat >/usr/local/bin/tu-hold <<'EOF'
+#!/bin/bash
+c=/sys/fs/cgroup/user.slice/user-1100.slice/user@1100.service/app.slice/app-atenia.slice/app-atenia-task.slice
+shopt -s nullglob
+rm -f "/tmp/tu-$2" "/tmp/tu-$2.missed"
+for _ in $(seq 100); do a=("$c"/app-atenia-task-*.slice); [ ${#a[@]} -eq 0 ] && break; sleep 0.1; done
+[ ${#a[@]} -eq 0 ] || exit 1
+t=$(systemctl --machine=live@.host --user show -P MainPID atenia-taskd.service)
+busctl --machine=live@.host --user call --timeout=60 org.atenia.Tasks1 /org/atenia/Tasks1 org.atenia.Tasks1 Create 'sa{sv}' "$1" 0 >/dev/null 2>&1 &
+SECONDS=0
+while [ ${#a[@]} -eq 0 ] && [ $SECONDS -lt 20 ]; do a=("$c"/app-atenia-task-*.slice/atenia-agent-*.service); done
+kill -STOP "$t"
+[ ${#a[@]} -eq 1 ] || { kill -CONT "$t"; exit 1; }
+id=${a[0]##*/atenia-agent-}; id=${id%.service}
+for _ in $(seq 50); do
+  pid=$(systemctl --machine=live@.host --user show -P MainPID "atenia-agent-$id.service")
+  [ "${pid:-0}" -gt 0 ] || break
+  m=$(awk '/^SigCgt:/ { print $2 }' "/proc/$pid/status" 2>/dev/null)
+  if [ "$(readlink "/proc/$pid/exe")" = /usr/lib/atenia/atenia-agent ] && [ -n "$m" ] && (( 0x$m & 0x4000 )); then
+    echo "$id" >"/tmp/tu-$2"; exit 0
+  fi
+  sleep 0.1
+done
+echo "$id" >"/tmp/tu-$2.missed"; kill -CONT "$t"; exit 1
+EOF
+chmod 0755 /usr/local/bin/tu-hold
+test -x /usr/local/bin/tu-hold && echo ok'''
 expect_stdout = '^ok$'
 
 [[step]]
@@ -85,6 +133,109 @@ systemctl --machine=live@.host --user show-environment | grep -c '^WAYLAND_DISPL
 test -S /run/user/1100/wayland-0 && test -S /run/user/1100/pipewire-0 && test -S /run/user/1100/bus && echo sockets'''
 expect_stdout = '^1\nsockets$'
 timeout_s = 150
+
+# --- part 0: the packaged atenia-agent in its unit (#133, ADV-ESC-01) -------
+
+# Held, the agent is the main process of its service: started by the
+# launcher's ExecStart= (env -i, then atenia-sandbox-exec unit, which execs
+# the agent only after landlock_restrict_self(2) succeeded and exits with a
+# catalog code otherwise), PID 1 of its namespace, with no new privileges and
+# seccomp. Its SIGTERM handler is installed, so tokio's signal set-up works
+# under RestrictAddressFamilies=none and the seccomp allow-list. It holds
+# nothing but sockets and anonymous inodes: no file or directory is open,
+# and standard input and output are the one channel to taskd. What the
+# domain refuses is probed from inside, under the same ExecStart=, by the
+# test agent in part 1 ("kernel": /etc and /tmp are EACCES).
+[[step]]
+name = "the real agent runs in its own unit under the launcher, as PID 1 of its namespace, with its SIGTERM handler"
+run = '''for i in 1 2 3 4 5; do
+  tu hold "summarise the notes" real && break
+  [ -s /tmp/tu-real.missed ] && tu wait "$(cat /tmp/tu-real.missed)" failed 30 >/dev/null
+done
+echo "attempts: $i" >&2
+[ -s /tmp/tu-real ] && echo held
+id=$(cat /tmp/tu-real); u="atenia-agent-$id.service"
+pid=$(systemctl --machine=live@.host --user show -P MainPID "$u")
+systemctl --machine=live@.host --user show -P ExecStart "$u" | sed -E 's/.*argv\[\]=([^;]*) ;.*/\1/' | sed "s/$id/ID/"
+readlink "/proc/$pid/exe"
+tr '\0' '\n' <"/proc/$pid/cmdline" | sed "s/$id/ID/" | paste -sd' '
+awk '/^NSpid:/ { print "NSpid last", $NF } /^(NoNewPrivs|Seccomp):/ { print $1, $2 }' "/proc/$pid/status"
+m=$(awk '/^SigCgt:/ { print $2 }' "/proc/$pid/status"); (( 0x$m & 0x4000 )) && echo "SIGTERM handled"
+ls -l "/proc/$pid/fd" | grep -c ' -> /'
+readlink "/proc/$pid/fd/0" "/proc/$pid/fd/1" "/proc/$pid/fd/2" | sed -E 's/:\[[0-9]+\]$//' | paste -sd' '
+[ "$(readlink "/proc/$pid/fd/0")" = "$(readlink "/proc/$pid/fd/1")" ] && echo "one channel"
+ls -l "/proc/$pid/fd" | sed -nE 's/.* ([0-9]+) -> (.*)/\1=\2/p' | sed -E 's/:\[[0-9]+\]$//' | paste -sd' ' >&2
+tu cont'''
+expect_stdout = '''^held
+/usr/bin/env -i /usr/lib/atenia/atenia-sandbox-exec unit --ro /usr --masked /sys/fs/cgroup --masked /dev/pts -- /usr/lib/atenia/atenia-agent ID
+/usr/lib/atenia/atenia-agent
+/usr/lib/atenia/atenia-agent ID
+NSpid last 1
+NoNewPrivs: 1
+Seccomp: 2
+SIGTERM handled
+0
+socket socket socket
+one channel$'''
+timeout_s = 180
+
+# A planning task has no budget: the agent, past Hello ("agent started" is
+# logged only once Hello returned the task), calls Finish("internal") and
+# exits 47 (agent.rs). taskd's line records the claimed outcome next to the
+# reason it stored.
+[[step]]
+name = "continued, the real agent completes Hello and ends the task failed/internal with Finish(internal) and exit status 47"
+run = '''id=$(cat /tmp/tu-real)
+tu wait "$id" failed 30
+tu log "$id" | grep -c 'agent started'
+tu log "$id" | grep -c 'the task has no budget'
+tu log "$id" | grep -c 'agent finished'
+tu log "$id" | grep -c 'cannot handle SIGTERM\|cannot reach taskd\|Finish failed'
+journalctl -q --no-pager _UID=1100 ATENIA_TASK="$id" MESSAGE="task units ended" -o verbose --output-fields=FINISH,REASON,RESULT,EXEC_MAIN_CODE,EXEC_MAIN_STATUS | awk '/^ +[A-Z_]+=/ { sub(/^ +/, ""); print }' | LC_ALL=C sort | paste -sd' '
+tu get "$id" Units'''
+expect_stdout = '^s "failed"\ns "internal"\n1\n1\n1\n0\nEXEC_MAIN_CODE=1 EXEC_MAIN_STATUS=47 FINISH=internal REASON=internal RESULT=exit-code\na\{ss\} 0$'
+timeout_s = 60
+
+# Cancel is StopUnit of the task's slice (then taskd records the person's
+# cancel). A held taskd cannot take a Cancel, and a continued one lets the
+# agent end by itself within milliseconds, so the step makes the same stop
+# through the manager: the agent's handler ends it at once with 143, well
+# under TimeoutStopSec= (10 s), where an agent without a handler, as PID 1 of
+# its namespace, would ignore SIGTERM until the SIGKILL. Continued, taskd
+# finds the units ended by someone else and fails the task (143 is no reason
+# an agent may report). The cancel itself, with taskd's record, is the
+# "Cancel stops the slice" step of part 1.
+[[step]]
+name = "the real agent ends on SIGTERM when its slice is stopped, as Cancel stops it, well within TimeoutStopSec="
+run = '''for i in 1 2 3 4 5; do
+  tu hold "summarise the notes" real-stop && break
+  [ -s /tmp/tu-real-stop.missed ] && tu wait "$(cat /tmp/tu-real-stop.missed)" failed 30 >/dev/null
+done
+echo "attempts: $i" >&2
+id=$(cat /tmp/tu-real-stop); u="atenia-agent-$id.service"
+pid=$(systemctl --machine=live@.host --user show -P MainPID "$u")
+[ -s /tmp/tu-real-stop ] && kill -0 "$pid" && echo "held"
+s=$(date +%s%N)
+systemctl --machine=live@.host --user stop "app-atenia-task-$id.slice"
+ms=$(( ($(date +%s%N) - s) / 1000000 ))
+echo "stopped in $ms ms" >&2
+[ "$ms" -lt 5000 ] && echo "stopped in under 5 s"
+kill -0 "$pid" 2>/dev/null || echo "process gone"
+printf 'code=%s status=%s\n' "$(systemctl --machine=live@.host --user show -P ExecMainCode "$u")" "$(systemctl --machine=live@.host --user show -P ExecMainStatus "$u")"
+journalctl -q --no-pager -o cat | grep -c "$u: State 'stop-sigterm' timed out"
+tu cont
+tu wait "$id" failed 30
+sleep 2
+systemctl --machine=live@.host --user list-units --all --no-legend "$u" "app-atenia-task-$id.slice" | wc -l'''
+expect_stdout = '^held\nstopped in under 5 s\nprocess gone\ncode=1 status=143\n0\ns "failed"\ns "agent_failed"\n0$'
+timeout_s = 180
+
+# From here on, the stand-in.
+[[step]]
+name = "the test agent takes the place of atenia-agent"
+run = '''install -m 0755 /usr/lib/atenia/test/atenia-test-agent /usr/lib/atenia/atenia-agent
+cmp /usr/lib/atenia/test/atenia-test-agent /usr/lib/atenia/atenia-agent && echo ok'''
+expect_stdout = '^ok$'
 
 # --- part 1: one task in its units, probed from inside ----------------------
 
