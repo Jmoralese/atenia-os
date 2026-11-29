@@ -22,9 +22,15 @@ after it). A task that ends any other way, such as the trace limit
 running units. When the agent service ends, its
 systemd result decides the end: `timeout` (`RuntimeMaxSec=` reached) is
 `timed_out` with reason `wall_time_exceeded`, `oom-kill` is `failed` with
-`oom`, and an exit status gives only the reasons an agent may report
-(`agent_failed`, `plan_invalid`, `provider_error`, `protocol_mismatch`,
-`internal`, `unavailable`); any other status is `agent_failed`. A planning
+`oom`, and the agent's exit status and its `TaskRuntime1.Finish` outcome give
+only the reasons an agent may report (`agent_failed`, `plan_invalid`,
+`provider_error`, `protocol_mismatch`, `internal`, `unavailable`); any other
+code is `agent_failed`, so an agent cannot make its task look `cancelled` or
+refused a grant, and when the two name different reasons the reason is
+`agent_failed` ([internal.md](internal.md#orgateniataskruntime1-served-by-taskd-to-the-agent)).
+An agent's report never gives a budget reason, so an agent that stops at its
+step budget ends `failed` with `agent_failed`; taskd logs the outcome the agent
+claimed next to the reason it stored. A planning
 task never ends `done`: it goes on only with a plan, and submitting one is
 T024's. `Resume` of an `interrupted` task without a grant plans it again in
 new units. Without a service manager on the bus (`org.freedesktop.systemd1`)

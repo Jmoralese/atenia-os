@@ -2,20 +2,32 @@
 //! (ADR-0004, "Lifecycle").
 //!
 //! The agent reads untrusted content and may be compromised, so its exit
-//! status is a claim, not a fact. It can report only the reasons in
-//! [`AGENT_REPORTABLE`]; every other status names [`Code::AgentFailed`], so
-//! a compromised agent cannot make its task look cancelled by the person, out
-//! of budget, timed out or refused a grant (issue #49). What the agent cannot
-//! fake comes from systemd: `Result=timeout` for `RuntimeMaxSec=`,
-//! `Result=oom-kill`, and taskd's own record that the person cancelled.
+//! status and its `Finish` outcome are claims, not facts. Through either it
+//! can report only the reasons in [`AGENT_REPORTABLE`]; every other code
+//! becomes [`Code::AgentFailed`], so a compromised agent cannot make its task
+//! look cancelled by the person, out of budget, timed out or refused a grant
+//! (issues #49 and #125). What the agent cannot fake comes from systemd:
+//! `Result=timeout` for `RuntimeMaxSec=`, `Result=oom-kill`, and taskd's own
+//! record that the person cancelled.
+//!
+//! `Finish` and the exit status are two reports of one outcome: the agent
+//! calls `Finish` and then exits with the matching status (0 for `done`,
+//! otherwise the code's number). Neither wins over the other. When the agent
+//! called `Finish` and the two disagree, after both are limited to the
+//! reportable reasons, the task fails with `agent_failed`: an agent that
+//! contradicts itself is broken or compromised, and taking either side would
+//! let it pick. Without `Finish` the exit status alone gives the reason.
 
-use atenia_proto::Code;
+use std::str::FromStr;
+
 use atenia_proto::task::TaskState;
+use atenia_proto::{Code, UnknownValue};
 
 /// `CLD_EXITED`: `ExecMainCode=` of a main process that called `exit`.
 pub const CLD_EXITED: i32 = 1;
 
-/// The reasons an agent may give with its exit status. `unavailable` is also
+/// The reasons an agent may give, with its exit status or in `Finish`.
+/// `unavailable` is also
 /// what `atenia-sandbox-exec` exits with when the kernel lacks the Landlock
 /// ABI it needs, and `internal` and `agent_failed` cover the agent's own
 /// faults. Reasons that only the person (`cancelled`, `grant_denied`),
@@ -49,8 +61,45 @@ pub struct End {
 pub enum Finished {
     /// `Finish("done", …)`.
     Done,
-    /// `Finish("failed", …)`; the reason is its exit status.
-    Failed,
+    /// `Finish("<code>", …)`: the agent says the task failed with this
+    /// catalog code. It is the agent's claim, any code of the catalog;
+    /// [`task_end`] keeps it only if an agent may report it.
+    Failed(Code),
+}
+
+impl Finished {
+    /// The wire string: `done` or the code's name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::Failed(code) => code.name(),
+        }
+    }
+}
+
+impl FromStr for Finished {
+    type Err = UnknownValue;
+
+    /// `done`, or the name of any catalog code (`steps_exhausted`), as
+    /// docs/architecture/dbus/internal.md defines `Finish`'s `outcome`.
+    fn from_str(s: &str) -> Result<Self, UnknownValue> {
+        if s == "done" {
+            Ok(Self::Done)
+        } else {
+            s.parse().map(Self::Failed)
+        }
+    }
+}
+
+/// `code` if an agent may report it, else `agent_failed`.
+#[must_use]
+pub fn reportable(code: Code) -> Code {
+    if AGENT_REPORTABLE.contains(&code) {
+        code
+    } else {
+        Code::AgentFailed
+    }
 }
 
 /// The reason an agent's exit status names: a reportable code, `unavailable`
@@ -65,8 +114,7 @@ pub fn reason_of_exit_status(status: i32) -> Code {
     u8::try_from(status)
         .ok()
         .and_then(Code::from_number)
-        .filter(|c| AGENT_REPORTABLE.contains(c))
-        .unwrap_or(Code::AgentFailed)
+        .map_or(Code::AgentFailed, reportable)
 }
 
 /// The state and reason a task in state `during` reaches when its agent
@@ -76,6 +124,11 @@ pub fn reason_of_exit_status(status: i32) -> Code {
 /// with `done` and exited 0. A `planning` task needs a plan to go on, which
 /// is handed over by the planning flow, not by an exit status, so any end of
 /// its agent without one fails it.
+///
+/// A failure's reason is the reportable reason that both `Finish` and the
+/// exit status name, or the exit status's alone when the agent did not call
+/// `Finish`; when they disagree it is `agent_failed` (module
+/// documentation).
 #[must_use]
 pub fn task_end(
     during: TaskState,
@@ -98,7 +151,14 @@ pub fn task_end(
     match (end.exec_main_status, finished) {
         (0, Some(Finished::Done)) if during == TaskState::Running => (TaskState::Done, None),
         (0, _) => failed(Code::AgentFailed),
-        (status, _) => failed(reason_of_exit_status(status)),
+        (status, None) => failed(reason_of_exit_status(status)),
+        (status, Some(Finished::Failed(code)))
+            if reportable(code) == reason_of_exit_status(status) =>
+        {
+            failed(reportable(code))
+        }
+        // Finish(done) with a non-zero status, or two different reasons.
+        (_, Some(_)) => failed(Code::AgentFailed),
     }
 }
 
@@ -146,7 +206,11 @@ mod tests {
         );
         for (during, finished) in [
             (TaskState::Running, None),
-            (TaskState::Running, Some(Finished::Failed)),
+            (
+                TaskState::Running,
+                Some(Finished::Failed(Code::PlanInvalid)),
+            ),
+            (TaskState::Running, Some(Finished::Failed(Code::Internal))),
             (TaskState::Planning, Some(Finished::Done)),
             (TaskState::Planning, None),
         ] {
@@ -158,42 +222,115 @@ mod tests {
         }
     }
 
+    /// Codes that only the person, taskd, systemd or a launcher may assert.
+    const NOT_THE_AGENTS: [Code; 16] = [
+        Code::Cancelled,
+        Code::GrantDenied,
+        Code::DecisionExpired,
+        Code::BudgetExhausted,
+        Code::StepsExhausted,
+        Code::TokensExhausted,
+        Code::MoneyExhausted,
+        Code::WallTimeExceeded,
+        Code::Oom,
+        Code::TaskdStopped,
+        Code::RootIdentityMismatch,
+        Code::MaskNotApplied,
+        Code::TraceLimit,
+        Code::DecisionLimit,
+        Code::PolicyDenied,
+        Code::OutOfScope,
+    ];
+
     #[test]
     fn an_agent_cannot_assert_what_only_others_may() {
-        // Issue #49: cancelled and grant_denied never come from an exit
-        // status, nor do the budget, decision, system and launcher reasons.
-        for code in [
-            Code::Cancelled,
-            Code::GrantDenied,
-            Code::DecisionExpired,
-            Code::BudgetExhausted,
-            Code::StepsExhausted,
-            Code::TokensExhausted,
-            Code::MoneyExhausted,
-            Code::WallTimeExceeded,
-            Code::Oom,
-            Code::TaskdStopped,
-            Code::RootIdentityMismatch,
-            Code::MaskNotApplied,
-            Code::TraceLimit,
-            Code::DecisionLimit,
-            Code::PolicyDenied,
-            Code::OutOfScope,
-        ] {
+        // Issues #49 and #125: cancelled and grant_denied never come from an
+        // exit status or from Finish, nor do the budget, decision, system
+        // and launcher reasons, even when the two agree.
+        for code in NOT_THE_AGENTS {
             let status = i32::from(code.number());
+            for finished in [None, Some(Finished::Failed(code))] {
+                for during in [TaskState::Planning, TaskState::Running] {
+                    assert_eq!(
+                        task_end(during, &exited(status), finished),
+                        (TaskState::Failed, Some(Code::AgentFailed)),
+                        "{code} {finished:?} {during}"
+                    );
+                }
+            }
+            // Nor does Finish make a reportable exit status into it.
             assert_eq!(
-                task_end(TaskState::Running, &exited(status), Some(Finished::Failed)),
+                task_end(
+                    TaskState::Running,
+                    &exited(i32::from(Code::PlanInvalid.number())),
+                    Some(Finished::Failed(code))
+                ),
                 (TaskState::Failed, Some(Code::AgentFailed)),
                 "{code}"
             );
         }
         for code in AGENT_REPORTABLE {
             let status = i32::from(code.number());
+            for finished in [None, Some(Finished::Failed(code))] {
+                assert_eq!(
+                    task_end(TaskState::Planning, &exited(status), finished),
+                    (TaskState::Failed, Some(code)),
+                    "{code} {finished:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn finish_and_an_exit_status_that_disagree_are_an_agent_failure() {
+        let status = |c: Code| exited(i32::from(c.number()));
+        for (finished, end) in [
+            (
+                Finished::Failed(Code::PlanInvalid),
+                status(Code::ProviderError),
+            ),
+            (
+                Finished::Failed(Code::Internal),
+                status(Code::ProtocolMismatch),
+            ),
+            (Finished::Failed(Code::ProviderError), exited(1)),
+            (Finished::Done, status(Code::PlanInvalid)),
+            (Finished::Done, status(Code::Internal)),
+        ] {
             assert_eq!(
-                task_end(TaskState::Planning, &exited(status), None),
-                (TaskState::Failed, Some(code)),
-                "{code}"
+                task_end(TaskState::Running, &end, Some(finished)),
+                (TaskState::Failed, Some(Code::AgentFailed)),
+                "{finished:?} {end:?}"
             );
+        }
+    }
+
+    #[test]
+    fn finish_takes_done_or_any_catalog_code_name() {
+        assert_eq!("done".parse::<Finished>().unwrap(), Finished::Done);
+        for &code in Code::ALL {
+            let finished: Finished = code.name().parse().unwrap();
+            assert_eq!(finished, Finished::Failed(code));
+            assert_eq!(finished.as_str(), code.name());
+        }
+        assert_eq!(
+            "steps_exhausted".parse::<Finished>().unwrap(),
+            Finished::Failed(Code::StepsExhausted)
+        );
+        for bad in ["failed", "", "Done", "maybe", "internal "] {
+            assert!(bad.parse::<Finished>().is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn reportable_keeps_only_the_agents_codes() {
+        for &code in Code::ALL {
+            let kept = reportable(code);
+            if AGENT_REPORTABLE.contains(&code) {
+                assert_eq!(kept, code);
+            } else {
+                assert_eq!(kept, Code::AgentFailed, "{code}");
+            }
         }
     }
 

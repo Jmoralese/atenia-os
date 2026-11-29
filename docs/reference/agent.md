@@ -116,6 +116,12 @@ catalog is in
 42), when taskd's connection closes (`taskd_stopped`), and on `SIGTERM`,
 which is how taskd cancels a task (exit status 143).
 
+taskd takes both reports as claims: the task's reason keeps only the codes
+an agent may report (`agent_failed`, `plan_invalid`, `provider_error`,
+`protocol_mismatch`, `internal`, `unavailable`), and any other, the budget
+codes included, shows as `agent_failed`
+([Tasks1.md](../architecture/dbus/Tasks1.md)).
+
 ## Logs
 
 The agent logs to standard error, which systemd connects to the journal of

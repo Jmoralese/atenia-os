@@ -33,11 +33,22 @@ confirms it with `GetUnitByPIDFD` (ADR-0004).
 (revision 1) on each agent's channel, a socket pair whose other end is the
 agent service's standard input and output. `Hello` comes first and once;
 `tools_json` is `[]` until grants and the toolhost are wired in. `Note` takes
-`note` and `plan` events only, stored with source `agent`. `Finish` takes
-`done` or `failed` and a result that is empty or a JSON object of at most
-1 MiB, once; a task ends `done` only if it was `running`, called
-`Finish("done", ...)` and exited 0. `GetContext`, `ModelCall`, `ToolCall` and
-`WaitDecision` are not served yet (`org.freedesktop.DBus.Error.UnknownMethod`).
+`note` and `plan` events only, stored with source `agent`. `Finish` takes, once,
+the `outcome` of the section below (`done` or the name of any catalog code;
+anything else is refused with `InvalidArgument`) and a result that is empty or
+a JSON object of at most 1 MiB. taskd treats the outcome and the exit status
+as claims of a possibly compromised agent (issues #49, #125): a task ends
+`done` only if it was `running`, called `Finish("done", ...)` and exited 0. A
+failure keeps the code only if it is one an agent may report (`agent_failed`,
+`plan_invalid`, `provider_error`, `protocol_mismatch`, `internal`,
+`unavailable`); any other, such as `cancelled`, `grant_denied`,
+`decision_expired`, `root_identity_mismatch` or `steps_exhausted`, becomes
+`agent_failed`. Neither report wins over the other: when the agent called
+`Finish` and its outcome and exit status, so limited, name different reasons,
+the task fails with `agent_failed`; without `Finish` the exit status alone
+decides. systemd's `timeout` and `oom-kill` and the person's cancel win over
+both (Tasks1.md). `GetContext`, `ModelCall`, `ToolCall` and `WaitDecision` are
+not served yet (`org.freedesktop.DBus.Error.UnknownMethod`).
 
 ```
 Hello(in u protocol, out a{sv} task)

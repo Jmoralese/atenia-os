@@ -50,7 +50,7 @@ use zbus::names::BusName;
 use zbus::proxy::CacheProperties;
 use zbus::{Connection, OwnedObjectPath};
 
-use self::outcome::End;
+use self::outcome::{End, Finished};
 use self::runtime::{Runtime, Session};
 use self::systemd::{ManagerProxy, ServiceProxy, UnitProxy};
 use self::units::{Limits, UnitNames};
@@ -649,18 +649,20 @@ impl Executor {
         let Some(taskd) = self.taskd.upgrade() else {
             return;
         };
-        let finished = run.session.finished();
-        let result = finished.as_ref().map(|(_, r)| r.clone());
+        let (finished, result) = run.session.finished().unzip();
         let wall = active.map_or(0, |d| u32::try_from(d.as_secs()).unwrap_or(u32::MAX));
         let outcome = match taskd.task(id).await {
             Ok(r) if !r.task.state.is_final() && r.task.state != TaskState::Interrupted => end
                 .as_ref()
-                .map(|e| outcome::task_end(r.task.state, e, finished.map(|(f, _)| f))),
+                .map(|e| outcome::task_end(r.task.state, e, finished)),
             _ => return,
         };
         let (to, reason) = outcome.unwrap_or((TaskState::Failed, Some(Code::Unavailable)));
+        // What the agent claimed in Finish, next to what taskd made of it.
         tracing::info!(
             atenia_task = %id,
+            finish = finished.map_or("none", Finished::as_str),
+            reason = reason.map_or("none", Code::name),
             result = end.as_ref().map_or("unknown", |e| e.result.as_str()),
             exec_main_code = end.as_ref().map_or(0, |e| e.exec_main_code),
             exec_main_status = end.as_ref().map_or(0, |e| e.exec_main_status),

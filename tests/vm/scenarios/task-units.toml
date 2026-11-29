@@ -7,7 +7,8 @@
 # MemoryMax= as failed/oom, and the agent's exit status gives only reasons an
 # agent may report (issue #49).
 #
-# atenia-agent itself is T014. atenia-test-agent (package atenia-taskd-testkit,
+# atenia-agent (T014) needs TaskRuntime1 methods taskd does not serve yet
+# (ModelCall, ToolCall). atenia-test-agent (package atenia-taskd-testkit,
 # test images only) takes its place: it speaks TaskRuntime1 to taskd over
 # its channel and does what the task's request says (crates/atenia-taskd/
 # testkit). With the request "probe <targets>" it tries, from inside the

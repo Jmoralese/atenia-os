@@ -718,8 +718,15 @@ async fn finish_is_validated_and_a_planning_task_never_ends_done() {
     let names = UnitNames::of(&id);
     let agent = systemd.agent(&names.agent).await;
     let _: Dict = agent.call("Hello", &(1_u32,)).await.unwrap();
-    let bad: Result<(), _> = agent.call("Finish", &("maybe", "")).await;
-    assert!(bad.is_err());
+    // `done` or a catalog code's name; `failed` is neither.
+    for bad in ["maybe", "failed", ""] {
+        let refused: zbus::Result<()> = agent.call("Finish", &(bad, "")).await;
+        assert_eq!(
+            error_name(refused).as_deref(),
+            Some("org.atenia.Error.InvalidArgument"),
+            "{bad:?}"
+        );
+    }
     let not_object: Result<(), _> = agent.call("Finish", &("done", "[1]")).await;
     assert!(not_object.is_err());
     let () = agent
@@ -732,6 +739,60 @@ async fn finish_is_validated_and_a_planning_task_never_ends_done() {
     // Planning goes on only with a plan, which an exit status cannot give.
     assert_eq!(reaches(&task, TaskState::Failed).await, "agent_failed");
     assert_eq!(task.get_result().await.unwrap(), "");
+}
+
+/// The D-Bus error name of a failed call, `None` if it did not fail with a
+/// method error.
+fn error_name(r: zbus::Result<()>) -> Option<String> {
+    match r {
+        Err(zbus::Error::MethodError(name, _, _)) => Some(name.as_str().to_owned()),
+        _ => None,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn finish_names_a_catalog_code_but_gives_only_the_agents_reasons() {
+    let bus = Bus::start();
+    let systemd = Systemd::start(&bus).await;
+    let home = Home::new();
+    let _taskd = taskd(&home, &bus, planning(600)).await;
+    let conn = bus.connect().await;
+    // (Finish outcome, exit status, the task's reason). Issue #125: Finish
+    // takes any catalog code, as TaskRuntime1 defines it, but cancelled
+    // (34), grant_denied (40) and the budget code steps_exhausted (36) are
+    // not the agent's to give, even with the matching exit status. A
+    // reportable code stands when the exit status names it too; when the
+    // two disagree, the task fails with agent_failed.
+    let cases = [
+        ("cancelled", 34, "agent_failed"),
+        ("grant_denied", 40, "agent_failed"),
+        ("decision_expired", 41, "agent_failed"),
+        ("root_identity_mismatch", 43, "agent_failed"),
+        ("steps_exhausted", 36, "agent_failed"),
+        ("cancelled", 46, "agent_failed"),
+        ("plan_invalid", 46, "plan_invalid"),
+        ("internal", 47, "internal"),
+        ("provider_error", 33, "provider_error"),
+        ("provider_error", 46, "agent_failed"),
+        ("done", 46, "agent_failed"),
+    ];
+    for (outcome, status, reason) in cases {
+        let (id, task) = create(&conn, &format!("finish {outcome} {status}")).await;
+        let names = UnitNames::of(&id);
+        let agent = systemd.agent(&names.agent).await;
+        let _: Dict = agent.call("Hello", &(1_u32,)).await.unwrap();
+        let () = agent
+            .call("Finish", &(outcome, r#"{"schema":"atenia.surface/1"}"#))
+            .await
+            .unwrap_or_else(|e| panic!("Finish({outcome}) was refused: {e}"));
+        systemd.exit(&names.agent, status).await;
+        assert_eq!(
+            reaches(&task, TaskState::Failed).await,
+            reason,
+            "Finish({outcome}), exit {status}"
+        );
+        assert_eq!(task.state().await.unwrap(), "failed");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

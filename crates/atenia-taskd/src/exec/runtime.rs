@@ -169,18 +169,19 @@ impl Runtime {
     }
 
     /// `Finish(s outcome, s result_surface_json)`: the agent's last call,
-    /// `done` with the result or `failed` (the reason is its exit status).
+    /// `done` with the result, or the name of the catalog code the task
+    /// failed with (`steps_exhausted`). Any catalog code is accepted, as
+    /// the contract says; the task's reason keeps it only if an agent may
+    /// report it and the exit status names the same reason
+    /// ([`super::outcome::task_end`]), so `Finish("cancelled")` cannot make
+    /// the task look cancelled (issue #125).
     fn finish(&self, outcome: &str, result_surface_json: String) -> Result<(), Error> {
         self.require_hello()?;
-        let finished = match outcome {
-            "done" => Finished::Done,
-            "failed" => Finished::Failed,
-            other => {
-                return Err(Error::InvalidArgument(format!(
-                    "outcome must be done or failed, not {other:?}"
-                )));
-            }
-        };
+        let finished: Finished = outcome.parse().map_err(|_| {
+            Error::InvalidArgument(format!(
+                "outcome must be done or the name of a catalog code, not {outcome:?}"
+            ))
+        })?;
         if result_surface_json.len() > MAX_DOCUMENT_BYTES {
             return Err(Error::InvalidArgument(format!(
                 "the result is {} bytes, more than the limit of {MAX_DOCUMENT_BYTES}",
