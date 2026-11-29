@@ -74,7 +74,7 @@ name = "write_any"
 effect = "reversible"
 
 # Sets set-ID bits in the sandbox's own /tmp, which the seccomp profile
-# refuses (ADR-0017); "reversible" because /tmp ends with the task.
+# refuses (ADR-0018); "reversible" because /tmp ends with the task.
 [[action]]
 name = "set_id"
 effect = "reversible"

@@ -1,0 +1,67 @@
+# Maintainer: Javier Morales <155529581+Jmoralese@users.noreply.github.com>
+#
+# PKGBUILD of the AtenIA OS graphical session (PKGBUILD(5), ADR-0008): labwc
+# with the AtenIA configuration, the greetd login with ReGreet in cage, the
+# Wayland session file and atenia-session.target, plus the fonts, icons,
+# PipeWire and portal backends the session needs. It packages files of the
+# checkout (data/session/), so, like packaging/arch/atenia, it builds from the
+# atenia-workspace.tar that scripts/build-packages.sh packs; built on its own
+# it stops at once because that source is missing. See packaging/README.md and
+# docs/user/desktop-session.md.
+#
+# The package is written as package_atenia-session() rather than package():
+# makepkg checks a top-level depends=() against the build machine, but the
+# run-time dependencies of these data files are not needed to build them,
+# and the dev container has no desktop. pacman resolves them when the
+# package is installed (the ISO build installs it from the pinned snapshot).
+
+pkgname=(atenia-session)
+# The workspace version in /Cargo.toml; tests/packaging/build.test.sh checks
+# that the two agree.
+pkgver=0.0.0
+pkgrel=1
+pkgdesc="AtenIA OS graphical session: labwc, greetd login, atenia-session.target (pre-alpha)"
+arch=(any)
+url="https://github.com/Jmoralese/atenia-os"
+license=(Apache-2.0)
+# The checkout as scripts/build-packages.sh packs it, different on every
+# build, so there is no checksum to pin.
+source=(atenia-workspace.tar)
+sha256sums=(SKIP)
+
+package_atenia-session() {
+    # The compositor and the Xwayland server for X11 applications, the
+    # background and a terminal for manual mode; the login daemon, its
+    # greeter and the greeter's kiosk compositor; the portal frontend with the
+    # wlr backend (screen capture) and the GTK one (file choosers); PipeWire
+    # with its session manager and PulseAudio server; fonts, icons and the
+    # cursor theme. dbus provides dbus-update-activation-environment, which
+    # the autostart runs; systemd the user manager and the targets;
+    # atenia-common the NOTICE that Apache-2.0 asks to ship with these files.
+    depends=(
+        labwc xorg-xwayland swaybg foot
+        greetd greetd-regreet cage
+        xdg-desktop-portal xdg-desktop-portal-wlr xdg-desktop-portal-gtk
+        pipewire wireplumber pipewire-pulse
+        noto-fonts adwaita-icon-theme adwaita-cursors
+        atenia-common bash dbus systemd
+    )
+    cd atenia-workspace
+    install -Dm755 data/session/atenia-session "${pkgdir}/usr/bin/atenia-session"
+    install -Dm644 data/session/atenia.desktop "${pkgdir}/usr/share/wayland-sessions/atenia.desktop"
+    install -Dm644 data/session/systemd/user/atenia-session.target \
+        "${pkgdir}/usr/lib/systemd/user/atenia-session.target"
+    install -Dm644 data/session/systemd/user/atenia-background.service \
+        "${pkgdir}/usr/lib/systemd/user/atenia-background.service"
+    install -Dm644 data/session/systemd/system/greetd.service.d/10-atenia.conf \
+        "${pkgdir}/usr/lib/systemd/system/greetd.service.d/10-atenia.conf"
+    install -Dm644 data/session/greetd/config.toml "${pkgdir}/usr/share/atenia/greetd/config.toml"
+    install -Dm644 data/session/greetd/regreet.toml "${pkgdir}/usr/share/atenia/greetd/regreet.toml"
+    install -Dm644 data/session/greetd/wayland-sessions/labwc.desktop \
+        "${pkgdir}/usr/share/atenia/greetd/data/wayland-sessions/labwc.desktop"
+    install -Dm644 data/session/labwc/rc.xml "${pkgdir}/usr/share/atenia/xdg/labwc/rc.xml"
+    install -Dm644 data/session/labwc/environment "${pkgdir}/usr/share/atenia/xdg/labwc/environment"
+    install -Dm755 data/session/labwc/autostart "${pkgdir}/usr/share/atenia/xdg/labwc/autostart"
+    install -Dm755 data/session/labwc/shutdown "${pkgdir}/usr/share/atenia/xdg/labwc/shutdown"
+    install -Dm644 docs/user/desktop-session.md "${pkgdir}/usr/share/doc/atenia/desktop-session.md"
+}

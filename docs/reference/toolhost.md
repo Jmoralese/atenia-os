@@ -92,7 +92,7 @@ given). The first is an allow-list close to systemd's `@system-service`, with
 `ioctl(TIOCSTI)` and `ioctl(TIOCLINUX)`. The second refuses `socket(2)` with
 `EAFNOSUPPORT` for every family but `AF_UNIX`, and `AF_INET`/`AF_INET6` with
 `network = "proxy"`. The third and fourth are systemd's `RestrictSUIDSGID=yes`
-(ADR-0017): `chmod`, `fchmod`, `fchmodat`, `fchmodat2`, `mkdir`, `mkdirat`,
+(ADR-0018): `chmod`, `fchmod`, `fchmodat`, `fchmodat2`, `mkdir`, `mkdirat`,
 `mknod`, `mknodat`, `creat`, and `open`/`openat` with `O_CREAT` or
 `O_TMPFILE`, fail with `EPERM` when the mode has the set-user-ID or
 set-group-ID bit, and `openat2` fails with `ENOSYS`. ADR-0006 writes
@@ -101,7 +101,7 @@ the equivalent `--add-seccomp-fd` four times.
 
 The toolhost loads the third program on itself when it starts, so that it and
 the bubblewrap processes it starts cannot set those bits either, except
-through `openat2(2)`, which bubblewrap needs (ADR-0017, threat model R34).
+through `openat2(2)`, which bubblewrap needs (ADR-0018, threat model R34).
 
 **Landlock** (inside the sandbox, by the launcher): ABI 6 required
 (`CompatLevel::HardRequirement`); file-system rules equal to the binds
@@ -125,7 +125,7 @@ SystemCallFilter=~io_uring_setup io_uring_enter io_uring_register
 The tools unit also refuses `syslog`, `sethostname` and `setdomainname`
 (`SystemCallFilter=~syslog sethostname setdomainname`), and it has neither
 `RestrictSUIDSGID=yes` nor `ProtectKernelTunables=yes`,
-`ProtectKernelLogs=yes` or `ProtectHostname=yes` (ADR-0017), because the VM
+`ProtectKernelLogs=yes` or `ProtectHostname=yes` (ADR-0018), because the VM
 scenario found that bubblewrap cannot start under them:
 
 * under `RestrictSUIDSGID=yes`, systemd makes `openat2(2)` fail with `ENOSYS`,

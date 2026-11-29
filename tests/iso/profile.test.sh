@@ -95,7 +95,7 @@ if command -v pacman-conf >/dev/null 2>&1; then
 fi
 
 t "the live system installs the [atenia] packages and its keyring"
-for pkg in atenia-common atenia-keyring atenia-capd atenia-taskd polkit; do
+for pkg in atenia-common atenia-keyring atenia-capd atenia-taskd atenia-llm atenia-llama-server atenia-session wayland-utils polkit; do
     grep -qxF "${pkg}" "${ISO}/packages.x86_64" || fail "${pkg} is not in packages.x86_64"
 done
 
@@ -287,9 +287,13 @@ else
     fail "${rule} is missing"
 fi
 
-t "the serial console logs root in"
+t "the serial console logs root in, and no other console does"
 assert_contains "$(cat "${ISO}/airootfs/etc/systemd/system/serial-getty@ttyS0.service.d/autologin.conf")" \
     "--autologin root" "serial getty drop-in"
+# tty1 belongs to greetd (greetd.service conflicts with getty@tty1.service).
+assert_eq "airootfs/etc/systemd/system/serial-getty@ttyS0.service.d/autologin.conf" \
+    "$(grep -rl -- '--autologin' "${ISO}/airootfs" | sed "s|^${ISO}/||" | sort | paste -sd' ')" \
+    "files that log someone in on a console"
 
 # --- identity and branding --------------------------------------------------
 
@@ -407,13 +411,59 @@ done
 t "every enabled unit has a VM condition or belongs to the base system"
 for unit in ${enabled}; do
     case "${unit}" in
-        atenia-pacman-keyring.service | systemd-*.service) ;;
+        atenia-pacman-keyring.service | greetd.service | systemd-*.service) ;;
         *)
             [[ -f "${ISO}/airootfs/etc/systemd/system/${unit}.d/10-atenia-virt.conf" ]] ||
                 fail "${unit} is enabled without a VM condition"
             ;;
     esac
 done
+
+# --- the graphical session of the live medium (T028) -------------------------
+
+LIVE_GREETD="${ISO}/airootfs/etc/greetd/atenia-live.toml"
+VENDOR_GREETD="${REPO_ROOT}/data/session/greetd/config.toml"
+LIVE_DROPIN="${ISO}/airootfs/etc/systemd/system/greetd.service.d/20-atenia-live.conf"
+
+# toml_key <file> <table> <key>: the raw value of `key = value` in [table].
+toml_key() {
+    awk -v want="[$2]" -v key="$3" '
+        /^[[:space:]]*\[/ { gsub(/[[:space:]]/, ""); table = $0; next }
+        table == want && $0 ~ "^[[:space:]]*" key "[[:space:]]*=" {
+            sub(/^[^=]*=[[:space:]]*/, ""); print; exit
+        }' "$1"
+}
+
+t "the enable hook enables greetd, the display manager"
+assert_contains " ${enabled} " " greetd.service " "enabled units"
+
+t "the live greetd configuration is the package's plus an initial session for live"
+assert_eq "[terminal] [default_session] [initial_session]" \
+    "$(sed -n 's/^\(\[[a-z_]*\]\)$/\1/p' "${LIVE_GREETD}" | paste -sd' ')" "tables of atenia-live.toml"
+for spec in terminal:vt default_session:command default_session:user; do
+    assert_eq "$(toml_key "${VENDOR_GREETD}" "${spec%%:*}" "${spec#*:}")" \
+        "$(toml_key "${LIVE_GREETD}" "${spec%%:*}" "${spec#*:}")" "${spec} (same as data/session/greetd/config.toml)"
+done
+assert_eq '"live"' "$(toml_key "${LIVE_GREETD}" initial_session user)" "initial_session user (never root)"
+assert_eq '"/usr/bin/atenia-session"' "$(toml_key "${LIVE_GREETD}" initial_session command)" \
+    "initial_session command"
+assert_eq "atenia-live.toml" "$(find "${ISO}/airootfs/etc/greetd" -type f -printf '%f\n')" "files in /etc/greetd"
+
+t "the live drop-in replaces the package's greetd command, and sorts after its drop-in"
+assert_eq "ExecStart=|ExecStart=/usr/bin/greetd --config /etc/greetd/atenia-live.toml" \
+    "$(grep '^ExecStart=' "${LIVE_DROPIN}" | paste -sd'|')" "ExecStart= lines"
+assert_eq "10-atenia.conf 20-atenia-live.conf" \
+    "$(printf '%s\n' 20-atenia-live.conf \
+        "$(basename "$(find "${REPO_ROOT}/data/session/systemd/system/greetd.service.d" -name '*.conf')")" |
+        LC_ALL=C sort | paste -sd' ')" "drop-in order (the later one wins)"
+
+t "the live account is a regular user with its own home, in no extra group"
+assert_eq 'u live 1100 "AtenIA OS live session" /home/live /bin/bash' \
+    "$(grep -v '^#' "${ISO}/airootfs/etc/sysusers.d/atenia-live.conf" | sed '/^$/d')" "sysusers.d line"
+assert_eq "d /home/live 0700 live live -" \
+    "$(grep -v '^#' "${ISO}/airootfs/etc/tmpfiles.d/atenia-live.conf" | sed '/^$/d')" "tmpfiles.d line"
+assert_eq "" "$(grep -rn '\blive\b' "${ISO}/airootfs/etc/sudoers.d" "${ISO}/airootfs/etc/group" 2>/dev/null || true)" \
+    "sudo rules or groups naming live"
 
 # --- boot entries and consoles, in more detail ------------------------------
 
@@ -445,18 +495,15 @@ assert_line "${ISO}/efiboot/loader/loader.conf" "default 01-atenia-live.conf"
 t "the BIOS menu is on the same serial port and at the same speed as the kernel console"
 assert_eq "0 115200" "$(boot_line "${sys}" SERIAL)" "SERIAL directive of syslinux.cfg"
 
-t "the autologin drop-ins clear ExecStart= before they set it"
+t "the autologin drop-in clears ExecStart= before it sets it"
 # A service has one ExecStart= (unless it is oneshot): without the empty line
 # systemd refuses the unit and no getty starts on that console.
-for dropin in serial-getty@ttyS0.service.d/autologin.conf getty@tty1.service.d/autologin.conf; do
-    file="${ISO}/airootfs/etc/systemd/system/${dropin}"
-    assert_eq "ExecStart=|ExecStart=-/usr/bin/agetty" \
-        "$(grep '^ExecStart=' "${file}" | cut -d' ' -f1 | tr '\n' '|' | sed 's/|$//')" \
-        "ExecStart= lines of ${dropin}"
-    assert_contains "$(cat "${file}")" "--autologin root" "${dropin}"
-done
-assert_contains "$(cat "${ISO}/airootfs/etc/systemd/system/serial-getty@ttyS0.service.d/autologin.conf")" \
-    " 115200," "baud rates of the serial getty (the first is the kernel console's)"
+file="${ISO}/airootfs/etc/systemd/system/serial-getty@ttyS0.service.d/autologin.conf"
+assert_eq "ExecStart=|ExecStart=-/usr/bin/agetty" \
+    "$(grep '^ExecStart=' "${file}" | cut -d' ' -f1 | tr '\n' '|' | sed 's/|$//')" \
+    "ExecStart= lines of the serial getty drop-in"
+assert_contains "$(cat "${file}")" "--autologin root" "serial getty drop-in"
+assert_contains "$(cat "${file}")" " 115200," "baud rates of the serial getty (the first is the kernel console's)"
 
 t "the initramfs has the archiso hook, after udev"
 hooks_line="$(grep '^HOOKS=' "${ISO}/airootfs/etc/mkinitcpio.conf.d/archiso.conf")"

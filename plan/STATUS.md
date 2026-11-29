@@ -5,8 +5,8 @@ Repository private until Javier says "launch".
 
 ## Now
 
-- Phase: F0 foundations.
-- Wave: 5 (T012 resumed, T016 local model, T020 toolhost, T028 graphical session).
+- Phase: F1 core services.
+- Wave: 6 (T020 resumed for the ADR-0017 review, T013 task units, T014 agent loop, T017 atenia-ctl, T024 decision flow).
 
 ## How the loop works
 
@@ -33,3 +33,4 @@ where required) → fix up to three rounds → integrate. After the wave it upda
 | 2 | 2026-11-28 | T002, T005, T006, T011 | All four merged. T002 converged in one more round; 4 follow-up issues filed. PR CI passes in about 1 minute with the cached image. The ISO (589 MiB) boots under UEFI and BIOS to a root shell with 0 failed units. 22 agents, about 135 minutes. |
 | 3 | 2026-11-28 | T003, T007, T008, T010 | All four merged. Threat model with 63 controls mapped to tasks and to T025 cases (ADR-0014); QEMU harness passes boot-smoke under UEFI and BIOS; signed [atenia] repository on the ISO; atenia-proto crate. Paused once at 93 % of the 5-hour window and resumed after the reset without redoing finished work. |
 | 4 | 2026-11-28 | T009, T012, T015, T019, T038 | Four merged: main CI (packages, ISO, QEMU boot), routerd (OpenAI-compatible and Anthropic adapters, routing policy), capd (capability broker), run-vm.sh. T012 taskd still open (PR #60) after its fix round; resumes next wave. Main workflow red on the history-key scan gaps. 34 agents, about 2 h 45 min. |
+| 5 | 2026-11-29 | T012, T016, T020, T028 | Three merged: taskd (task store, lifecycle, Tasks1/Decisions1 on D-Bus), local model service (atenia-models crate, pinned llama.cpp, catalog of eight Apache-2.0 models with SHA-256, hardware tiers), graphical session (labwc, greetd with ReGreet, no autologin on the installed system). T020 toolhost passes its 31-step VM scenario but needs ADR-0017 (proposed): on the pinned stack bubblewrap cannot start under four of ADR-0004's unit settings, so the tools unit drops them and compensates with seccomp. Main went green again without a fix. The 5-hour watch fired at 90 % but its notice arrived after the reset; the watch now fires at 87 %. 28 agents, about 5 h 55 min. |

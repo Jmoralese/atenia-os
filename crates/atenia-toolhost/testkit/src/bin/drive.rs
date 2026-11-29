@@ -88,7 +88,7 @@ const LIB: &str = "/usr/lib/atenia";
 /// The baseline of every task service (ADR-0004, "Confinement"), except
 /// `RestrictSUIDSGID=yes`, `ProtectKernelTunables=yes`,
 /// `ProtectKernelLogs=yes` and `ProtectHostname=yes`, which the tools unit
-/// cannot have because bubblewrap could not start under them (ADR-0017) and
+/// cannot have because bubblewrap could not start under them (ADR-0018) and
 /// [`EGRESS`] adds.
 const BASELINE: &[&str] = &[
     "NoNewPrivileges=yes",
@@ -116,7 +116,7 @@ const BASELINE: &[&str] = &[
 /// The tools unit (ADR-0004, "Per service"), with the system-call filter
 /// T020 tuned: `@system-service @mount`, plus `@sandbox` for the launcher's
 /// Landlock calls and bubblewrap's seccomp, minus `io_uring`, and minus the
-/// calls the settings ADR-0017 drops would have refused.
+/// calls the settings ADR-0018 drops would have refused.
 const TOOLS: &[&str] = &[
     "PrivateNetwork=yes",
     "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK",

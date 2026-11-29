@@ -39,7 +39,7 @@
 //! 4. **`openat2`** ([`no_openat2`]) fails with `ENOSYS`, so callers fall back
 //!    to `openat`, whose mode program 3 can read. Programs 3 and 4 are
 //!    systemd's `RestrictSUIDSGID=yes`, which the tools unit cannot have
-//!    because bubblewrap needs `openat2` (ADR-0017); the toolhost loads
+//!    because bubblewrap needs `openat2` (ADR-0018); the toolhost loads
 //!    program 3 on itself.
 //!
 //! The launcher (`atenia-sandbox-exec`) runs under the same filters, so the
@@ -542,7 +542,7 @@ const O_TMPFILE_BIT: u64 = 0o20_000_000;
 /// and `open` and `openat` with `O_CREAT` or `O_TMPFILE` and either bit in
 /// the mode. Everything else passes this filter.
 ///
-/// The tools unit cannot have `RestrictSUIDSGID=yes` (ADR-0017): systemd
+/// The tools unit cannot have `RestrictSUIDSGID=yes` (ADR-0018): systemd
 /// implements it by making `openat2` fail with `ENOSYS`, and bubblewrap
 /// needs `openat2` to build the sandbox. The toolhost loads this program on
 /// itself, which bubblewrap inherits, and every tool sandbox gets it with

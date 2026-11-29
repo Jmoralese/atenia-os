@@ -1,0 +1,131 @@
+# Maintainer: Javier Morales <155529581+Jmoralese@users.noreply.github.com>
+#
+# PKGBUILD of llama.cpp's HTTP server, the runtime of atenia-llm (ADR-0007),
+# pinned to an upstream release whose source tarball is checked against the
+# SHA-256 below. Built by `scripts/dev.sh packages` with the other PKGBUILDs
+# of packaging/arch; see packaging/README.md.
+#
+# Two packages from one source, built in two CMake trees:
+#
+#   atenia-llama-server         the CPU build, the default: x86-64 with AVX2,
+#                               FMA, F16C and BMI2 (x86-64-v3), which the
+#                               Minimum tier requires
+#                               (docs/architecture/OVERVIEW.md section 5);
+#   atenia-llama-server-vulkan  the same server with the Vulkan backend, for
+#                               AMD, Intel and NVIDIA GPUs with a Vulkan
+#                               driver; it replaces atenia-llama-server.
+#
+# The CUDA build is packaging/arch/llama-cpp-cuda, built only on request
+# (scripts/build-packages.sh --with llama-cpp-cuda).
+#
+# The names are not Arch's: Arch's [extra] has its own llama-cpp (a newer or
+# older release, linked to a shared ggml, with the options Arch chooses), and
+# pacman takes a package from the first repository in pacman.conf that has
+# its name, which is [extra], not [atenia]. With a name of our own and the
+# binary at /usr/lib/atenia/llama-server, which atenia-llm runs by that
+# path, installing Arch's llama-cpp next to it changes nothing for the
+# service.
+#
+# Only llama-server is built and shipped, linked statically against llama.cpp
+# and ggml (BUILD_SHARED_LIBS=OFF), so no libllama or libggml lands in
+# /usr/lib. Everything that would reach the network at build or run time is
+# off: no prebuilt web UI from Hugging Face (LLAMA_USE_PREBUILT_UI), no UI
+# build, no llama-connect tunnel, no HTTPS client (LLAMA_OPENSSL, used to
+# download models), no subprocesses (LLAMA_SUBPROCESS, needed only by the
+# server's own tools and its router mode, which atenia-llm does not use).
+
+pkgbase=atenia-llama-server
+pkgname=(atenia-llama-server atenia-llama-server-vulkan)
+pkgver=1.1.0
+pkgrel=1
+# The commit the tag v1.1.0 points to (git rev-parse v1.1.0^{commit}), shown
+# by llama-server --version; the tarball has no Git metadata to read it from.
+_commit=074f1f3f730c1d17f34645d62c1859c74bedbdd8
+pkgdesc="llama.cpp HTTP server (llama-server)"
+arch=(x86_64)
+url="https://github.com/ggml-org/llama.cpp"
+license=(MIT)
+makedepends=(cmake gcc-libs glibc shaderc spirv-headers vulkan-headers vulkan-icd-loader)
+# The CMake build sets its own optimization flags; makepkg's LTO flags are
+# left out as for the workspace, and no -debug package is published.
+options=(!lto !debug)
+source=("llama.cpp-${pkgver}.tar.gz::https://github.com/ggml-org/llama.cpp/archive/refs/tags/v${pkgver}.tar.gz"
+        atenia-llm-gpu.conf)
+sha256sums=('370603b8d973f4c02cd68ff2b815859c0f71878a57075cf2758015ceb7fc7990'
+            '63afcfff69357cf368719c6e0bec49b4bbe6548d3f9239f915f09a11457038aa')
+
+# _configure <build dir> [cmake arguments...]: configures and builds
+# llama-server in <build dir> with the options every package shares.
+_configure() {
+    local dir="$1" name="$2"
+    shift
+    cmake -S "llama.cpp-${pkgver}" -B "${dir}" \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DBUILD_SHARED_LIBS=OFF \
+        -DGGML_NATIVE=OFF \
+        -DGGML_SSE42=ON -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON \
+        -DGGML_CCACHE=OFF \
+        -DLLAMA_BUILD_IS_DEV=OFF \
+        -DLLAMA_BUILD_NUMBER=0 \
+        -DLLAMA_BUILD_COMMIT="${_commit:0:7}" \
+        -DLLAMA_BUILD_TESTS=OFF \
+        -DLLAMA_BUILD_EXAMPLES=OFF \
+        -DLLAMA_BUILD_APP=OFF \
+        -DLLAMA_BUILD_TOOLS=ON \
+        -DLLAMA_BUILD_SERVER=ON \
+        -DLLAMA_BUILD_UI=OFF \
+        -DLLAMA_USE_PREBUILT_UI=OFF \
+        -DLLAMA_CONNECT=OFF \
+        -DLLAMA_OPENSSL=OFF \
+        -DLLAMA_SUBPROCESS=OFF \
+        -DLLAMA_LLGUIDANCE=OFF \
+        "$@"
+    cmake --build "${dir}" --target llama-server --parallel "$(nproc)"
+}
+
+build() {
+    _configure build-cpu
+    _configure build-vulkan -DGGML_VULKAN=ON
+}
+
+check() {
+    # Each binary starts, parses its arguments and reports the pinned
+    # version and commit. A model run is the VM scenario's job
+    # (tests/vm/scenarios/llm.toml).
+    local dir
+    for dir in build-cpu build-vulkan; do
+        "${dir}/bin/llama-server" --version 2>&1 | grep -F "${_commit:0:7}"
+    done
+}
+
+# _install_common <build dir> <package>: the server and the licences of
+# llama.cpp and of the code it vendors (licenses/ in the source).
+_install_common() {
+    local dir="$1" name="$2"
+    install -Dm755 "${dir}/bin/llama-server" "${pkgdir}/usr/lib/atenia/llama-server"
+    install -Dm644 "llama.cpp-${pkgver}/LICENSE" "${pkgdir}/usr/share/licenses/${name}/LICENSE"
+    cp -r --no-preserve=ownership "llama.cpp-${pkgver}/licenses" \
+        "${pkgdir}/usr/share/licenses/${name}/third-party"
+    chmod -R u=rwX,go=rX "${pkgdir}/usr/share/licenses/${name}/third-party"
+}
+
+package_atenia-llama-server() {
+    pkgdesc="llama.cpp HTTP server (llama-server), CPU build for x86-64 with AVX2"
+    # gcc-libs: libstdc++ and libgomp (OpenMP).
+    depends=(gcc-libs glibc)
+    _install_common build-cpu atenia-llama-server
+}
+
+package_atenia-llama-server-vulkan() {
+    pkgdesc="llama.cpp HTTP server (llama-server), Vulkan build"
+    depends=(gcc-libs glibc vulkan-icd-loader)
+    optdepends=('vulkan-driver: a Vulkan driver for the GPU (vulkan-radeon, vulkan-intel or nvidia-utils)')
+    provides=("atenia-llama-server=${pkgver}")
+    conflicts=(atenia-llama-server)
+    _install_common build-vulkan atenia-llama-server-vulkan
+    # What the GPU needs in atenia-llm.service, which the CPU build keeps
+    # closed (see the file).
+    install -Dm644 "${srcdir}/atenia-llm-gpu.conf" \
+        "${pkgdir}/usr/lib/systemd/system/atenia-llm.service.d/50-gpu.conf"
+}

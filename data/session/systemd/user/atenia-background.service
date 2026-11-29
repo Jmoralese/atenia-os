@@ -1,0 +1,15 @@
+# The desktop background of the AtenIA OS session: a solid colour drawn by
+# swaybg on every output, behind all windows (a layer-shell background
+# surface). The colour is provisional until atenia-shell's design tokens
+# (T029) define it; tests/vm/scenarios/session.toml checks for it.
+
+[Unit]
+Description=AtenIA OS desktop background
+Documentation=https://github.com/Jmoralese/atenia-os/blob/main/docs/user/desktop-session.md
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+ExecStart=/usr/bin/swaybg --mode solid_color --color #1f2a37
+Restart=on-failure
+RestartSec=2s

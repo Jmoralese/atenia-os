@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Vendor configuration of labwc for the AtenIA OS session (labwc-config(5)),
+  installed as /usr/share/atenia/xdg/labwc/rc.xml. atenia-session runs labwc
+  with merge-config, so an rc.xml of the administrator (/etc/xdg/labwc/) or of
+  the person (~/.config/labwc/) is read after this one and overrides what it
+  sets. Everything not set here keeps labwc's defaults.
+-->
+<labwc_config>
+  <core>
+    <!-- labwc draws the title bars, so every window has the same controls. -->
+    <decoration>server</decoration>
+  </core>
+  <theme>
+    <!-- Every place (title bars, menus, OSD): Noto Sans, from noto-fonts. -->
+    <font>
+      <name>Noto Sans</name>
+      <size>10</size>
+    </font>
+  </theme>
+  <placement>
+    <policy>cascade</policy>
+  </placement>
+  <keyboard>
+    <!-- labwc's default bindings (window switching, closing, maximising). -->
+    <default />
+    <!-- A terminal for manual mode: Super+Return and Ctrl+Alt+T. -->
+    <keybind key="W-Return">
+      <action name="Execute" command="foot" />
+    </keybind>
+    <keybind key="C-A-t">
+      <action name="Execute" command="foot" />
+    </keybind>
+  </keyboard>
+</labwc_config>

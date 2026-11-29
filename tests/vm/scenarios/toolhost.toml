@@ -210,7 +210,7 @@ run = '''grep -E '"call":(24|25),' /run/th-vm/a.out'''
 expect_stdout = '^\{"call":24,"check_error":".*","name":"echo"\}\n\{"call":25,"name":"echo","outcome":"ok","result":\{"ok":true,"same_bytes":true\}\}$'
 
 # The tools unit has no RestrictSUIDSGID=yes, because bubblewrap needs
-# openat2 (ADR-0017); the tool's seccomp profile gives the same rule.
+# openat2 (ADR-0018); the tool's seccomp profile gives the same rule.
 [[step]]
 name = "a tool can neither add a set-ID bit nor create a set-ID file, and openat2 fails with ENOSYS"
 run = '''grep '"call":26,' /run/th-vm/a.out'''

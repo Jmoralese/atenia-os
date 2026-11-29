@@ -3,8 +3,10 @@
 `iso/` is the [archiso](https://gitlab.archlinux.org/archlinux/archiso) profile
 of the AtenIA OS live medium. Its design follows archiso's `releng` profile
 (archiso 92, the version in the dev container), trimmed to what F0 needs: it
-boots with BIOS and UEFI to a root shell, on screen and on the serial console.
-It has no agent services, no desktop and no installer yet. It is pre-alpha.
+boots with BIOS and UEFI to the AtenIA OS desktop session on screen (labwc,
+for an unprivileged `live` account) and to a root shell on the serial console.
+It has no agent services, no shell or panel and no installer yet. It is
+pre-alpha.
 Its files are written for AtenIA OS and are Apache-2.0 like the rest of the
 repository; none is a copy of a `releng` file (see [Licence](#licence)).
 
@@ -108,13 +110,14 @@ Use `-accel tcg` where `/dev/kvm` is missing. The VM test harness
 | Part | What it does |
 |---|---|
 | `profiledef.sh` | Name `atenia`, label `ATENIA_<yyyymm>`, version `<yyyy.mm.dd>`, boot modes `bios.syslinux` and `uefi.systemd-boot`, squashfs with xz. |
-| `packages.x86_64` | `base`, `linux`, CPU microcode, the archiso initramfs, `syslinux`, the VM guest tools, and from `[atenia]` `atenia-capd`, `atenia-common`, `atenia-keyring`, `atenia-taskd` (started in root's session by D-Bus activation; `tests/vm/scenarios/taskd.toml`) and `atenia-toolhost` (which brings `bubblewrap`), with `polkit` for capd's privileged scopes. It also installs `atenia-toolhost-testkit`, the sandbox test tool and taskd stand-in of the `toolhost` VM scenario: like the serial autologin, it makes this ISO a test image, and a release image must not have it. No firmware blobs (`linux-firmware`), no network tools beyond systemd, no accessibility tools yet. |
+| `packages.x86_64` | `base`, `linux`, CPU microcode, the archiso initramfs, `syslinux`, the VM guest tools, and from `[atenia]` `atenia-capd`, `atenia-common`, `atenia-keyring`, `atenia-session` (the graphical session, which brings labwc, greetd, PipeWire, the portals and the fonts), `atenia-taskd` (started in root's session by D-Bus activation; `tests/vm/scenarios/taskd.toml`) and `atenia-toolhost` (which brings `bubblewrap`), with `polkit` for capd's privileged scopes and `wayland-utils` (`wayland-info`) for the VM tests. It also installs `atenia-toolhost-testkit`, the sandbox test tool and taskd stand-in of the `toolhost` VM scenario: like the serial autologin, it makes this ISO a test image, and a release image must not have it. No firmware blobs (`linux-firmware`), no network tools beyond systemd, no accessibility tools yet. |
 | `airootfs/etc/pacman.conf` | pacman of the live system: `[core]` and `[extra]` from the pinned snapshot, and `[atenia]` from `/usr/share/atenia-repo` on the medium with `SigLevel = Required` (signed database, signed packages). |
 | `syslinux/`, `efiboot/` | One boot entry each, named AtenIA OS, five-second timeout, text menus that also show on the serial port. No artwork: the releng splash is the Arch Linux logo, which we may not use (ADR-0001). |
 | `airootfs/etc/os-release` | `NAME="AtenIA OS"`, `ID=atenia`, `ID_LIKE=arch`; mkarchiso appends `IMAGE_ID` and `IMAGE_VERSION`. It is a file in `/etc` because `/usr/lib/os-release` belongs to Arch's `filesystem` package; `/etc/os-release` takes precedence (os-release(5)). |
 | `airootfs/etc/issue`, `motd`, `hostname` | AtenIA OS branding text; the motd says where to report problems (our tracker, never Arch's). |
 | Serial console | The kernel command line has `console=ttyS0,115200 console=tty0`: kernel messages go to both, the screen stays `/dev/console`, and systemd starts a getty on `ttyS0`. |
-| Root shell | `getty@tty1` and `serial-getty@ttyS0` log root in automatically, as releng does on tty1. Live medium only; the root password stays locked. The serial autologin makes this ISO a test image; an installer or release image must not have it ([ADR-0014](../docs/adr/0014-serial-autologin-test-images.md)). |
+| Root shell | `serial-getty@ttyS0` logs root in automatically. Live medium only; the root password stays locked. The serial autologin makes this ISO a test image; an installer or release image must not have it ([ADR-0017](../docs/adr/0017-live-medium-login.md)). tty1 has no root shell: it belongs to greetd. |
+| Desktop session | greetd (enabled by the build hook, `display-manager.service`) runs on tty1. `airootfs/etc/systemd/system/greetd.service.d/20-atenia-live.conf` points it at `airootfs/etc/greetd/atenia-live.toml`, which is the `atenia-session` package's configuration plus an `[initial_session]`: once per boot greetd starts the AtenIA OS session for the `live` account (uid 1100, `airootfs/etc/sysusers.d/`, home from `tmpfiles.d/`) without a password. `live` has a locked password, no sudo and no extra group; after a logout the ReGreet greeter appears and nobody can log in from it until the next boot ([ADR-0017](../docs/adr/0017-live-medium-login.md) point 1). An installed system uses the package's configuration, which has no `[initial_session]` (ADR-0017 point 3, issue #30). See [docs/user/desktop-session.md](../docs/user/desktop-session.md). |
 | Network | `systemd-networkd` with DHCP on wired interfaces, `systemd-resolved` (no multicast DNS), `systemd-timesyncd`. |
 | pacman | `atenia-pacman-keyring.service` creates the keyring at every boot, on a tmpfs of its own with `noswap` (`etc-pacman.d-gnupg.mount`), so no two copies of the ISO share a private key, and trusts Arch's keys and the development key of the medium's `[atenia]` repository (`pacman-key --populate archlinux`, `--populate atenia`); the mirror list is the pinned snapshot. |
 | `journald.conf.d/`, `logind.conf.d/` | The journal stays in memory; suspend and hibernate keys and the lid do nothing. |
@@ -148,9 +151,10 @@ Each unit has a drop-in `/etc/systemd/system/<unit>.d/10-atenia-virt.conf`
 with `ConditionVirtualization=`, which systemd evaluates with the same
 detection as `systemd-detect-virt` (systemd.unit(5)). On bare metal, or in
 another hypervisor, these units are skipped, which is not a failure. The
-SPICE and VirtualBox clipboard and display helpers need a graphical session;
-the live system has none yet, so for now these packages give time sync,
-clean shutdown and guest information, not display integration.
+SPICE and VirtualBox clipboard and display helpers (`spice-vdagent`,
+`VBoxClient`) run inside a graphical session, and the AtenIA OS session does
+not start them yet, so for now these packages give time sync, clean shutdown
+and guest information, not display integration.
 
 ## Tests
 
@@ -160,7 +164,7 @@ clean shutdown and guest information, not display integration.
 | `bash tests/iso/profile.test.sh` | The profile and `build-iso.sh` without building: one archive date, staged correctly, rejected when malformed; the work directory; the `[atenia]` repository in the build's and the live system's `pacman.conf`; `SOURCE_DATE_EPOCH`; branding; serial console on every boot entry; VM conditions; the self-removing build hook; the licence rules below; no symlinks; LF endings. |
 | `bash tests/iso/build.test.sh` | The build path of `build-iso.sh` with fake `id`, `pacman`, `pacman-key`, `gpgconf`, `mkarchiso`, `sleep` and `chown`: order of the steps, their arguments, download retries, the build's keyring (made before the download, deleted afterwards, also on failure), the repository copied into the live system, what is left in `out/` and in the work directory, and every failure it handles, including a non-root user, a missing or malformed repository, and work and output directories that are unsafe (`/`, the checkout, `..`) or that pacman cannot hold. |
 | `scripts/dev.sh run bash tests/iso/run.sh --image` | The above, plus `image.test.sh` on a built `out/atenia-*.iso`: checksum, label, BIOS and UEFI El Torito images, boot menus, `/etc/os-release`, the pinned mirror list, the `[atenia]` repository and keyring (pacman verifies the repository with the medium's key and refuses a changed database), no private key material, enabled services, no leftover hooks or `.pacnew` files. |
-| `scripts/dev.sh vm` | Boots it in QEMU and runs the scenarios in `tests/vm/scenarios/`: `boot-smoke` (UEFI) and `boot-smoke-bios` (BIOS, booted twice) check that it reaches multi-user with no failed units and reports AtenIA OS; `atenia-repo` (UEFI) checks on the live system that the keyring service trusts the medium's development key, that pacman syncs and installs from `[atenia]` with its signatures checked, and that it refuses a changed database and a package signed by a key it does not trust. See [tests/vm/README.md](../tests/vm/README.md). |
+| `scripts/dev.sh vm` | Boots it in QEMU and runs the scenarios in `tests/vm/scenarios/`: `boot-smoke` (UEFI) and `boot-smoke-bios` (BIOS, booted twice) check that it reaches multi-user with no failed units and reports AtenIA OS; `atenia-repo` (UEFI) checks on the live system that the keyring service trusts the medium's development key, that pacman syncs and installs from `[atenia]` with its signatures checked, and that it refuses a changed database and a package signed by a key it does not trust; `session` (UEFI) checks the desktop session, the greeter after a logout, and that the package's greetd configuration logs nobody in and accepts a password login. See [tests/vm/README.md](../tests/vm/README.md). |
 
 ## Licence
 

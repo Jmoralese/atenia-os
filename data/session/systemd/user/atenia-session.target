@@ -1,0 +1,27 @@
+# The AtenIA OS graphical session in the person's user manager (ADR-0008).
+# labwc's autostart (/usr/share/atenia/xdg/labwc/autostart) starts it once
+# the Wayland environment is in the manager, and labwc's shutdown script
+# stops graphical-session.target, which stops this target too (BindsTo=).
+#
+# What it pulls in:
+#   * the desktop parts the atenia-session package depends on: the
+#     background, PipeWire with WirePlumber and its PulseAudio server, and
+#     the portal frontend (its backends are D-Bus activated);
+#   * the AtenIA user services, as ADR-0003 and ADR-0008 decide: they are
+#     D-Bus activated on first use and also pulled in here, so they run from
+#     the start of the session. atenia-taskd (package atenia-taskd) and
+#     atenia-routerd (its unit is data/systemd/user/atenia-routerd.service,
+#     not packaged yet). Each comes with its own package, which
+#     atenia-session does not depend on: systemd ignores a Wants= on a unit
+#     that is not installed. memd and the shell join this list when their
+#     units exist.
+# See docs/user/desktop-session.md.
+
+[Unit]
+Description=AtenIA OS graphical session
+Documentation=https://github.com/Jmoralese/atenia-os/blob/main/docs/user/desktop-session.md
+BindsTo=graphical-session.target
+Wants=graphical-session-pre.target
+After=graphical-session-pre.target
+Wants=atenia-background.service pipewire.service wireplumber.service pipewire-pulse.service xdg-desktop-portal.service
+Wants=atenia-taskd.service atenia-routerd.service

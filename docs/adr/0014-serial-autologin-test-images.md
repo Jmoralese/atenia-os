@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded by ADR-0017
 date: 2026-11-28
 decision-makers: architect role (reviewed in the T007 pull request; issue #18)
 ---

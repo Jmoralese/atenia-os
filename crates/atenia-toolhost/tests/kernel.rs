@@ -135,7 +135,7 @@ fn the_seccomp_profile_holds_on_this_kernel() {
     assert!(none.contains(&format!("netlink={eafnosupport}")), "{none}");
     assert!(none.contains(&format!("uring=Some({eperm})")), "{none}");
     assert!(none.contains(&format!("link=Some({eperm})")), "{none}");
-    // The set-ID rule (systemd's RestrictSUIDSGID=yes, ADR-0017).
+    // The set-ID rule (systemd's RestrictSUIDSGID=yes, ADR-0018).
     assert!(none.contains(&format!("suid={eperm}")), "{none}");
     assert!(none.contains("plain=ok"), "{none}");
     assert!(none.contains(&format!("create={eperm}")), "{none}");

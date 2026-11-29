@@ -143,7 +143,7 @@ Integrate PR ${r.build.pr_url} (task ${t.id}, branch ${r.build.branch}, worktree
 If the PR has no CI checks, say so and proceed after re-running the local gates. Other tasks of this wave may merge before you: rebase as needed.
 Squash-merge with a Conventional Commits subject ending in "(${t.id})" and the trailers from ENGINEERING.md.
 ${fu.length ? `After merging, file each of these follow-ups as a GitHub issue (gh issue create, label "follow-up", create the label if missing; title prefixed with the area; body with problem, suggested fix, and "Raised in review of ${t.id}"). Merge near-duplicates into one issue:\n${JSON.stringify(fu, null, 1)}` : ''}
-Finally: git -C ${REPO} checkout main && git -C ${REPO} pull --ff-only (the main checkout must stay clean).`, { label: `merge:${t.id}`, phase: 'Integrate', schema: MERGE_SCHEMA, model: 'sonnet' })
+Finally: git -C ${REPO} checkout main && git -C ${REPO} pull --ff-only (the main checkout must stay clean).`, { label: `merge:${t.id}`, phase: 'Integrate', schema: MERGE_SCHEMA })
     return { id: t.id, ...r, merge }
   },
 )

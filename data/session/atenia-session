@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Start the AtenIA OS graphical session (ADR-0008): labwc with the AtenIA
+# configuration. greetd runs this as the person, after login, from the
+# Wayland session file /usr/share/wayland-sessions/atenia.desktop (or, on the
+# live medium only, as its initial session). Installed as
+# /usr/bin/atenia-session by the atenia-session package; see
+# docs/user/desktop-session.md.
+#
+# The vendor configuration of the session lives in /usr/share/atenia/xdg,
+# which this script appends to XDG_CONFIG_DIRS, so it is the last place
+# programs look: the administrator's /etc/xdg comes before it and the
+# person's ~/.config before both. labwc runs with --merge-config, so it reads
+# every rc.xml, environment and autostart it finds in that order, the vendor
+# one first, and each later file adds to or overrides the earlier ones. The
+# vendor autostart, which starts atenia-session.target, therefore always
+# runs, even when the person has an autostart of their own.
+
+set -euo pipefail
+
+readonly VENDOR_XDG=/usr/share/atenia/xdg
+
+case ":${XDG_CONFIG_DIRS:=/etc/xdg}:" in
+    *":${VENDOR_XDG}:"*) ;;
+    *) XDG_CONFIG_DIRS="${XDG_CONFIG_DIRS}:${VENDOR_XDG}" ;;
+esac
+export XDG_CONFIG_DIRS
+
+# This session is always Wayland, whatever greetd says: for the live
+# medium's initial session greetd sets XDG_SESSION_TYPE=tty, because no
+# greeter told it the type.
+export XDG_SESSION_TYPE=wayland
+# The greeter sets these from atenia.desktop; the initial session starts
+# without a greeter, so they get the same values here. XDG_CURRENT_DESKTOP
+# selects labwc's portal configuration
+# (/usr/share/xdg-desktop-portal/labwc-portals.conf).
+export XDG_SESSION_DESKTOP="${XDG_SESSION_DESKTOP:-atenia}"
+export XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-labwc:wlroots}"
+
+exec labwc --merge-config

@@ -32,6 +32,8 @@ pub const JOURNAL_COMMANDS: [(&str, &str); 2] = [
     ),
     ("journalctl -b --no-pager -o short-monotonic", "txt"),
 ];
+/// Pause after each chord of a `keys` step.
+const KEY_PAUSE: Duration = Duration::from_millis(150);
 /// Longest output quoted in a failure message, in characters.
 const QUOTE_LIMIT: usize = 2000;
 
@@ -49,6 +51,13 @@ pub trait Machine {
     ///
     /// The hypervisor cannot do it.
     fn powerdown(&mut self) -> Result<(), String>;
+    /// Presses the keys of one chord together on the guest's keyboard and
+    /// releases them (QEMU key codes, `qcode`).
+    ///
+    /// # Errors
+    ///
+    /// The hypervisor refuses a key or cannot send it.
+    fn send_keys(&mut self, chord: &[String]) -> Result<(), String>;
     /// Waits up to `timeout` for the VM to end; returns how it ended, or
     /// `None` if it is still running.
     fn wait_exit(&mut self, timeout: Duration) -> Option<String>;
@@ -57,6 +66,10 @@ pub trait Machine {
 impl Machine for crate::qemu::Qemu {
     fn screendump(&mut self, path: &Path) -> Result<(), String> {
         crate::qemu::Qemu::screendump(self, path).map_err(|e| e.to_string())
+    }
+
+    fn send_keys(&mut self, chord: &[String]) -> Result<(), String> {
+        crate::qemu::Qemu::send_keys(self, chord).map_err(|e| e.to_string())
     }
 
     fn powerdown(&mut self) -> Result<(), String> {
@@ -290,6 +303,7 @@ impl<M: Machine> Runner<M> {
             ),
             StepKind::CopyOut { path } => self.copy_out(path, timeout),
             StepKind::Screenshot { name } => self.screenshot(name),
+            StepKind::Keys { chords } => self.keys(chords),
             StepKind::Reboot => self.reboot(),
             StepKind::Poweroff => self.poweroff(timeout),
         };
@@ -399,6 +413,25 @@ impl<M: Machine> Runner<M> {
         }
     }
 
+    fn keys(&mut self, chords: &[Vec<String>]) -> Result<(), StepError> {
+        let shown: Vec<String> = chords.iter().map(|c| c.join("-")).collect();
+        let expected = vec![format!("keys pressed: {}", shown.join(" "))];
+        for (i, chord) in chords.iter().enumerate() {
+            self.machine.send_keys(chord).map_err(|e| {
+                StepError::new(
+                    format!("pressing {} failed: {e}", shown[i]),
+                    expected.clone(),
+                    vec![format!("pressed {} of {} chords", i, chords.len())],
+                )
+            })?;
+            // QEMU holds each chord for its own hold time (100 ms) and sends
+            // the next command at once; a pause keeps the guest from seeing
+            // two chords as one.
+            std::thread::sleep(KEY_PAUSE);
+        }
+        Ok(())
+    }
+
     fn reboot(&mut self) -> Result<(), StepError> {
         let expected = vec!["systemctl reboot sent to the guest".to_owned()];
         // The live system's journal is in memory: save it before it is gone.
@@ -474,7 +507,7 @@ impl<M: Machine> Runner<M> {
                 Err(WaitError::Timeout(_)) => {
                     let tail = self.console.tail(3).join(" | ");
                     let hint = if tail.contains("Password:") || tail.ends_with("login: ") {
-                        " (the console asks for a login: the image does not log root in on ttyS0; the harness needs a test image, ADR-0014)"
+                        " (the console asks for a login: the image does not log root in on ttyS0; the harness needs a test image, ADR-0017)"
                     } else {
                         ""
                     };

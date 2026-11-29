@@ -60,7 +60,7 @@ async fn run() -> Result<(), String> {
 /// other thread exists, so that the toolhost and the bubblewrap processes it
 /// starts can neither create nor mark a set-user-ID or set-group-ID file:
 /// the tools unit has no `RestrictSUIDSGID=yes` because bubblewrap needs
-/// `openat2` (ADR-0017). The unit's `NoNewPrivileges=yes` lets an
+/// `openat2` (ADR-0018). The unit's `NoNewPrivileges=yes` lets an
 /// unprivileged process load a filter.
 fn restrict_set_id() -> Result<(), String> {
     let program = seccomp::set_id().map_err(|e| e.to_string())?;

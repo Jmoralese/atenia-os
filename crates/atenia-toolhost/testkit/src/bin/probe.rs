@@ -153,7 +153,7 @@ fn act_fs(name: &str, args: &Value) -> Option<Value> {
             |()| json!({"ok": true}),
         ),
         // systemd's RestrictSUIDSGID=yes, which the tool sandbox's seccomp
-        // profile provides (ADR-0017): adding a set-ID bit, creating a file
+        // profile provides (ADR-0018): adding a set-ID bit, creating a file
         // with one, and openat2. `ok` only if all three succeeded.
         "set_id" => {
             use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};

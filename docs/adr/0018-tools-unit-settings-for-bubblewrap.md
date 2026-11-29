@@ -4,7 +4,7 @@ date: 2026-11-29
 decision-makers: implementer agent (T020); needs the architect's and the security auditor's review, and can be overturned by Javier
 ---
 
-# ADR-0017: The tools unit drops four ADR-0004 settings that stop bubblewrap, and keeps their effect by other means (refines ADR-0004)
+# ADR-0018: The tools unit drops four ADR-0004 settings that stop bubblewrap, and keeps their effect by other means (refines ADR-0004)
 
 ## Context and Problem Statement
 

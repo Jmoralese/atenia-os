@@ -1,0 +1,26 @@
+# Vendor configuration of greetd for AtenIA OS (greetd(5)), installed as
+# /usr/share/atenia/greetd/config.toml. The atenia-session package points
+# greetd.service at this file (greetd.service.d/10-atenia.conf); an
+# administrator who wants another configuration overrides that drop-in in
+# /etc/systemd/system/greetd.service.d/ (see docs/user/desktop-session.md).
+#
+# There is no [initial_session], so nobody is ever logged in without
+# authenticating: an installed system logs nobody in automatically on any
+# console (ADR-0017 point 3, threat model C61, issue #30).
+# tests/packaging/session.test.sh (this file) and packages.test.sh (the
+# built package) fail if one is added.
+
+[terminal]
+# The first virtual console; greetd.service conflicts with getty@tty1.service,
+# so no text login competes for it.
+vt = 1
+
+[default_session]
+# ReGreet (GTK4) in the cage kiosk compositor, as ADR-0008 decides. -s lets
+# Ctrl+Alt+Fn switch consoles; -m last shows the greeter on the last output
+# only when several are connected. ReGreet finds sessions in
+# $XDG_DATA_DIRS/wayland-sessions; the first directory hides the plain labwc
+# session (see the comment in its labwc.desktop), the others are the defaults.
+command = "cage -s -m last -- env XDG_DATA_DIRS=/usr/share/atenia/greetd/data:/usr/local/share:/usr/share regreet --config /usr/share/atenia/greetd/regreet.toml"
+# The greeter account the greetd package creates (sysusers.d), in group video.
+user = "greeter"

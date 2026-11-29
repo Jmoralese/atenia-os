@@ -2,6 +2,9 @@ amd-ucode
 atenia-capd
 atenia-common
 atenia-keyring
+atenia-llama-server
+atenia-llm
+atenia-session
 atenia-taskd
 atenia-toolhost
 atenia-toolhost-testkit
@@ -16,3 +19,4 @@ qemu-guest-agent
 spice-vdagent
 syslinux
 virtualbox-guest-utils
+wayland-utils

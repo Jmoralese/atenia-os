@@ -46,7 +46,7 @@ expect_stdout = '^AtenIA OS\|atenia\|arch$'
 name = "booted with UEFI"
 run = "test -d /sys/firmware/efi"
 
-# The serial console is a root shell on the live medium (ADR-0014), and the
+# The serial console is a root shell on the live medium (ADR-0017), and the
 # root password stays locked: nobody can log in as root with a password.
 [[step]]
 name = "serial shell is root"

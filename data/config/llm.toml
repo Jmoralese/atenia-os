@@ -1,0 +1,14 @@
+# Vendor defaults of atenia-llm, installed as /usr/share/atenia/llm.toml.
+# Override them in /etc/atenia/llm.toml; see docs/reference/llm.md.
+
+# No model is selected by the vendor: until the T018 benchmark sets a default
+# per tier in the catalog, the administrator names one here, for example
+#   model = "qwen3-1.7b-q8_0"
+# after pulling it (atenia-llm-pull@qwen3-1.7b-q8_0:Apache-2.0.service).
+
+# Tokens of context of each slot.
+ctx_size = 4096
+# Requests served at the same time.
+parallel = 1
+# CPU threads for generation; 0 lets llama-server choose.
+threads = 0
