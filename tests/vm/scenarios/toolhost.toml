@@ -10,7 +10,9 @@
 # the home, hidden and protected entries are not in the view. Neither the
 # tools unit itself nor a tool can read the kernel log or kernel addresses,
 # or change a kernel tunable, /sys or the host name, which the four settings
-# ADR-0018 drops from the tools unit would have refused.
+# ADR-0018 drops from the tools unit would have refused; in namespaces it
+# creates itself, the tools unit can change only those namespaces' own
+# sysctls (ADR-0018, residual risk 3).
 # Run it with
 #   scripts/dev.sh vm tests/vm/scenarios/toolhost.toml
 # after scripts/dev.sh packages and scripts/dev.sh iso. See tests/vm/README.md.
@@ -185,6 +187,20 @@ run = '''u=$(grep '"unit_probe":9}' /run/th-vm/a.out | sed -n 's/.*"seccomp_filt
 t=$(grep '"call":31,' /run/th-vm/a.out | sed -n 's/.*"seccomp_filters":\([0-9]*\).*/\1/p')
 echo "unit=$u tool=$t"; echo $((t - u))'''
 expect_stdout = '^unit=[1-9][0-9]* tool=[1-9][0-9]*\n5$'
+
+# ADR-0018, residual risk 3: the tools unit's /proc/sys is no longer a
+# read-only mount, and the unit may create user, network, IPC and UTS
+# namespaces (bubblewrap needs them). A process of the tools unit that
+# enters new ones, and maps itself to root there as bubblewrap does, can
+# write the sysctls the kernel keeps per namespace: those of its own
+# network and IPC namespaces and the user.max_* limits of its own user
+# namespace. It writes back every file under /proc/sys; it must write some
+# of each kind, and none that the kernel keeps for the whole host. The
+# counts depend on the kernel, so only "at least one" is checked.
+[[step]]
+name = "in namespaces it creates, the tools unit can write only the sysctls of those namespaces"
+run = '''grep '"unit_probe":10}' /run/th-vm/a.out'''
+expect_stdout = '^\{"name":"namespaced_tunables","result":\{"ipc":[1-9][0-9]*,"maps":"ok","net":[1-9][0-9]*,"ok":true,"outside":\[\],"unshare":"ok","user":[1-9][0-9]*\},"unit_probe":10\}$'
 
 [[step]]
 name = "the toolhost ran under Landlock ABI 6 or later"

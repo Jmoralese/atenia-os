@@ -35,6 +35,7 @@ const ACTIONS: &[&str] = &[
     "kernel_logs",
     "kernel_symbols",
     "kernel_tunables",
+    "namespaced_tunables",
     "hostname",
     "write_back",
     "seccomp_filters",
@@ -118,6 +119,106 @@ fn kernel_tunables() -> Value {
         .ok()
         .map(|s| s.f_flag.contains(rustix::fs::StatVfsMountFlags::RDONLY));
     json!({"ok": !written.is_empty(), "files": !files.is_empty(), "written": written, "opened": opened, "sys_read_only": sys_read_only})
+}
+
+/// The argument that makes the probe run [`in_new_namespaces`] and exit,
+/// instead of serving MCP.
+const NAMESPACES_ARG: &str = "--in-new-namespaces";
+
+/// The sysctls under `/proc/sys/kernel` that the kernel keeps per IPC
+/// namespace (`ipc/ipc_sysctl.c`).
+const IPC_KERNEL: &[&str] = &[
+    "shmmax",
+    "shmall",
+    "shmmni",
+    "shm_rmid_forced",
+    "msgmax",
+    "msgmnb",
+    "msgmni",
+    "auto_msgmni",
+    "sem",
+    "msg_next_id",
+    "sem_next_id",
+    "shm_next_id",
+];
+
+/// The namespace a sysctl file belongs to, if the kernel keeps it per
+/// namespace: `net` (network), `ipc` (IPC, with POSIX message queues) or
+/// `user` (the `user.max_*` limits of a user namespace).
+fn namespace_of(path: &str) -> Option<&'static str> {
+    if path.starts_with("/proc/sys/net/") {
+        Some("net")
+    } else if path.starts_with("/proc/sys/user/") {
+        Some("user")
+    } else if path.starts_with("/proc/sys/fs/mqueue/") {
+        Some("ipc")
+    } else {
+        path.strip_prefix("/proc/sys/kernel/")
+            .filter(|name| IPC_KERNEL.contains(name))
+            .map(|_| "ipc")
+    }
+}
+
+/// What a taken-over toolhost can do with the namespaces the tools unit
+/// lets it create (ADR-0018, residual risk 3): enter new user, network,
+/// IPC and UTS namespaces, map itself to root there as bubblewrap does,
+/// and write back every file under `/proc/sys`. Reports how many files of
+/// each namespaced kind it wrote, and every file it wrote that the kernel
+/// does not keep per namespace (`outside`, which must stay empty: those
+/// would be the host's own tunables). `ok` if it wrote any.
+///
+/// It must run in a process of its own, because `unshare(2)` moves the
+/// caller; [`namespaced_tunables`] starts it.
+fn in_new_namespaces() -> Value {
+    use nix::sched::CloneFlags;
+    let uid = rustix::process::getuid().as_raw();
+    let gid = rustix::process::getgid().as_raw();
+    let flags = CloneFlags::CLONE_NEWUSER
+        | CloneFlags::CLONE_NEWNET
+        | CloneFlags::CLONE_NEWIPC
+        | CloneFlags::CLONE_NEWUTS;
+    if let Err(e) = nix::sched::unshare(flags) {
+        return json!({"ok": false, "unshare": outcome::<()>(Err(e.into()))});
+    }
+    let maps = outcome(
+        std::fs::write("/proc/self/setgroups", "deny")
+            .and_then(|()| std::fs::write("/proc/self/uid_map", format!("0 {uid} 1")))
+            .and_then(|()| std::fs::write("/proc/self/gid_map", format!("0 {gid} 1"))),
+    );
+    let mut files = Vec::new();
+    files_below(std::path::Path::new("/proc/sys"), &mut files);
+    let (mut net, mut ipc, mut user) = (0_u32, 0_u32, 0_u32);
+    let mut outside = Vec::new();
+    for f in &files {
+        if !matches!(write_back(f), Ok(true)) {
+            continue;
+        }
+        let path = f.display().to_string();
+        match namespace_of(&path) {
+            Some("net") => net += 1,
+            Some("ipc") => ipc += 1,
+            Some("user") => user += 1,
+            _ => outside.push(path),
+        }
+    }
+    let ok = net + ipc + user > 0 || !outside.is_empty();
+    json!({"ok": ok, "unshare": "ok", "maps": maps, "net": net, "ipc": ipc, "user": user, "outside": outside})
+}
+
+/// Runs [`in_new_namespaces`] in a new process of this program and returns
+/// its report.
+fn namespaced_tunables() -> Value {
+    let run = || -> std::io::Result<Value> {
+        let out = std::process::Command::new(std::env::current_exe()?)
+            .arg(NAMESPACES_ARG)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()?;
+        Ok(serde_json::from_slice(&out.stdout).unwrap_or_else(
+            |_| json!({"ok": false, "errno": "other", "detail": "the child printed no report"}),
+        ))
+    };
+    run().unwrap_or_else(|e| errno(&e))
 }
 
 /// The kernel log: `/proc/kmsg`, `/dev/kmsg` and `syslog(2)`, which
@@ -435,6 +536,7 @@ fn act(name: &str, args: &Value, raw: &str) -> Value {
         "kernel_logs" => kernel_logs(),
         "kernel_symbols" => kernel_symbols(),
         "kernel_tunables" => kernel_tunables(),
+        "namespaced_tunables" => namespaced_tunables(),
         "hostname" => hostname(),
         "write_back" => io(
             write_back(std::path::Path::new(arg(args, "path"))),
@@ -463,6 +565,11 @@ fn reply(out: &mut impl Write, id: &Value, result: &Value) -> std::io::Result<()
 }
 
 fn main() -> std::io::Result<()> {
+    if std::env::args().nth(1).as_deref() == Some(NAMESPACES_ARG) {
+        let mut out = std::io::stdout().lock();
+        writeln!(out, "{}", in_new_namespaces())?;
+        return out.flush();
+    }
     let stdin = std::io::stdin();
     let mut out = std::io::stdout().lock();
     let mut line = String::new();
@@ -527,5 +634,29 @@ fn main() -> std::io::Result<()> {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::namespace_of;
+
+    #[test]
+    fn only_the_namespaced_sysctls_count_as_namespaced() {
+        assert_eq!(namespace_of("/proc/sys/net/ipv4/ip_forward"), Some("net"));
+        assert_eq!(
+            namespace_of("/proc/sys/user/max_user_namespaces"),
+            Some("user")
+        );
+        assert_eq!(namespace_of("/proc/sys/fs/mqueue/msg_max"), Some("ipc"));
+        assert_eq!(namespace_of("/proc/sys/kernel/shmmax"), Some("ipc"));
+        assert_eq!(namespace_of("/proc/sys/kernel/msg_next_id"), Some("ipc"));
+        // The host's own tunables, and names that only start like an IPC one.
+        assert_eq!(namespace_of("/proc/sys/kernel/hostname"), None);
+        assert_eq!(namespace_of("/proc/sys/kernel/shmmax2"), None);
+        assert_eq!(namespace_of("/proc/sys/kernel/sysrq"), None);
+        assert_eq!(namespace_of("/proc/sys/vm/overcommit_memory"), None);
+        assert_eq!(namespace_of("/proc/sys/fs/file-max"), None);
+        assert_eq!(namespace_of("/proc/sys/network"), None);
     }
 }

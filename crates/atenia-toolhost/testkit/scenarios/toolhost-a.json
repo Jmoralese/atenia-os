@@ -65,6 +65,7 @@
     {"name": "kernel_tunables", "arguments": {}},
     {"name": "hostname", "arguments": {}},
     {"name": "write_back", "arguments": {"path": "/sys/power/pm_async"}},
-    {"name": "seccomp_filters", "arguments": {}}
+    {"name": "seccomp_filters", "arguments": {}},
+    {"name": "namespaced_tunables", "arguments": {}}
   ]
 }
