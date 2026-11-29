@@ -183,6 +183,68 @@ cat /home/tester/src/app/notes.txt; echo'''
 expect_stdout = '^\{"call":0,"name":"read","outcome":"ok","result":\{\}\}\n\{"call":1,"name":"write","verdict":"needs_decision"\}\n\{"call":2,"name":"create","verdict":"needs_decision"\}\n\{"call":3,"name":"move","verdict":"needs_decision"\}\n\{"call":4,"name":"delete","verdict":"needs_decision"\}\nchanged$'
 timeout_s = 180
 
+# Task C (added by the tester): another mount inside the project. No test
+# outside the VM can make one (the dev container has no mount rights). The
+# tmpfs is mounted before the task starts, so the tools' sandbox sees it
+# (bubblewrap binds the grant recursively). A recursive delete of a tree
+# that holds it must refuse before it removes anything ("a.txt" sorts
+# before "mnt"), a recursive delete of the mount point itself is refused,
+# and search and disk_usage do not enter it (fs.rs, sys.rs; threat model
+# C36, RESOLVE_NO_XDEV).
+[[step]]
+name = "task C: a tree in the project holds another mount"
+run = '''set -e
+t=/home/tester/src/app/tree
+install -d -o tester -g tester "$t" "$t/mnt" "$t/z"
+printf a >"$t/a.txt"; printf zz >"$t/z/b.txt"; chown tester:tester "$t/a.txt" "$t/z/b.txt"
+mount -t tmpfs -o size=1m,uid=1000,gid=1000,mode=0755 tools-vm-tmpfs "$t/mnt"
+printf 'inside the mount' >"$t/mnt/inside.txt"; chown tester:tester "$t/mnt/inside.txt"
+cat >/run/tools-vm/tools-c.json <<'EOF'
+{
+  "task_id": "01jdq3v6m8x9k2c4t7w0yzab83",
+  "grant_request": {
+    "schema": "atenia.grant-request/1",
+    "scope": {
+      "paths": [
+        {"path": "/home/tester/src/app", "access": ["read", "write", "create", "delete"], "recursive": true, "dev": 0, "ino": 0, "mount_id": 0}
+      ],
+      "tools": [
+        {"tool": "fs", "actions": ["search", "delete"]},
+        {"tool": "sys", "actions": ["disk_usage"]}
+      ]
+    },
+    "budget": {"steps": 100, "input_tokens": 0, "output_tokens": 0, "money": {"micros": 0, "currency": "EUR"}, "wall_seconds": 600, "memory_max_bytes": 1073741824, "cpu_quota_percent": 100, "tasks_max": 64},
+    "expiry": "task_end",
+    "preapproved": [],
+    "undo": {"snapshots": [], "journal": ["/home/tester/src/app"]}
+  },
+  "calls": [
+    {"tool": "fs", "name": "delete", "arguments": {"path": "/home/tester/src/app/tree", "recursive": true}},
+    {"tool": "fs", "name": "delete", "arguments": {"path": "/home/tester/src/app/tree/mnt", "recursive": true}},
+    {"tool": "fs", "name": "search", "arguments": {"path": "/home/tester/src/app/tree", "text": "inside"}},
+    {"tool": "sys", "name": "disk_usage", "arguments": {"path": "/home/tester/src/app/tree"}}
+  ]
+}
+EOF
+chmod 644 /run/tools-vm/tools-c.json
+findmnt -n -o FSTYPE "$t/mnt"'''
+expect_stdout = "^tmpfs$"
+timeout_s = 30
+
+[[step]]
+name = "task C: recursive deletes refuse the other mount before removing anything; search and disk_usage do not enter it"
+run = '''set -e
+t=/home/tester/src/app/tree
+rc=0; as-unit atenia-taskd app.slice /usr/lib/atenia/test/atenia-test-drive run /run/tools-vm/tools-c.json >/run/tools-vm/c.out 2>/run/tools-vm/c.err || rc=$?
+systemd-cat -t tools-vm-task-c </run/tools-vm/c.err
+test "$rc" -eq 0 || { tail -20 /run/tools-vm/c.err; cat /run/tools-vm/c.out; exit 1; }
+grep -E '"call":(0|1|2),' /run/tools-vm/c.out
+grep '"call":3,' /run/tools-vm/c.out | grep -oE '"outcome":"[a-z_]+"|"(apparent_bytes|directories|files)":[0-9]+|"mounts":[0-9]+' | paste -sd' '
+ls -A "$t" | paste -sd' '; cat "$t/mnt/inside.txt"; echo; cat "$t/z/b.txt"; echo
+umount "$t/mnt"'''
+expect_stdout = '^\{"call":0,"name":"delete","outcome":"tool_error","result":\{"errno":"EXDEV","error":"crosses_mount","ok":false\}\}\n\{"call":1,"name":"delete","outcome":"tool_error","result":\{"errno":"EBUSY","error":"busy","ok":false\}\}\n\{"call":2,"name":"search","outcome":"ok","result":\{"matches":\[\],"ok":true,"path":"/home/tester/src/app/tree","skipped":\{"mounts":1,"not_utf8":0,"symlinks":0,"unreadable":0\},"truncated":false,"truncated_by":null,"visited":4\}\}\n"outcome":"ok" "apparent_bytes":3 "directories":2 "files":2 "mounts":1\na\.txt mnt z\ninside the mount\nzz$'
+timeout_s = 180
+
 [[step]]
 name = "no task unit is left behind"
 run = "systemctl --machine=tester@.host --user list-units --all --no-legend 'atenia-tools-*' 'atenia-egress-*' | wc -l"

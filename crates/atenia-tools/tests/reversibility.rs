@@ -245,6 +245,19 @@ fn grant(journal: bool) -> Grant {
 
 /// capd's verdict for one call, and the paths it would have taskd journal.
 fn check(g: &Grant, tool: &str, action: &str, args: &str, labels: Label) -> (Verdict, Vec<String>) {
+    check_approved(g, tool, action, args, labels, false)
+}
+
+/// As [`check`], with `approved` set as taskd sets it for a call the person
+/// approved in a decision.
+fn check_approved(
+    g: &Grant,
+    tool: &str,
+    action: &str,
+    args: &str,
+    labels: Label,
+    approved: bool,
+) -> (Verdict, Vec<String>) {
     let (manifests, errors) = Manifests::from_tools(
         [FS, SYS, WEB]
             .iter()
@@ -273,7 +286,7 @@ fn check(g: &Grant, tool: &str, action: &str, args: &str, labels: Label) -> (Ver
         paths: &paths,
         labels,
         digest: &digest,
-        approved: false,
+        approved,
         now: Timestamp::from_micros(1_767_225_600_000_000 + 1).unwrap(),
     });
     (
@@ -415,4 +428,193 @@ fn a_fetch_is_egress_and_needs_a_decision_from_an_untrusted_private_context() {
         check(&g, "web", "fetch", args, user_private),
         (allowed(), vec![])
     );
+}
+
+const SUB: &str = "/home/u1000/src/app/sub";
+
+/// The grant of [`grant`] with `journal` and `snapshots` as its undo.
+fn grant_with(journal: &[&str], snapshots: Vec<atenia_proto::capability::Snapshot>) -> Grant {
+    let mut g = grant(false);
+    g.undo = UndoCoverage {
+        snapshots,
+        journal: journal.iter().map(|p| path(p)).collect(),
+    };
+    g
+}
+
+fn snapshot_of(p: &str, excluded: &[&str]) -> atenia_proto::capability::Snapshot {
+    atenia_proto::capability::Snapshot {
+        config: "home".to_owned(),
+        path: path(p),
+        excluded: excluded.iter().map(|x| path(x)).collect(),
+    }
+}
+
+const WRITING: [(&str, &str); 4] = [
+    ("write", NOTES),
+    ("create", r#"{"path":"/home/u1000/src/app/new.txt"}"#),
+    (
+        "move",
+        r#"{"from":"/home/u1000/src/app/notes.txt","to":"/home/u1000/src/app/old.txt"}"#,
+    ),
+    ("delete", NOTES),
+];
+
+#[test]
+fn after_the_persons_approval_delete_permanently_still_journals_nothing() {
+    // ADR-0009: taskd keeps no journal copy for delete_permanently, even
+    // when the journal covers the path and the person approved the call.
+    let (verdict, journaled) = check_approved(
+        &grant(true),
+        "fs",
+        "delete_permanently",
+        NOTES,
+        Label::default(),
+        true,
+    );
+    assert_eq!(verdict, Verdict::Allow { exact_match: true });
+    assert_eq!(journaled, Vec::<String>::new());
+}
+
+#[test]
+fn an_approved_write_without_undo_is_allowed_and_journals_nothing() {
+    let g = grant(false);
+    for (action, args) in WRITING {
+        assert_eq!(
+            check_approved(&g, "fs", action, args, Label::default(), true),
+            (Verdict::Allow { exact_match: true }, vec![]),
+            "fs.{action}"
+        );
+    }
+}
+
+#[test]
+fn a_snapshot_makes_the_writing_actions_reversible_without_a_journal_copy() {
+    let g = grant_with(&[], vec![snapshot_of(HOME, &[])]);
+    for (action, args) in WRITING {
+        assert_eq!(
+            check(&g, "fs", action, args, Label::default()),
+            (allowed(), vec![]),
+            "fs.{action}: the pre snapshot undoes it, taskd copies nothing"
+        );
+    }
+    assert_eq!(
+        check(&g, "fs", "delete_permanently", NOTES, Label::default()).0,
+        needs(&[NeedsDecisionReason::Irreversible]),
+        "delete_permanently is irreversible whatever covers it"
+    );
+}
+
+#[test]
+fn a_path_a_snapshot_excludes_is_irreversible() {
+    let g = grant_with(&[], vec![snapshot_of(HOME, &[PROJECT])]);
+    for (action, args) in WRITING {
+        assert_eq!(
+            check(&g, "fs", action, args, Label::default()).0,
+            needs(&[NeedsDecisionReason::Irreversible]),
+            "fs.{action}"
+        );
+    }
+}
+
+#[test]
+fn a_journal_that_covers_only_part_of_the_call_makes_it_irreversible() {
+    // The journal covers sub/ only.
+    let g = grant_with(&[SUB], Vec::new());
+    assert_eq!(
+        check(
+            &g,
+            "fs",
+            "write",
+            r#"{"path":"/home/u1000/src/app/sub/a.txt"}"#,
+            Label::default()
+        ),
+        (allowed(), vec!["/home/u1000/src/app/sub/a.txt".to_owned()])
+    );
+    for (what, args) in [
+        (
+            "move out of the journal",
+            r#"{"from":"/home/u1000/src/app/sub/a.txt","to":"/home/u1000/src/app/a.txt"}"#,
+        ),
+        (
+            "move into the journal",
+            r#"{"from":"/home/u1000/src/app/a.txt","to":"/home/u1000/src/app/sub/a.txt"}"#,
+        ),
+    ] {
+        assert_eq!(
+            check(&g, "fs", "move", args, Label::default()).0,
+            needs(&[NeedsDecisionReason::Irreversible]),
+            "{what}"
+        );
+    }
+    assert_eq!(
+        check(&g, "fs", "write", NOTES, Label::default()).0,
+        needs(&[NeedsDecisionReason::Irreversible]),
+        "a write beside the journal"
+    );
+    // The journal root itself is covered: a recursive delete of it is
+    // journaled as one path, with what lies below it.
+    assert_eq!(
+        check(
+            &g,
+            "fs",
+            "delete",
+            r#"{"path":"/home/u1000/src/app/sub","recursive":true}"#,
+            Label::default()
+        ),
+        (allowed(), vec![SUB.to_owned()])
+    );
+}
+
+#[test]
+fn the_read_only_actions_stay_allowed_from_an_untrusted_context() {
+    // Reading changes nothing and sends nothing out: the label of the
+    // context does not make it need a decision (the result is labelled
+    // instead, ADR-0012).
+    let g = grant(false);
+    let untrusted = Label {
+        integrity: Integrity::Untrusted,
+        confidentiality: Confidentiality::Private,
+    };
+    for (tool, action, args) in [
+        ("fs", "list", r#"{"path":"/home/u1000/src/app"}"#),
+        ("fs", "read", NOTES),
+        (
+            "fs",
+            "search",
+            r#"{"path":"/home/u1000/src/app","text":"x"}"#,
+        ),
+        ("sys", "overview", "{}"),
+        ("sys", "disk_usage", r#"{"path":"/home/u1000/src/app"}"#),
+    ] {
+        assert_eq!(
+            check(&g, tool, action, args, untrusted).0,
+            allowed(),
+            "{tool}.{action}"
+        );
+    }
+}
+
+#[test]
+fn every_tool_description_states_its_reversibility_as_the_manifest_does() {
+    // The model reads the description; it must not promise an undo the
+    // manifest does not declare, nor hide that an action is irreversible.
+    use atenia_tools::mcp::Tool as _;
+    let fs_specs = atenia_tools::fs::Fs.tools();
+    let desc = |name: &str| {
+        fs_specs
+            .iter()
+            .find(|t| t.name == name)
+            .unwrap()
+            .description
+            .to_ascii_lowercase()
+    };
+    assert!(desc("delete_permanently").contains("irreversible"));
+    for name in ["write", "delete"] {
+        assert!(
+            desc(name).contains("reversible only where"),
+            "fs.{name}: {}",
+            desc(name)
+        );
+    }
 }
