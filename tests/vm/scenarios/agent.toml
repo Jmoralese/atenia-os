@@ -158,6 +158,15 @@ run = "as-tester atenia-agent-drive /usr/lib/atenia/test/atenia-agent-drive run 
 expect_stdout = '^rc=0\n2\n"outcome":"steps_exhausted"\n"status":36\n"state":"budget_exhausted"\n"count":2$'
 timeout_s = 180
 
+# The trace of a task that ran out of budget is retrievable too: the packaged
+# taskd, activated again by the call, serves taskd's record of both tool calls,
+# the agent's note for each, its note that the steps ran out, and the state.
+[[step]]
+name = "the packaged taskd serves the second task's trace: both tool calls, the agent's budget note, budget_exhausted"
+run = "id=$(sed -n 's/.*\"task_id\":\"\\([0-9a-z]*\\)\".*/\\1/p' /run/agent-vm/b.jsonl); busctl --machine=tester@.host --user call org.atenia.Tasks1 /org/atenia/Tasks1/task/$id org.atenia.Task1 GetTrace tu 0 100 | grep -oE '\"tool_call\" [0-9]+ \"taskd\"|tool call atenia\\.test\\.read: ok|budget: steps_exhausted' | sed 's/\"tool_call\" [0-9]* \"taskd\"/tool_call:taskd/' | paste -sd' '; busctl --machine=tester@.host --user get-property org.atenia.Tasks1 /org/atenia/Tasks1/task/$id org.atenia.Task1 State"
+expect_stdout = '^tool_call:taskd tool call atenia\.test\.read: ok tool_call:taskd tool call atenia\.test\.read: ok budget: steps_exhausted\ns "budget_exhausted"$'
+timeout_s = 60
+
 [[step]]
 name = "no agent unit is left behind"
 run = "systemctl --machine=tester@.host --user list-units --all --no-legend 'atenia-agent-*' | wc -l"

@@ -129,6 +129,9 @@ pub enum ModelStep {
     Raw(String),
     /// `ModelCall` itself fails with this error.
     Fail(Code),
+    /// `ModelCall` succeeds, but the stream's write end is held open and
+    /// nothing is written: a stream that never ends.
+    Hang,
 }
 
 /// A mock reply that calls `name` of `atenia.test` with `arguments`.
@@ -191,6 +194,7 @@ pub struct FakeTaskd {
     context: Arc<Vec<Message>>,
     protocol: u32,
     model_delay: Duration,
+    fail_notes: bool,
     router: Router,
     mock: MockProvider,
     state: Arc<Mutex<State>>,
@@ -267,6 +271,7 @@ impl FakeTaskd {
             context: Arc::new(Vec::new()),
             protocol: PROTOCOL,
             model_delay: Duration::ZERO,
+            fail_notes: false,
             router,
             mock,
             state: Arc::default(),
@@ -285,6 +290,13 @@ impl FakeTaskd {
     #[must_use]
     pub const fn with_model_delay(mut self, delay: Duration) -> Self {
         self.model_delay = delay;
+        self
+    }
+
+    /// Refuses every `Note`, as a taskd whose trace store fails would.
+    #[must_use]
+    pub const fn with_failing_notes(mut self) -> Self {
+        self.fail_notes = true;
         self
     }
 
@@ -455,6 +467,13 @@ impl TaskRuntime1Service for FakeTaskd {
                 Ok(call_id)
             }
             Some(ModelStep::Fail(code)) => Err(Error::from_code(code, "scripted failure").unwrap()),
+            Some(ModelStep::Hang) => {
+                tokio::spawn(async move {
+                    let _held = out;
+                    tokio::time::sleep(Duration::from_secs(3600)).await;
+                });
+                Ok(call_id)
+            }
             None => panic!("the agent made a model call the test did not script"),
         }
     }
@@ -527,6 +546,9 @@ impl TaskRuntime1Service for FakeTaskd {
     }
 
     async fn note(&self, payload: TracePayload) -> Result<(), Error> {
+        if self.fail_notes {
+            return Err(Error::Unavailable("the trace store is full".into()));
+        }
         self.record(TraceSource::Agent, payload);
         Ok(())
     }
