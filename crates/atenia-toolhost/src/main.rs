@@ -56,23 +56,16 @@ async fn run() -> Result<(), String> {
     Ok(())
 }
 
-/// Loads the set-ID program ([`seccomp::set_id`]) on this process, before any
-/// other thread exists, so that the toolhost and the bubblewrap processes it
-/// starts can neither create nor mark a set-user-ID or set-group-ID file:
-/// the tools unit has no `RestrictSUIDSGID=yes` because bubblewrap needs
-/// `openat2` (ADR-0018). The unit's `NoNewPrivileges=yes` lets an
-/// unprivileged process load a filter.
-fn restrict_set_id() -> Result<(), String> {
-    let program = seccomp::set_id().map_err(|e| e.to_string())?;
-    seccompiler::apply_filter(&program).map_err(|e| format!("seccomp: {e}"))
-}
-
 fn main() -> ExitCode {
     if let Err(error) = logging::init("atenia-toolhost") {
         eprintln!("atenia-toolhost: logging: {error}");
         return ExitCode::FAILURE;
     }
-    if let Err(error) = restrict_set_id() {
+    // Before any other thread exists, so that the toolhost and the
+    // bubblewrap processes it starts can neither create nor mark a
+    // set-user-ID or set-group-ID file: the tools unit has no
+    // `RestrictSUIDSGID=yes` because bubblewrap needs `openat2` (ADR-0018).
+    if let Err(error) = seccomp::restrict_self_set_id() {
         tracing::error!(%error, "atenia-toolhost cannot restrict set-ID files");
         return ExitCode::FAILURE;
     }

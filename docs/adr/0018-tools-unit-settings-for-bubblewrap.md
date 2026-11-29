@@ -1,10 +1,10 @@
 ---
-status: proposed
+status: accepted
 date: 2026-11-29
-decision-makers: implementer agent (T020); needs the architect's and the security auditor's review, and can be overturned by Javier
+decision-makers: implementer agent (T020), with the architecture and security review of pull request #96, to which Javier Morales delegated this technical decision; Javier can overturn it
 ---
 
-# ADR-0018: The tools unit drops four ADR-0004 settings that stop bubblewrap, and keeps their effect by other means (refines ADR-0004)
+# ADR-0018: The tools unit drops four ADR-0004 settings that stop bubblewrap, and keeps their effect by other means (amends ADR-0004)
 
 ## Context and Problem Statement
 
@@ -50,13 +50,13 @@ and the threat model's R23 asks for an ADR when a platform check fails.
   seccomp, its own network namespace) unchanged: it is the boundary around
   untrusted tool code.
 * Keep what each dropped setting protects, by another mechanism, wherever
-  that is possible.
+  that is possible, and name what is left.
 * Use the pinned Arch packages; do not fork or rebuild bubblewrap.
 
 ## Considered Options
 
 * **A.** Drop the four settings from the tools unit only, and keep their
-  effect with seccomp programs and filters AtenIA controls.
+  effect with seccomp programs, filters and mounts AtenIA controls.
 * **B.** Package our own bubblewrap built with the `openat` fallback, and bind
   the unit's `/proc` into each sandbox instead of mounting a fresh one.
 * **C.** Start bubblewrap outside the tools unit (from taskd, or from a
@@ -65,7 +65,8 @@ and the threat model's R23 asks for an ADR when a platform check fails.
 ## Decision Outcome
 
 Chosen option: **A**, because it keeps the pinned bubblewrap and the ADR-0006
-sandbox exactly as they are, and leaves only the narrow gaps listed below.
+sandbox exactly as they are, and leaves only the two narrow gaps listed under
+"Residual risk".
 
 1. The **tools unit** (`atenia-tools-<id>.service`) has every setting of
    ADR-0004's baseline **except** `RestrictSUIDSGID=yes`,
@@ -81,22 +82,53 @@ sandbox exactly as they are, and leaves only the narrow gaps listed below.
    * `no_openat2`: `openat2` fails with `ENOSYS`.
    Every tool sandbox gets both, after the two programs of ADR-0006, so a
    tool server is under exactly the rule `RestrictSUIDSGID=yes` would give
-   it. The toolhost loads `set_id` on itself when it starts, before any other
-   thread exists; bubblewrap, which it starts, inherits it. `openat2` stays
-   available to the toolhost and to bubblewrap, which need it.
-3. **The other three are replaced** as follows:
-   * the tools unit's system-call filter adds
-     `SystemCallFilter=~syslog sethostname setdomainname`, the calls
-     `ProtectKernelLogs=` and `ProtectHostname=` refuse;
-   * every tool already gets a fresh `/proc` from bubblewrap, which covers
-     `/proc/sys`, `/proc/sysrq-trigger`, `/proc/irq` and `/proc/bus` with
-     read-only mounts [bwrap-proc], its own UTS namespace (`--unshare-all`),
-     no `/sys`, and a seccomp allow-list without `syslog`, `sethostname` or
-     `setdomainname` (ADR-0006);
-   * the tools unit keeps `PrivateDevices=yes`, so `/dev/kmsg` is not there,
-     and its processes run as the person, so the kernel's own permissions
-     keep them from writing kernel tunables in `/proc/sys` and `/sys`
-     (root-owned) and from reading `/proc/kmsg` (mode `0400`, root).
+   it. The toolhost loads `set_id` on itself first thing in `main`, before
+   any other thread exists (`seccomp::restrict_self_set_id`); bubblewrap,
+   which it starts, inherits it. `openat2` stays available to the toolhost
+   and to bubblewrap, which need it. Both programs match x86-64 system-call
+   numbers; calls of other ABIs (i386, x32) are refused by the unit's
+   `SystemCallArchitectures=native`, which the tools unit keeps.
+3. **The other three are replaced** by settings the tools unit adds:
+   * `ReadOnlyPaths=/sys`: the `/sys` half of `ProtectKernelTunables=yes`.
+     The kernel's visibility check for a new `proc` mount looks only at
+     mounts of the same file-system type [mount-too-revealing], so a
+     read-only `/sys` does not stop bubblewrap;
+   * `SystemCallFilter=~syslog sethostname setdomainname`, the calls
+     `ProtectKernelLogs=` and `ProtectHostname=` refuse [sd-exec].
+
+### What each setting protected, and what protects it now
+
+systemd.exec(5) lists what each setting does [sd-exec]. A unit setting never
+reached the fresh `/proc` bubblewrap mounts for a tool, so the "tool server"
+column is what the tool servers had under ADR-0006 with the settings, and
+still have. The "toolhost" column covers every process of the tools unit
+outside the sandboxes: the launcher `atenia-sandbox-exec` (the unit's
+`ExecStart=`), the toolhost it becomes, and bubblewrap.
+
+| Setting: protection | Tool servers | Toolhost and bubblewrap | Evidence |
+|---|---|---|---|
+| `RestrictSUIDSGID=`: no set-ID bit is added or created | `set_id` and `no_openat2` in the profile: the same rule | `set_id`, loaded by the toolhost on itself and inherited by bubblewrap; **not** through `openat2` (residual 1). The launcher runs before it with no such program: it is AtenIA's own code, creates no file and becomes the toolhost | unit tests of `seccomp`; `tests/kernel.rs`; VM: a tool's `chmod 4755`, `open(O_CREAT, 2755)` and `openat2` fail, and a tool runs under exactly five filters more than a process of the tools unit (the toolhost's `set_id` and the profile's four) |
+| `ProtectKernelTunables=`: `/proc/sys`, `/proc/sysrq-trigger`, `/proc/latency_stats`, `/proc/acpi`, `/proc/timer_stats`, `/proc/fs`, `/proc/irq` read-only | bubblewrap's `/proc` binds `sys`, `sysrq-trigger`, `irq` and `bus` read-only [bwrap-proc]; the Landlock domain allows only reading `/proc` (ADR-0006) | the kernel's permission checks for an unprivileged uid: no read-only mount (residual 2) | VM, from the tools unit and from a tool: every file there that opens for writing is written back with its own value, and none accepts it |
+| `ProtectKernelTunables=`: `/sys` read-only | no `/sys` in the sandbox | `ReadOnlyPaths=/sys` | VM: from the tools unit `/sys` is read-only, and a sysfs attribute the person can write outside the unit fails there with `EROFS` |
+| `ProtectKernelTunables=`: `/proc/kallsyms`, `/proc/kcore` inaccessible | `/proc/kcore` is root's (mode `0400`); `/proc/kallsyms` shows no address to a caller without `CAP_SYSLOG` in the initial user namespace under the default `kernel.perf_event_paranoid` of 2 [kallsyms] | the same, so no mount (residual 2) | VM, from both: `/proc/kcore` fails with `EACCES`, `/proc/kallsyms` has no address other than zero |
+| `ProtectKernelLogs=`: `/proc/kmsg`, `/dev/kmsg` inaccessible, `syslog(2)` refused, `CAP_SYSLOG` out of the bounding set | no `kmsg` in bubblewrap's `/dev`; `/proc/kmsg` is root's (`0400`); no `syslog` in the allow-list; `--cap-drop ALL` | `PrivateDevices=yes` (no `/dev/kmsg`); `/proc/kmsg` is root's; `SystemCallFilter=~syslog`; the unit runs as the person with `NoNewPrivileges=yes`, so it never holds `CAP_SYSLOG` in the initial user namespace, which `syslog(2)` and `/proc/kmsg` check [printk] | VM, from both: `/proc/kmsg` fails with `EACCES`, `/dev/kmsg` with `ENOENT`, `syslog(2)` with `EPERM` |
+| `ProtectHostname=`: own UTS namespace, `sethostname` and `setdomainname` refused | own UTS namespace (`--unshare-all`); neither call in the allow-list | `SystemCallFilter=~sethostname setdomainname`. No UTS namespace of its own, which matters only to a process that could rename the host: that needs `CAP_SYS_ADMIN` over the user namespace owning the UTS namespace [sys], here the initial one, which the unit never holds | VM, from both: both calls fail with `EPERM` |
+
+### Residual risk
+
+Recorded in the threat model as R34; neither is reachable by a tool server.
+
+1. A compromised toolhost (threat model R1), or bubblewrap driven by it, can
+   create a set-ID file through `openat2(2)` with `O_CREAT` and a set-ID
+   mode, which no seccomp filter can see, on a grant path it may write. The
+   file would run as the person for whoever later executes it outside AtenIA.
+2. For the toolhost and bubblewrap, the kernel tunables, `/proc/kcore` and
+   the addresses in `/proc/kallsyms` under `/proc` are protected by one layer,
+   the kernel's own permission checks and `kallsyms` policy, not also by a
+   read-only or hidden mount. A kernel bug in one of those checks, or an
+   administrator who sets `kernel.perf_event_paranoid` to 1 or less (which
+   shows kernel addresses to every process of the person, and to tool
+   servers too), is not caught by a second layer there.
 
 ### Consequences
 
@@ -104,27 +136,27 @@ sandbox exactly as they are, and leaves only the narrow gaps listed below.
   pinned bubblewrap.
 * Good, because tool servers, the untrusted code, keep the protection of all
   four settings.
-* Bad, because the toolhost and bubblewrap can still create a set-ID file
-  through `openat2(2)` with `O_CREAT` and a set-ID mode, which no seccomp
-  filter can see. Only a compromised toolhost (threat model R1) would do it,
-  and only on grant paths it may write. The threat model records it (R34).
-* Bad, because the toolhost sees the unit's `/proc` and `/sys` with no
-  read-only mounts over them: what stops writes there is the kernel's file
-  permissions for an unprivileged user, not a mount (R34).
+* Good, because every protection of the four settings is either kept by a
+  named control, proved in the VM, or listed above.
+* Bad, because of the two residual risks above.
 * Bad, because the tools unit's property list differs from the baseline,
   which T013 must reproduce when it starts the units.
 
 ### Confirmation
 
 * `seccomp::tests::set_id_bits_are_refused_and_openat2_is_enosys` (every call
-  and both bits through the compiled programs) and
+  and both bits through the compiled programs),
   `tests/kernel.rs::the_seccomp_profile_holds_on_this_kernel` (the programs
   loaded on the running kernel: `chmod 4755` and `open(O_CREAT, 2755)` fail
-  with `EPERM`, `openat2` with `ENOSYS`, `chmod 755` succeeds).
-* The T020 VM scenario: the tools unit runs with these properties,
-  bubblewrap starts the test tool with a fresh `/proc`, and inside the
-  sandbox the tool's `chmod 4755`, `open(O_CREAT, 2755)` and `openat2` fail
-  as above.
+  with `EPERM`, `openat2` with `ENOSYS`, `chmod 755` succeeds) and
+  `tests/kernel.rs::the_toolhost_restricts_set_id_bits_on_itself_but_keeps_openat2`
+  (what the toolhost loads on itself: set-ID modes refused, `openat2` open).
+* The T020 VM scenario, with the tools unit's properties as the stand-in
+  for taskd sets them (`BASELINE` and `TOOLS` in
+  `crates/atenia-toolhost/testkit/src/bin/drive.rs`): bubblewrap starts the test tool with a fresh
+  `/proc`; a tool and a process of the tools unit itself try every
+  protection of the table and fail as listed; a tool runs under five seccomp
+  filters more than a process of the tools unit.
 * T013 starts the tools unit with these properties.
 
 ## Pros and Cons of the Options
@@ -133,7 +165,7 @@ sandbox exactly as they are, and leaves only the narrow gaps listed below.
 
 * Good, because nothing upstream changes.
 * Good, because the rules hold where untrusted code runs.
-* Bad, because of the `openat2` gap and the unmasked `/proc` and `/sys` for
+* Bad, because of the `openat2` gap and the single layer over `/proc` for
   the toolhost.
 
 ### B. Our own bubblewrap build, and the unit's `/proc` bound into each sandbox
@@ -158,7 +190,10 @@ Sources (retrieved 2026-11-29):
 
 * [sd-exec] `systemd.exec(5)`, `RestrictSUIDSGID=` ("implemented using
   seccomp filtering ... such as openat2(), the call is blocked entirely"),
-  `ProtectKernelTunables=`, `ProtectKernelLogs=`, `ProtectHostname=`:
+  `ProtectKernelTunables=` (the read-only and inaccessible paths of the
+  table), `ProtectKernelLogs=` (`/proc/kmsg`, `/dev/kmsg`, `syslog(2)`,
+  `CAP_SYSLOG`), `ProtectHostname=` (new UTS namespace, `sethostname()` and
+  `setdomainname()` prevented):
   <https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html>
 * [sd-seccomp] systemd `src/shared/seccomp-util.c`, `seccomp_restrict_sxid()`
   (the rules; `ENOSYS` for `openat2` "to force programs to call open() or
@@ -174,7 +209,22 @@ Sources (retrieved 2026-11-29):
   `-D assume_kernel=6.18.0`:
   <https://gitlab.archlinux.org/archlinux/packaging/packages/bubblewrap/-/blob/main/PKGBUILD>
 * [mount-too-revealing] Linux `fs/namespace.c`, `mount_too_revealing()` and
-  `mnt_already_visible()`: <https://github.com/torvalds/linux/blob/master/fs/namespace.c>
+  `mnt_already_visible()`, which skips every mount whose super block type is
+  not the new mount's (`sb_visible->s_type != sb->s_type`):
+  <https://github.com/torvalds/linux/blob/master/fs/namespace.c>
+* [kallsyms] Linux `kernel/ksyms_common.c`, `kallsyms_show_value()`: with
+  `kptr_restrict` 0 addresses are shown when `perf_event_paranoid` is 1 or
+  less, otherwise (and with `kptr_restrict` 1) only to a caller with
+  `CAP_SYSLOG`: <https://github.com/torvalds/linux/blob/master/kernel/ksyms_common.c>
+* [printk] Linux `kernel/printk/printk.c`, `check_syslog_permissions()`:
+  `capable(CAP_SYSLOG)`, the initial user namespace:
+  <https://github.com/torvalds/linux/blob/master/kernel/printk/printk.c>
+* [sys] Linux `kernel/sys.c`, `sethostname` and `setdomainname`:
+  `ns_capable(current->nsproxy->uts_ns->user_ns, CAP_SYS_ADMIN)`:
+  <https://github.com/torvalds/linux/blob/master/kernel/sys.c>
+
+The kernel sources were read on their `master` branch, not at the pinned
+Linux 7.3 tag; the VM scenario checks the behaviour on the pinned kernel.
 
 Not verified: whether a later bubblewrap release restores a fallback on
 `ENOSYS`, and whether a later systemd can mask `/proc` in a way the kernel

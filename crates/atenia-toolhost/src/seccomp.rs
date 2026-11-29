@@ -445,6 +445,9 @@ pub enum SeccompError {
     /// Writing the program to its file descriptor failed.
     #[error("seccomp program: {0}")]
     Io(#[from] std::io::Error),
+    /// The kernel refused to load a program on the calling thread.
+    #[error("seccomp load: {0}")]
+    Load(#[from] seccompiler::Error),
 }
 
 fn cond(arg: u8, len: SeccompCmpArgLen, op: SeccompCmpOp, value: u64) -> SeccompCondition {
@@ -604,6 +607,23 @@ pub fn set_id() -> Result<BpfProgram, SeccompError> {
         TargetArch::x86_64,
     )?;
     Ok(filter.try_into()?)
+}
+
+/// Loads [`set_id`] on the calling thread, and so on every thread and
+/// process it later creates: what the toolhost does first, before its
+/// runtime starts any other thread (ADR-0018, point 2). [`no_openat2`] is
+/// not loaded, because bubblewrap, which inherits the filter, needs
+/// `openat2`; that is the gap threat model R34 records. Loading a filter
+/// without `CAP_SYS_ADMIN` needs `no_new_privs`, which the tools unit's
+/// `NoNewPrivileges=yes` sets.
+///
+/// # Errors
+///
+/// [`SeccompError::Compile`] if seccompiler refuses the filter, and
+/// [`SeccompError::Load`] if the kernel refuses to load it.
+pub fn restrict_self_set_id() -> Result<(), SeccompError> {
+    seccompiler::apply_filter(&set_id()?)?;
+    Ok(())
 }
 
 /// The `openat2` program: `openat2` fails with `ENOSYS`, as under systemd's

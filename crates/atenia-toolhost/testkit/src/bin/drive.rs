@@ -116,8 +116,11 @@ const BASELINE: &[&str] = &[
 /// The tools unit (ADR-0004, "Per service"), with the system-call filter
 /// T020 tuned: `@system-service @mount`, plus `@sandbox` for the launcher's
 /// Landlock calls and bubblewrap's seccomp, minus `io_uring`, and minus the
-/// calls the settings ADR-0018 drops would have refused.
+/// calls the settings ADR-0018 drops would have refused; and `/sys`
+/// read-only, the half of `ProtectKernelTunables=yes` that leaves the
+/// unit's `/proc` alone, so bubblewrap can still mount a new one (ADR-0018).
 const TOOLS: &[&str] = &[
+    "ReadOnlyPaths=/sys",
     "PrivateNetwork=yes",
     "RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK",
     "RestrictNamespaces=user mnt pid net ipc uts cgroup",

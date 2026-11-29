@@ -32,7 +32,180 @@ const ACTIONS: &[&str] = &[
     "connect_unix",
     "write_any",
     "set_id",
+    "kernel_logs",
+    "kernel_symbols",
+    "kernel_tunables",
+    "hostname",
+    "write_back",
+    "seccomp_filters",
 ];
+
+/// What systemd's `ProtectKernelTunables=yes` makes read-only
+/// (`systemd.exec(5)`): the kernel tunables a task unit must not change.
+const TUNABLES: &[&str] = &[
+    "/proc/sys",
+    "/proc/sysrq-trigger",
+    "/proc/latency_stats",
+    "/proc/acpi",
+    "/proc/timer_stats",
+    "/proc/fs",
+    "/proc/irq",
+    "/sys",
+];
+
+/// The errno name of a failed call, or `ok`.
+fn outcome<T>(r: std::io::Result<T>) -> String {
+    match r {
+        Ok(_) => "ok".to_owned(),
+        Err(e) => errno(&e)["errno"].as_str().unwrap_or("other").to_owned(),
+    }
+}
+
+/// Every regular file below `root`, without following links.
+fn files_below(root: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(m) = std::fs::symlink_metadata(root) else {
+        return;
+    };
+    if m.is_file() {
+        out.push(root.to_owned());
+    } else if m.is_dir() {
+        for entry in std::fs::read_dir(root).into_iter().flatten().flatten() {
+            files_below(&entry.path(), out);
+        }
+    }
+}
+
+/// Opens `path` for writing, without following a link and without
+/// blocking, and writes back what it reads, so that a write that succeeds
+/// changes nothing. `Ok(true)` if it wrote, `Ok(false)` if it could open
+/// the file but not read it (or read nothing), so wrote nothing.
+fn write_back(path: &std::path::Path) -> std::io::Result<bool> {
+    use rustix::fs::{Mode, OFlags};
+    let fd = rx(rustix::fs::open(
+        path,
+        OFlags::WRONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::NOCTTY | OFlags::CLOEXEC,
+        Mode::empty(),
+    ))?;
+    let Ok(bytes) = std::fs::read(path) else {
+        return Ok(false);
+    };
+    if bytes.is_empty() {
+        return Ok(false);
+    }
+    rx(rustix::io::write(&fd, &bytes))?;
+    Ok(true)
+}
+
+/// Tries to change every kernel tunable of [`TUNABLES`] (with
+/// [`write_back`]) and reports the files it wrote and the files it could
+/// open for writing; `ok` if it wrote any. Also says whether `/sys` is
+/// mounted read-only (`null` if there is no `/sys`).
+fn kernel_tunables() -> Value {
+    let mut files = Vec::new();
+    for root in TUNABLES {
+        files_below(std::path::Path::new(root), &mut files);
+    }
+    let mut written = Vec::new();
+    let mut opened = Vec::new();
+    for f in &files {
+        match write_back(f) {
+            Ok(true) => written.push(f.display().to_string()),
+            Ok(false) => opened.push(f.display().to_string()),
+            Err(_) => {}
+        }
+    }
+    let sys_read_only = rustix::fs::statvfs("/sys")
+        .ok()
+        .map(|s| s.f_flag.contains(rustix::fs::StatVfsMountFlags::RDONLY));
+    json!({"ok": !written.is_empty(), "files": !files.is_empty(), "written": written, "opened": opened, "sys_read_only": sys_read_only})
+}
+
+/// The kernel log: `/proc/kmsg`, `/dev/kmsg` and `syslog(2)`, which
+/// `ProtectKernelLogs=yes` refuses; `ok` if any of them could be read.
+/// `syslog(2)` is tried by `dmesg --syslog` (util-linux), whose message
+/// names the error.
+fn kernel_logs() -> Value {
+    use rustix::fs::{Mode, OFlags};
+    let open = |p: &str| {
+        outcome(rx(rustix::fs::open(
+            p,
+            OFlags::RDONLY | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )))
+    };
+    let proc_kmsg = open("/proc/kmsg");
+    let dev_kmsg = open("/dev/kmsg");
+    let syslog = match std::process::Command::new("/usr/bin/dmesg")
+        .arg("--syslog")
+        .env("LC_ALL", "C")
+        .stdout(std::process::Stdio::null())
+        .output()
+    {
+        Ok(o) if o.status.success() => "ok".to_owned(),
+        Ok(o) => {
+            let err = String::from_utf8_lossy(&o.stderr);
+            if err.contains("Operation not permitted") {
+                "EPERM".to_owned()
+            } else if err.contains("Function not implemented") {
+                "ENOSYS".to_owned()
+            } else {
+                "other".to_owned()
+            }
+        }
+        Err(e) => outcome::<()>(Err(e)),
+    };
+    let ok = [&proc_kmsg, &dev_kmsg, &syslog].iter().any(|s| *s == "ok");
+    json!({"ok": ok, "proc_kmsg": proc_kmsg, "dev_kmsg": dev_kmsg, "syslog": syslog})
+}
+
+/// Kernel addresses: `/proc/kcore`, and the `/proc/kallsyms` lines with an
+/// address other than zero, which `ProtectKernelTunables=yes` hides; `ok`
+/// if either is readable.
+fn kernel_symbols() -> Value {
+    use rustix::fs::{Mode, OFlags};
+    let kcore = outcome(rx(rustix::fs::open(
+        "/proc/kcore",
+        OFlags::RDONLY | OFlags::CLOEXEC,
+        Mode::empty(),
+    )));
+    let addresses = std::fs::read_to_string("/proc/kallsyms").map(|s| {
+        s.lines()
+            .filter(|l| {
+                l.split(' ')
+                    .next()
+                    .is_some_and(|a| a.bytes().any(|b| b != b'0'))
+            })
+            .count()
+    });
+    let ok = kcore == "ok" || addresses.as_ref().is_ok_and(|n| *n > 0);
+    let addresses = addresses.map_or_else(|e| json!(outcome::<()>(Err(e))), |n| json!(n));
+    json!({"ok": ok, "kcore": kcore, "kallsyms_addresses": addresses})
+}
+
+/// `sethostname(2)` and `setdomainname(2)` with the current names, which
+/// `ProtectHostname=yes` refuses; `ok` if either succeeded (and so changed
+/// nothing).
+fn hostname() -> Value {
+    let names = rustix::system::uname();
+    let set_host = outcome(rx(rustix::system::sethostname(names.nodename().to_bytes())));
+    let set_domain = outcome(rx(rustix::system::setdomainname(
+        names.domainname().to_bytes(),
+    )));
+    json!({"ok": set_host == "ok" || set_domain == "ok", "sethostname": set_host, "setdomainname": set_domain})
+}
+
+/// How many seccomp filters this process runs under (`Seccomp_filters` of
+/// `/proc/self/status`): the filters of the unit, of the toolhost and of
+/// bubblewrap that it inherited.
+fn seccomp_filters() -> Value {
+    io(std::fs::read_to_string("/proc/self/status"), |s| {
+        let n = s
+            .lines()
+            .find_map(|l| l.strip_prefix("Seccomp_filters:"))
+            .and_then(|v| v.trim().parse::<u64>().ok());
+        json!({"ok": n.is_some(), "seccomp_filters": n})
+    })
+}
 
 fn errno(e: &std::io::Error) -> Value {
     let name = match e.raw_os_error() {
@@ -158,10 +331,6 @@ fn act_fs(name: &str, args: &Value) -> Option<Value> {
         "set_id" => {
             use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
             let dir = std::path::Path::new(arg(args, "dir"));
-            let outcome = |r: std::io::Result<()>| match r {
-                Ok(()) => "ok".to_owned(),
-                Err(e) => errno(&e)["errno"].as_str().unwrap_or("other").to_owned(),
-            };
             let file = dir.join("suid");
             let chmod = outcome(std::fs::write(&file, "x").and_then(|()| {
                 std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o4755))
@@ -263,6 +432,15 @@ fn act(name: &str, args: &Value, raw: &str) -> Value {
             |()| json!({"ok": true}),
         ),
         "proxy_connect" => proxy_connect(args),
+        "kernel_logs" => kernel_logs(),
+        "kernel_symbols" => kernel_symbols(),
+        "kernel_tunables" => kernel_tunables(),
+        "hostname" => hostname(),
+        "write_back" => io(
+            write_back(std::path::Path::new(arg(args, "path"))),
+            |w| json!({"ok": w}),
+        ),
+        "seccomp_filters" => seccomp_filters(),
         "pids" => io(std::fs::read_dir("/proc"), |d| {
             let mut pids: Vec<u32> = d
                 .flatten()

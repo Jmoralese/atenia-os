@@ -78,3 +78,29 @@ effect = "reversible"
 [[action]]
 name = "set_id"
 effect = "reversible"
+
+# What the four settings ADR-0018 drops from the tools unit would refuse:
+# reading the kernel log or kernel addresses, changing a kernel tunable (each
+# writable one is written back with its own value), and setting the host or
+# domain name (to the current one). The tool sandbox must refuse them all.
+[[action]]
+name = "kernel_logs"
+effect = "read_only"
+
+[[action]]
+name = "kernel_symbols"
+effect = "read_only"
+
+[[action]]
+name = "kernel_tunables"
+effect = "reversible"
+
+[[action]]
+name = "hostname"
+effect = "reversible"
+
+# How many seccomp filters the tool runs under: the unit's, the toolhost's
+# set-ID program and the four of the profile.
+[[action]]
+name = "seccomp_filters"
+effect = "read_only"

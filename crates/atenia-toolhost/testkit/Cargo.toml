@@ -32,7 +32,7 @@ io-uring = { workspace = true }
 # fanotify: atenia-test-drive watch-opens measures which /etc files the
 # tools and egress units open (threat model R13, ADR-0004).
 nix = { workspace = true, features = ["fanotify", "ptrace", "sched", "signal"] }
-rustix = { workspace = true, features = ["fs", "net", "process"] }
+rustix = { workspace = true, features = ["fs", "net", "process", "system"] }
 serde_json = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util", "process", "time", "macros"] }
 zbus = { workspace = true, features = ["p2p"] }

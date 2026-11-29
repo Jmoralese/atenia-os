@@ -3,7 +3,9 @@
 //! * The seccomp profile is applied for real in a child process (this test
 //!   binary run again for one test): without network a tool's
 //!   `socket(AF_INET)` fails with `EAFNOSUPPORT`, and `io_uring_setup`,
-//!   and `linkat` fail with `EPERM`.
+//!   and `linkat` fail with `EPERM`. What the toolhost loads on itself
+//!   (`seccomp::restrict_self_set_id`) refuses set-ID modes and leaves
+//!   `openat2` open, as ADR-0018 says.
 //! * bubblewrap with the generated arguments hides a path outside the grant
 //!   and shows the granted one. It needs unprivileged user namespaces, which
 //!   a default Docker container (the development container) does not give;
@@ -35,6 +37,65 @@ fn errno_of<T>(r: rustix::io::Result<T>) -> String {
         Ok(_) => "ok".to_owned(),
         Err(e) => format!("{}", e.raw_os_error()),
     }
+}
+
+const TOOLHOST_CHILD: &str = "ATENIA_TOOLHOST_SET_ID_CHILD";
+
+/// Runs only in the child: loads what the toolhost loads on itself when it
+/// starts ([`seccomp::restrict_self_set_id`]), tries, prints.
+#[test]
+fn toolhost_set_id_child() {
+    if std::env::var_os(TOOLHOST_CHILD).is_none() {
+        return;
+    }
+    seccomp::restrict_self_set_id().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let a = dir.path().join("a");
+    fs::write(&a, "x").unwrap();
+    let mode = |m: u32| rustix::fs::Mode::from_raw_mode(m);
+    let suid = errno_of(rustix::fs::chmod(&a, mode(0o4755)));
+    let plain = errno_of(rustix::fs::chmod(&a, mode(0o755)));
+    let create = errno_of(rustix::fs::open(
+        dir.path().join("c"),
+        rustix::fs::OFlags::CREATE | rustix::fs::OFlags::WRONLY,
+        mode(0o2755),
+    ));
+    let mkdir = errno_of(rustix::fs::mkdir(dir.path().join("d"), mode(0o2755)));
+    let openat2 = errno_of(rustix::fs::openat2(
+        rustix::fs::CWD,
+        &a,
+        rustix::fs::OFlags::RDONLY,
+        mode(0),
+        rustix::fs::ResolveFlags::empty(),
+    ));
+    println!("RESULT suid={suid} plain={plain} create={create} mkdir={mkdir} openat2={openat2}");
+}
+
+#[test]
+fn the_toolhost_restricts_set_id_bits_on_itself_but_keeps_openat2() {
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "toolhost_set_id_child",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(TOOLHOST_CHILD, "1")
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).into_owned();
+    let Some(result) = text
+        .lines()
+        .find_map(|l| l.split_once("RESULT ").map(|x| x.1))
+    else {
+        panic!("no result: {text} {}", String::from_utf8_lossy(&out.stderr));
+    };
+    let eperm = libc::EPERM;
+    assert_eq!(
+        result,
+        format!("suid={eperm} plain=ok create={eperm} mkdir={eperm} openat2=ok"),
+        "the set-ID rule holds for the toolhost and openat2 stays open for bubblewrap (threat model R34)"
+    );
 }
 
 /// Runs only in the child: applies the profile, tries, prints.

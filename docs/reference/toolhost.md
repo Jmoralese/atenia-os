@@ -135,6 +135,15 @@ scenario found that bubblewrap cannot start under them:
   then refuses the new `proc` mount bubblewrap makes for the sandbox
   (`bwrap: Can't mount proc on /proc: Operation not permitted`).
 
+To keep their effect, the tools unit adds `ReadOnlyPaths=/sys` (the `/sys`
+half of `ProtectKernelTunables=yes`; the kernel's check for a new `proc` mount
+looks only at `proc` mounts, so bubblewrap still starts) to the
+system-call filter above, and the toolhost loads the set-ID program on
+itself. The rest of `/proc` is left to the kernel's permission checks: the
+unit's processes run as the person without capabilities. ADR-0018 lists, for
+each protection of the four settings, what keeps it and what is left
+(threat model R34).
+
 The egress unit keeps all four. The tool sandboxes keep their effect: the
 set-ID and `openat2` seccomp programs above, and bubblewrap's own `/proc`,
 UTS namespace and allow-list.

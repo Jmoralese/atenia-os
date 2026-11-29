@@ -11,7 +11,7 @@
         {"host": "loop.atenia.example", "port": 8443, "tools": ["probe-net"]}
       ],
       "tools": [
-        {"tool": "probe", "actions": ["list_dir", "write_file", "read_file", "echo", "pids", "socket_inet", "socket_netlink", "connect_abstract", "hard_link", "io_uring", "unshare_user", "connect_unix", "write_any", "set_id"]},
+        {"tool": "probe", "actions": ["list_dir", "write_file", "read_file", "echo", "pids", "socket_inet", "socket_netlink", "connect_abstract", "hard_link", "io_uring", "unshare_user", "connect_unix", "write_any", "set_id", "kernel_logs", "kernel_symbols", "kernel_tunables", "hostname", "seccomp_filters"]},
         {"tool": "probe-net", "actions": ["proxy_connect", "socket_netlink", "bind_tcp", "kill_forwarder", "ptrace_forwarder"]}
       ]
     },
@@ -48,12 +48,23 @@
     {"tool": "probe", "name": "write_any", "arguments": {"path": "/home/tester/new.txt", "text": "x"}},
     {"tool": "probe", "name": "echo", "raw": "{\"a\":1,\"a\":2}"},
     {"tool": "probe", "name": "echo", "raw": "{\"n\":[-0,1e-7,0.000001,1E3,0.1],\"s\":\"\\ud83d\\ude00\\u0041\"}"},
-    {"tool": "probe", "name": "set_id", "arguments": {"dir": "/tmp"}}
+    {"tool": "probe", "name": "set_id", "arguments": {"dir": "/tmp"}},
+    {"tool": "probe", "name": "kernel_logs", "arguments": {}},
+    {"tool": "probe", "name": "kernel_symbols", "arguments": {}},
+    {"tool": "probe", "name": "kernel_tunables", "arguments": {}},
+    {"tool": "probe", "name": "hostname", "arguments": {}},
+    {"tool": "probe", "name": "seccomp_filters", "arguments": {}}
   ],
   "unit_probes": [
     {"name": "connect_unix", "arguments": {"path": "/run/dbus/system_bus_socket"}},
     {"name": "connect_unix", "arguments": {"path": "/run/atenia-llm/llm.sock"}},
     {"name": "connect_unix", "arguments": {"path": "/run/user/1000/bus"}},
-    {"name": "connect_abstract", "arguments": {"name": "atenia-vm-test"}}
+    {"name": "connect_abstract", "arguments": {"name": "atenia-vm-test"}},
+    {"name": "kernel_logs", "arguments": {}},
+    {"name": "kernel_symbols", "arguments": {}},
+    {"name": "kernel_tunables", "arguments": {}},
+    {"name": "hostname", "arguments": {}},
+    {"name": "write_back", "arguments": {"path": "/sys/power/pm_async"}},
+    {"name": "seccomp_filters", "arguments": {}}
   ]
 }

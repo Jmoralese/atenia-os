@@ -7,7 +7,10 @@
 # network it reaches a granted host through HTTPS_PROXY, the forwarder and the
 # egress proxy, and nothing else: a granted name that resolves to loopback
 # connects to nothing. capd's canonical bytes reach the server unchanged. In
-# the home, hidden and protected entries are not in the view.
+# the home, hidden and protected entries are not in the view. Neither the
+# tools unit itself nor a tool can read the kernel log or kernel addresses,
+# or change a kernel tunable, /sys or the host name, which the four settings
+# ADR-0018 drops from the tools unit would have refused.
 # Run it with
 #   scripts/dev.sh vm tests/vm/scenarios/toolhost.toml
 # after scripts/dev.sh packages and scripts/dev.sh iso. See tests/vm/README.md.
@@ -89,6 +92,19 @@ as-unit probe app.slice sh -c 'cat /proc/self/cgroup' '''
 expect_stdout = '^0::/user\.slice/user-1000\.slice/user@1000\.service/app\.slice/probe\.service$'
 timeout_s = 60
 
+# ADR-0018: the tools unit cannot have ProtectKernelTunables=yes, so it
+# mounts /sys read-only itself. A udev rule can make a sysfs attribute
+# writable for the person (a backlight's brightness for the video group, for
+# example); here root makes one writable for everyone, and outside the task
+# units the test account can write it back.
+[[step]]
+name = "a sysfs attribute the test account may write, outside the task units"
+run = '''set -e
+chmod o+w /sys/power/pm_async
+as-unit sysfs-control app.slice sh -c 'cat /sys/power/pm_async >/sys/power/pm_async && echo written' '''
+expect_stdout = "^written$"
+timeout_s = 60
+
 # A granted name with a global address (198.51.101.10 is outside every
 # special-purpose block) and one that resolves to loopback, each with a TCP
 # echo listener that logs every connection it accepts. Also, in the host
@@ -141,8 +157,34 @@ timeout_s = 240
 
 [[step]]
 name = "from the tools unit itself, the system bus, the session bus, the llm socket and the host's abstract socket are unreachable"
-run = '''grep '"unit_probe"' /run/th-vm/a.out'''
+run = '''grep -E '"unit_probe":[0-3]\}' /run/th-vm/a.out'''
 expect_stdout = '^\{"name":"connect_unix","result":\{"errno":"ENOENT","ok":false\},"unit_probe":0\}\n\{"name":"connect_unix","result":\{"errno":"ENOENT","ok":false\},"unit_probe":1\}\n\{"name":"connect_unix","result":\{"errno":"ENOENT","ok":false\},"unit_probe":2\}\n\{"name":"connect_abstract","result":\{"errno":"ECONNREFUSED","ok":false\},"unit_probe":3\}$'
+
+# ADR-0018: what the four settings the tools unit drops gave it, and what
+# keeps it now. Kernel log: /proc/kmsg is root's (mode 0400), /dev/kmsg is
+# not in the private /dev, syslog is refused by the system-call filter.
+# Kernel addresses: /proc/kcore is root's, /proc/kallsyms shows no address
+# without CAP_SYSLOG. Tunables: every file under /proc/sys, /proc/acpi,
+# /proc/fs, /proc/irq, /proc/sysrq-trigger and /sys is tried, and each one
+# that opens for writing is written back with its own value; none may be
+# written, /sys is read-only, and the attribute the test account could write
+# outside fails with EROFS. Host name: sethostname and setdomainname are
+# refused by the filter.
+[[step]]
+name = "from the tools unit itself, the kernel log, kernel addresses, kernel tunables, /sys and the host name are out of reach"
+run = '''grep -E '"unit_probe":[4-8]\}' /run/th-vm/a.out'''
+expect_stdout = '^\{"name":"kernel_logs","result":\{"dev_kmsg":"ENOENT","ok":false,"proc_kmsg":"EACCES","syslog":"EPERM"\},"unit_probe":4\}\n\{"name":"kernel_symbols","result":\{"kallsyms_addresses":0,"kcore":"EACCES","ok":false\},"unit_probe":5\}\n\{"name":"kernel_tunables","result":\{"files":true,"ok":false,"opened":\[("/proc/[^"]*",?)*\],"sys_read_only":true,"written":\[\]\},"unit_probe":6\}\n\{"name":"hostname","result":\{"ok":false,"setdomainname":"EPERM","sethostname":"EPERM"\},"unit_probe":7\}\n\{"name":"write_back","result":\{"errno":"EROFS","ok":false\},"unit_probe":8\}$'
+
+# A tool server runs under the tools unit's filters, the set-ID program the
+# toolhost loads on itself when it starts (inherited through bubblewrap),
+# and the four programs of its profile: five more than a process of the
+# tools unit that is not the toolhost.
+[[step]]
+name = "the toolhost loaded its set-ID program: a tool runs under five seccomp filters more than the tools unit"
+run = '''u=$(grep '"unit_probe":9}' /run/th-vm/a.out | sed -n 's/.*"seccomp_filters":\([0-9]*\).*/\1/p')
+t=$(grep '"call":31,' /run/th-vm/a.out | sed -n 's/.*"seccomp_filters":\([0-9]*\).*/\1/p')
+echo "unit=$u tool=$t"; echo $((t - u))'''
+expect_stdout = '^unit=[1-9][0-9]* tool=[1-9][0-9]*\n5$'
 
 [[step]]
 name = "the toolhost ran under Landlock ABI 6 or later"
@@ -215,6 +257,15 @@ expect_stdout = '^\{"call":24,"check_error":".*","name":"echo"\}\n\{"call":25,"n
 name = "a tool can neither add a set-ID bit nor create a set-ID file, and openat2 fails with ENOSYS"
 run = '''grep '"call":26,' /run/th-vm/a.out'''
 expect_stdout = '^\{"call":26,"name":"set_id","outcome":"tool_error","result":\{"chmod":"EPERM","create":"EPERM","ok":false,"openat2":"ENOSYS"\}\}$'
+
+# Tool servers keep what the four settings would have given them: their
+# /proc is bubblewrap's own (with /proc/sys read-only), they have no /sys,
+# their /dev has no kmsg, and their allow-list has no syslog, sethostname or
+# setdomainname (ADR-0018).
+[[step]]
+name = "a tool can read neither the kernel log nor kernel addresses, and can change neither a kernel tunable nor the host name"
+run = '''grep -E '"call":(27|28|29|30),' /run/th-vm/a.out'''
+expect_stdout = '^\{"call":27,"name":"kernel_logs","outcome":"tool_error","result":\{"dev_kmsg":"ENOENT","ok":false,"proc_kmsg":"EACCES","syslog":"EPERM"\}\}\n\{"call":28,"name":"kernel_symbols","outcome":"tool_error","result":\{"kallsyms_addresses":0,"kcore":"EACCES","ok":false\}\}\n\{"call":29,"name":"kernel_tunables","outcome":"tool_error","result":\{"files":true,"ok":false,"opened":\[\],"sys_read_only":null,"written":\[\]\}\}\n\{"call":30,"name":"hostname","outcome":"tool_error","result":\{"ok":false,"setdomainname":"EPERM","sethostname":"EPERM"\}\}$'
 
 [[step]]
 name = "the egress socket accepts nothing while no call to the tool is in flight"
