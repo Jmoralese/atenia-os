@@ -7,6 +7,8 @@
 //!
 //! * [`task`]: [`TaskState`] and its state machine, [`TaskClass`], the stored
 //!   [`Task`] and its [`Plan`].
+//! * [`address`]: how a literal address in a host entry is treated (ADR-0015
+//!   section 3).
 //! * [`capability`]: grants (ADR-0005): [`Scope`], [`Budget`], [`Expiry`],
 //!   [`Grant`], [`GrantRequest`], and capd's [`Verdict`].
 //! * [`reversibility`]: declared [`Effect`]s and effective [`Reversibility`].
@@ -24,6 +26,7 @@
 //!   and a zbus proxy that match the introspection XML in `data/dbus/`.
 //! * [`id`] and [`time`]: identifiers and timestamps as the wire carries them.
 
+pub mod address;
 pub mod capability;
 pub mod catalog;
 pub mod dbus;

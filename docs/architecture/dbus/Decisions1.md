@@ -6,12 +6,16 @@
 * **Decision objects**: `/org/atenia/Decisions1/decision/<id>`, implementing
   `org.atenia.Decision1`.
 
-**Implemented so far (T012).** taskd stores decisions, serves both
+**Implemented so far (T012, T024).** taskd stores decisions, serves both
 interfaces, and withdraws a task's pending decisions when the task ends or is
-interrupted. Raising decisions and answering them (`Decide`, expiry, the
-notification) is the decision flow of T024: until then `Decide` answers
-`IllegalTransition` for a decision that is not pending and `Unavailable` for
-one that is.
+interrupted (T012). T024 adds the decision flow in `atenia_taskd::decisions`:
+raising `grant`, `action` and `escalation` decisions with fixed-template text,
+the notification, `Decide` with its binding and caller checks, the
+ADR-0015 §6 limits, and expiry. Nothing in taskd raises them yet: the agent's
+`ToolCall` (T013) and the planner (T014) are the callers, and `undo_conflict`
+is raised by undo (T022). Approved escalations are kept in memory for the
+model call to use once, for the provider and model they name (follow-up #74);
+a restart forgets them, so the task asks again.
 
 A decision is a question to the person with options, a recommendation and,
 when it concerns an action, a **binding** to the exact call it would allow
@@ -73,7 +77,7 @@ screen, so they never contain arguments.
 | `Options` | `a(sssb)` | `(option_id, label, description, recommended)`. `approve` and `deny` always exist for `grant`, `action` and `escalation`. |
 | `Recommendation` | `s` | The recommended `option_id`, with the reason in that option's description. |
 | `Binding` | `a{sv}` | For `action`: `grant_id` `s`, `tool` `s`, `action` `s`, `args_digest` `s`, `check_id` `s`. For `grant`: `grant_request_digest` `s`. For `escalation`: `provider` `s`, `model` `s`, `call_id` `s`. |
-| `Arguments` | `s` | For `action`: the exact arguments as canonical JSON (RFC 8785), the bytes capd returned, digested and will let run. For `grant`: the proposed grant as canonical JSON, including every preapproved call with its tool, action, full canonical arguments and number of `uses`, never a bare digest. `grant_request_digest` is the SHA-256 of these bytes. Clients display them verbatim as plain text. |
+| `Arguments` | `s` | For `action`: the exact arguments as canonical JSON (RFC 8785), the bytes capd returned, digested and will let run. For `grant`: the proposed grant as the `atenia.grant-request/1` JSON text taskd passes to `Capabilities1.Issue` byte for byte, including every preapproved call with its tool, action, full canonical arguments and number of `uses`, and the identity (`dev`, `ino`, `mount_id`) taskd resolved for every root, never a bare digest. It is that text verbatim, not re-encoded as RFC 8785: re-encoding could merge duplicate members or round numbers that capd's strict parser must see and refuse. `grant_request_digest` is the SHA-256 of these bytes. For `escalation`: `{"call_id":…,"model":…,"provider":…}`. Clients display them verbatim as plain text. |
 | `Highlights` | `a(ss)` | `(json_pointer, origin)`: argument values that appeared in untrusted content, and where from, so the shell can mark them. |
 
 ### Methods
@@ -87,10 +91,54 @@ Answers the decision. `binding_digest` must equal the digest in `Binding`
 the SHA-256 of `Arguments`): the client proves it showed the person what is
 bound. A mismatch fails with `BindingMismatch` and changes nothing, so approving
 decision A can never authorize anything else (T024). Options: `note` `s`, a
-short comment stored in the trace.
+short comment stored in the trace (at most 1024 bytes).
 
-Errors: `NotFound`, `IllegalTransition` (not `pending`), `Expired`,
-`BindingMismatch`, `InvalidArgument` (unknown option).
+The checks run in this order, and each failure changes nothing: the caller
+(see [Authorization](#authorization)), the note, the state, the expiry, the
+digest, the option. Then taskd acts on the answer before it records it:
+approving an `action` calls `Capabilities1.RecordApproval`, approving a
+`grant` resolves every root again and calls `Capabilities1.Issue` with
+`Arguments`. If capd refuses, its error is returned and the decision stays
+`pending`.
+
+Errors: `AccessDenied` (the caller may not answer), `NotFound`,
+`IllegalTransition` (not `pending`), `Expired` (the decision, or capd's grant
+for an `action`), `BindingMismatch`, `InvalidArgument` (unknown option, note
+too long), `Unavailable` (capd cannot be reached; or a `grant` root changed
+since the decision was raised, which also fails the task with
+`root_identity_mismatch` and withdraws the decision), and capd's own errors
+from `RecordApproval` or `Issue`.
+
+### Limits (ADR-0015 §6)
+
+* One pending decision per task: a second request while one is pending is
+  refused with `decision_pending` and raises nothing.
+* A call whose `args_digest` the person denied in this task is refused with
+  `denied_by_person` and is not asked again.
+* At most `decision_limit` decisions per task (`taskd.toml`, default 20);
+  the request that would raise one more fails the task with
+  `decision_limit`.
+* A decision that expires fails its task with `decision_expired`. Answering
+  a `grant` with `deny` cancels the task (`grant_denied`); denying an
+  `action` or `escalation` leaves the task running and the call refused.
+
+### Grant roots (ADR-0005, threat model C28)
+
+Before a `grant` decision is raised, taskd resolves every path and public
+directory of the request one component at a time with `openat2(2)` without
+following links, and records each root's `(dev, ino, mount_id)` in the
+request the decision shows. A root with a symbolic link component raises no
+decision: taskd refuses the grant, naming the link and its target (bytes that
+are not UTF-8 as `\x..`), so the planner can propose the target instead.
+
+### Literal addresses (threat model C20)
+
+A grant host that is a privileged literal address (private, shared, unique
+local and the other ranges that are not globally reachable; capd refuses
+loopback and link-local outright) is named in the `grant` explanation with
+the fixed label "a device on your local network or VPN", so the person sees
+what a bare number reaches. The classification is
+`atenia_proto::address`, the one capd applies at `Issue`.
 
 ## Authorization
 

@@ -38,7 +38,7 @@ use atenia_proto::task::{IllegalTransition, TaskState};
 use atenia_proto::trace::TraceKind;
 use rusqlite::{Connection, OpenFlags};
 
-pub use decisions::DecisionPage;
+pub use decisions::{Answer, DecisionPage, Raised, Settled};
 pub use tasks::{Deleted, NewTask, TaskPage, TaskRecord};
 pub use trace::{Appended, MAX_TRACE_PAGE_BYTES};
 
@@ -110,6 +110,9 @@ pub enum StoreError {
     /// The state machine does not allow it.
     #[error(transparent)]
     IllegalTransition(#[from] IllegalTransition),
+    /// The decision is not `pending`, so it cannot be answered or expired.
+    #[error("the decision is {0}; only a pending one is answered")]
+    DecisionNotPending(atenia_proto::decision::DecisionState),
     /// The operation needs a final task (`Delete`, `Undo`, `GetResult`).
     #[error("the task is {0}, not in a final state")]
     NotFinal(TaskState),
@@ -237,9 +240,9 @@ impl From<StoreError> for Error {
             StoreError::TaskNotFound(id) => Self::NotFound(format!("no task {id}")),
             StoreError::DecisionNotFound(id) => Self::NotFound(format!("no decision {id}")),
             StoreError::IllegalTransition(t) => t.into(),
-            e @ (StoreError::NotFinal(_) | StoreError::TraceLimit { .. }) => {
-                Self::IllegalTransition(e.to_string())
-            }
+            e @ (StoreError::NotFinal(_)
+            | StoreError::TraceLimit { .. }
+            | StoreError::DecisionNotPending(_)) => Self::IllegalTransition(e.to_string()),
             StoreError::Invalid(m) => Self::InvalidArgument(m),
             other => zbus::fdo::Error::Failed(other.to_string()).into(),
         }

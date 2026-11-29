@@ -4,15 +4,16 @@
 //! `$XDG_STATE_HOME/atenia` ([`store`]), moves tasks through the state
 //! machine of `atenia-proto` and nothing else ([`service::Taskd`]), marks
 //! tasks whose units were alive when taskd stopped `interrupted` when it
-//! starts again ([`store::Store::recover`]), and serves `org.atenia.Tasks1`
-//! and `org.atenia.Decisions1` on the session bus ([`daemon`]).
+//! starts again ([`store::Store::recover`]), serves `org.atenia.Tasks1`
+//! and `org.atenia.Decisions1` on the session bus ([`daemon`]), and raises,
+//! answers and expires decisions ([`decisions`]).
 //!
-//! Task execution (the agent and tools units) is T013's, and answering
-//! decisions is T024's; until then the methods that need them answer
-//! `Unavailable`.
+//! Task execution (the agent and tools units) is T013's; until then the
+//! methods that need it answer `Unavailable`.
 
 pub mod config;
 pub mod daemon;
+pub mod decisions;
 pub mod export;
 pub mod id;
 pub mod objects;

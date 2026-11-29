@@ -68,6 +68,7 @@ with an error that names the file.
 |---|---|---|---|
 | `trace_limit_bytes` | integer | `268435456` (256 MiB) | Most bytes of trace (and, with T013, context) one task may store; at least `65536`. A task that would pass it ends as `failed` with reason `trace_limit` (ADR-0015 §7, ADR-0016). |
 | `export_stall_timeout_ms` | integer | `30000` | How long `Task1.ExportTrace` waits for a reader that makes no room before it closes the descriptor; at least `1`. |
+| `decision_limit` | integer | `20` | Most decisions one task may raise, of every kind; at least `1`. A task that asks for one more ends as `failed` with reason `decision_limit` (ADR-0015 §6). |
 
 ```toml
 # ~/.config/atenia/taskd.toml

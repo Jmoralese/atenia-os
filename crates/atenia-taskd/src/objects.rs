@@ -257,25 +257,13 @@ impl Decision1Service for DecisionObject {
 
     async fn decide(
         &self,
-        _caller: Caller,
-        _option_id: String,
-        _binding_digest: Sha256Digest,
-        _options: DecideOptions,
+        caller: Caller,
+        option_id: String,
+        binding_digest: Sha256Digest,
+        options: DecideOptions,
     ) -> Result<(), Error> {
-        let id = self.id.clone();
-        let decision = self.taskd.with_store(move |s| s.decision(&id)).await?;
-        if decision.state != DecisionState::Pending {
-            return Err(Error::IllegalTransition(format!(
-                "the decision is {}; only a pending one is answered",
-                decision.state
-            )));
-        }
-        // Answering decisions (binding check, expiry, the task's next state)
-        // is the decision flow of T024.
-        Err(Error::Unavailable(
-            "answering decisions needs the decision flow, which this version of atenia-taskd \
-             does not have"
-                .to_owned(),
-        ))
+        self.taskd
+            .decide(&caller, &self.id, option_id, &binding_digest, options)
+            .await
     }
 }

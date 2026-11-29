@@ -16,10 +16,13 @@ getrandom = { workspace = true }
 rusqlite = { workspace = true }
 # fs: statfs for the snapshot check (ADR-0015 section 8); FIONBIO for
 # descriptors taskd writes to without blocking (ADR-0015 section 7).
-rustix = { workspace = true, features = ["fs"] }
+# process: getuid for the caller check of Decide (decisions::caller).
+rustix = { workspace = true, features = ["fs", "process"] }
 serde = { workspace = true, features = ["derive"] }
 # raw_value: stored trace payloads are written into exports as they are.
 serde_json = { workspace = true, features = ["raw_value"] }
+# The digest of a decision's Arguments (Decisions1, `Decide`).
+sha2 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "sync", "signal"] }
 tracing = { workspace = true }
@@ -29,7 +32,7 @@ zbus = { workspace = true, features = ["proxy", "service", "object-manager"] }
 
 [dev-dependencies]
 futures-util = { workspace = true }
-rustix = { workspace = true, features = ["fs", "pipe"] }
+rustix = { workspace = true, features = ["fs", "pipe", "process"] }
 tempfile = { workspace = true }
 toml = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "sync", "signal", "process", "io-util"] }

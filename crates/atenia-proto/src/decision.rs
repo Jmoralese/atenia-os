@@ -263,6 +263,41 @@ impl Decision {
         {
             return Err(InvalidDecision("the chosen option must exist"));
         }
-        Ok(())
+        self.validate_answer()
+    }
+
+    /// Ties `state` to `chosen` (follow-up #44): an answered decision
+    /// (`approved`, `denied`) has a chosen option and no other state has
+    /// one; for `grant`, `action` and `escalation`, `denied` is exactly the
+    /// choice of `deny` and `approved` the choice of any other option. An
+    /// `undo_conflict` has no `deny` and is never `denied`.
+    fn validate_answer(&self) -> Result<(), InvalidDecision> {
+        let answered = matches!(self.state, DecisionState::Approved | DecisionState::Denied);
+        let Some(chosen) = &self.chosen else {
+            return if answered {
+                Err(InvalidDecision("an answered decision has a chosen option"))
+            } else {
+                Ok(())
+            };
+        };
+        if !answered {
+            return Err(InvalidDecision(
+                "only an approved or denied decision has a chosen option",
+            ));
+        }
+        let denies = chosen == DENY;
+        match (self.kind(), self.state) {
+            (DecisionKind::UndoConflict, DecisionState::Denied) => {
+                Err(InvalidDecision("an undo_conflict decision is never denied"))
+            }
+            (DecisionKind::UndoConflict, _) => Ok(()),
+            (_, DecisionState::Denied) if !denies => {
+                Err(InvalidDecision("a denied decision has chosen deny"))
+            }
+            (_, DecisionState::Approved) if denies => {
+                Err(InvalidDecision("an approved decision has not chosen deny"))
+            }
+            _ => Ok(()),
+        }
     }
 }

@@ -377,6 +377,42 @@ fn tasks_tools_and_decisions() {
     }
 }
 
+/// Follow-up #44: the state of a decision and its chosen option agree.
+#[test]
+fn a_decision_state_agrees_with_its_chosen_option() {
+    let with = |binding, state, chosen: Option<&str>| {
+        let mut d = decision(binding);
+        d.state = state;
+        d.decided_at = state.is_final().then(|| ts(40));
+        d.chosen = chosen.map(Into::into);
+        d.validate()
+    };
+    let bindings = bindings();
+    let (undo, others) = bindings.split_last().unwrap();
+    assert!(matches!(
+        undo,
+        atenia_proto::decision::Binding::UndoConflict
+    ));
+    for b in others {
+        assert!(with(b.clone(), DecisionState::Approved, Some("approve")).is_ok());
+        assert!(with(b.clone(), DecisionState::Denied, Some("deny")).is_ok());
+        assert!(with(b.clone(), DecisionState::Approved, Some("deny")).is_err());
+        assert!(with(b.clone(), DecisionState::Denied, Some("approve")).is_err());
+        assert!(with(b.clone(), DecisionState::Approved, None).is_err());
+        assert!(with(b.clone(), DecisionState::Denied, None).is_err());
+        for unanswered in [
+            DecisionState::Pending,
+            DecisionState::Expired,
+            DecisionState::Withdrawn,
+        ] {
+            assert!(with(b.clone(), unanswered, None).is_ok());
+            assert!(with(b.clone(), unanswered, Some("approve")).is_err());
+        }
+    }
+    assert!(with(undo.clone(), DecisionState::Approved, Some("restore")).is_ok());
+    assert!(with(undo.clone(), DecisionState::Denied, Some("skip")).is_err());
+}
+
 #[test]
 fn grants_and_plans_refuse_unknown_fields_inside() {
     let mut value: Value = serde_json::from_str(&grant_request().to_json().unwrap()).unwrap();

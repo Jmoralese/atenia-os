@@ -12,7 +12,8 @@
 //! * [`digest`], the `args_digest` of a call;
 //! * [`manifest`], the trusted tool manifests;
 //! * [`protect`], protected paths and repository execution points;
-//! * [`hosts`], literal addresses in host entries;
+//! * [`hosts`], literal addresses in host entries (`atenia_proto::address`,
+//!   shared with the `grant` decision of taskd);
 //! * [`policy`], what `Issue` accepts and what `Check` answers, as pure
 //!   functions;
 //! * [`caller`], who is calling, from the bus, at every call;
@@ -28,7 +29,7 @@ pub mod audit;
 pub mod caller;
 pub mod config;
 pub mod digest;
-pub mod hosts;
+pub use atenia_proto::address as hosts;
 pub mod ids;
 pub mod ijson;
 pub mod limits;

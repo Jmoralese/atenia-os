@@ -23,7 +23,7 @@ use atenia_proto::catalog::Error;
 use atenia_proto::dbus::decisions::{Decision1Server, decision_path};
 use atenia_proto::dbus::tasks::{CreateOptions, Task1Server, TaskUnits, Tasks1Server, task_path};
 use atenia_proto::dbus::{decisions, tasks};
-use atenia_proto::decision::Decision;
+use atenia_proto::decision::{Decision, DecisionState};
 use atenia_proto::document::MAX_DOCUMENT_BYTES;
 use atenia_proto::id::{DecisionId, TaskId};
 use atenia_proto::label::Label;
@@ -35,6 +35,7 @@ use zbus::Connection;
 use zbus::object_server::SignalEmitter;
 
 use crate::config::Config;
+use crate::decisions::{Dependencies, Flow};
 use crate::export::DescriptorWriter;
 use crate::id::IdGenerator;
 use crate::objects::{DecisionObject, DecisionsRoot, TaskObject, TasksRoot};
@@ -71,6 +72,8 @@ pub struct Taskd {
     connection: Mutex<Option<Connection>>,
     trace_signals: Mutex<HashMap<TaskId, Window>>,
     exports: Arc<Semaphore>,
+    /// The decision flow (`crate::decisions`).
+    flow: Flow,
 }
 
 /// The `TraceAppended` rate limit of one task: a one-second window.
@@ -109,9 +112,22 @@ pub fn title_of(request: &str) -> String {
 }
 
 impl Taskd {
-    /// The service over `store`, publishing on `connection`.
+    /// The service over `store`, publishing on `connection`, with the
+    /// production dependencies of the decision flow.
     #[must_use]
     pub fn new(store: Store, config: Config, connection: &Connection) -> Arc<Self> {
+        Self::with_dependencies(store, config, connection, Dependencies::default())
+    }
+
+    /// The service over `store`, publishing on `connection`, with `deps`
+    /// for the decision flow.
+    #[must_use]
+    pub fn with_dependencies(
+        store: Store,
+        config: Config,
+        connection: &Connection,
+        deps: Dependencies,
+    ) -> Arc<Self> {
         Arc::new_cyclic(|me| Self {
             me: me.clone(),
             store: Arc::new(Mutex::new(store)),
@@ -120,7 +136,13 @@ impl Taskd {
             connection: Mutex::new(Some(connection.clone())),
             trace_signals: Mutex::new(HashMap::new()),
             exports: Arc::new(Semaphore::new(CONCURRENT_EXPORTS)),
+            flow: Flow::new(deps, connection),
         })
+    }
+
+    /// The decision flow's state.
+    pub(crate) const fn flow(&self) -> &Flow {
+        &self.flow
     }
 
     /// The bus connection, until [`Taskd::shut_down`].
@@ -182,6 +204,7 @@ impl Taskd {
                     | StoreError::DecisionNotFound(_)
                     | StoreError::IllegalTransition(_)
                     | StoreError::NotFinal(_)
+                    | StoreError::DecisionNotPending(_)
                     | StoreError::Invalid(_)
                     | StoreError::TraceLimit { .. }
             ) {
@@ -384,8 +407,12 @@ impl Taskd {
         Ok(())
     }
 
-    /// Stores a pending decision (raised by the decision flow, T024) and
-    /// exports its object.
+    /// Stores a pending decision as it is and exports its object, without
+    /// the limits, the task's move to a waiting state, the expiry timer or
+    /// the notification of the decision flow: for restoring a store and
+    /// for tests. The flow raises decisions with `Taskd::raise_action`,
+    /// `Taskd::raise_grant` and `Taskd::raise_escalation`
+    /// (`crate::decisions`).
     ///
     /// # Errors
     ///
@@ -541,7 +568,7 @@ impl Taskd {
     }
 
     /// Exports the object of a stored decision.
-    async fn export_decision(self: &Arc<Self>, id: &DecisionId) -> Result<(), Error> {
+    pub(crate) async fn export_decision(self: &Arc<Self>, id: &DecisionId) -> Result<(), Error> {
         let Some(conn) = self.conn() else {
             return Ok(());
         };
@@ -553,7 +580,7 @@ impl Taskd {
     }
 
     /// The exported object of a task, if it and the connection exist.
-    async fn task_iface(
+    pub(crate) async fn task_iface(
         &self,
         id: &TaskId,
     ) -> Option<zbus::object_server::InterfaceRef<Task1Server<TaskObject>>> {
@@ -565,7 +592,7 @@ impl Taskd {
     /// Publishes a transition: `TaskStateChanged`, the task's changed
     /// properties, the counts, the trace events and the withdrawn decisions.
     /// Failures to signal are logged; the change is stored either way.
-    async fn published(&self, t: &Transition, reason: Option<Code>) {
+    pub(crate) async fn published(&self, t: &Transition, reason: Option<Code>) {
         tracing::info!(
             atenia_task = %t.task,
             from = %t.from,
@@ -574,6 +601,15 @@ impl Taskd {
             withdrawn = t.withdrawn.len(),
             "task state changed"
         );
+        // The decision flow learns of the change even when nothing is
+        // signalled: waiters of a withdrawn decision return, and an unused
+        // escalation of a stopped task is gone.
+        if t.to.is_final() || t.to == TaskState::Interrupted {
+            self.flow.task_stopped(&t.task);
+        }
+        for d in &t.withdrawn {
+            self.flow.wake(d, DecisionState::Withdrawn);
+        }
         let Some(conn) = self.conn() else {
             return;
         };
@@ -638,8 +674,38 @@ impl Taskd {
         }
     }
 
+    /// `PropertiesChanged` for the `State` and `DecidedAt` of a decision
+    /// that became final.
+    pub(crate) async fn decision_changed(&self, id: &DecisionId) {
+        let Some(conn) = self.conn() else {
+            return;
+        };
+        if let Ok(path) = decision_path(id)
+            && let Ok(iface) = conn
+                .object_server()
+                .interface::<_, Decision1Server<DecisionObject>>(path)
+                .await
+        {
+            let emitter = iface.signal_emitter();
+            let object = iface.get().await;
+            let _ = object.state_changed(emitter).await;
+            let _ = object.decided_at_changed(emitter).await;
+        }
+    }
+
+    /// `PropertiesChanged` for `Task1.PendingDecisions`.
+    pub(crate) async fn pending_decisions_changed(&self, task: &TaskId) {
+        if let Some(iface) = self.task_iface(task).await {
+            let _ = iface
+                .get()
+                .await
+                .pending_decisions_changed(iface.signal_emitter())
+                .await;
+        }
+    }
+
     /// `PropertiesChanged` for `Decisions1.PendingCount`.
-    async fn pending_count_changed(&self) {
+    pub(crate) async fn pending_count_changed(&self) {
         let Some(conn) = self.conn() else {
             return;
         };
@@ -659,7 +725,7 @@ impl Taskd {
     /// Signals a new trace event, at most [`TRACE_SIGNALS_PER_SECOND`] per
     /// task. An event over the rate is not lost: the newest one is signalled
     /// when the window ends, and clients read from their last `seq`.
-    async fn trace_appended(&self, id: &TaskId, seq: u64, kind: TraceKind) {
+    pub(crate) async fn trace_appended(&self, id: &TaskId, seq: u64, kind: TraceKind) {
         let now = Instant::now();
         let send = {
             let mut windows = self
