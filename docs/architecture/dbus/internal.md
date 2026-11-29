@@ -32,7 +32,10 @@ confirms it with `GetUnitByPIDFD` (ADR-0004).
 **Implemented so far (T013).** taskd serves `Hello`, `Note` and `Finish`
 (revision 1) on each agent's channel, a socket pair whose other end is the
 agent service's standard input and output. `Hello` comes first and once;
-`tools_json` is `[]` until grants and the toolhost are wired in. `Note` takes
+its `usage` is the task's stored usage, of which taskd so far counts only the
+wall time of each ended active period (steps, tokens and money stay zero until
+the calls that spend them are served); `tools_json` is `[]` until grants and
+the toolhost are wired in. `Note` takes
 `note` and `plan` events only, stored with source `agent`. `Finish` takes, once,
 the `outcome` of the section below (`done` or the name of any catalog code;
 anything else is refused with `InvalidArgument`) and a result that is empty or

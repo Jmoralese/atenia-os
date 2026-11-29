@@ -537,6 +537,24 @@ async fn reaches(task: &Task1Proxy<'_>, state: TaskState) -> String {
     }
 }
 
+/// The `usage` of a `Hello` answer for a task without a budget, which has
+/// only the counted keys (no `currency`), each with its `Task1.Budget` type:
+/// `steps` is `u`, the others `t`.
+fn usage_of(hello: &Dict) -> BTreeMap<String, u64> {
+    Dict::try_from(hello["usage"].try_clone().unwrap())
+        .unwrap()
+        .into_iter()
+        .map(|(k, v)| {
+            let n = if k == "steps" {
+                u64::from(u32::try_from(v).unwrap())
+            } else {
+                u64::try_from(v).unwrap()
+            };
+            (k, n)
+        })
+        .collect()
+}
+
 // ---------------------------------------------------------------------
 // Tests
 
@@ -616,6 +634,18 @@ async fn a_task_plans_in_its_own_units_and_ends_timed_out_at_runtime_max() {
     assert_eq!(
         u64::try_from(hello["resume_seq"].try_clone().unwrap()).unwrap(),
         0
+    );
+    // A new task has used nothing yet: every counted key, each zero.
+    let counted = [
+        "input_tokens",
+        "money_micros",
+        "output_tokens",
+        "steps",
+        "wall_us",
+    ];
+    assert_eq!(
+        usage_of(&hello),
+        counted.iter().map(|k| ((*k).to_owned(), 0)).collect()
     );
     let again: Result<Dict, _> = agent.call("Hello", &(1_u32,)).await;
     assert!(again.unwrap_err().to_string().contains("already"));
@@ -853,6 +883,59 @@ async fn units_left_from_before_are_stopped_at_start_and_their_tasks_interrupted
     let hello: Dict = agent.call("Hello", &(1_u32,)).await.unwrap();
     assert!(u64::try_from(hello["resume_seq"].try_clone().unwrap()).unwrap() > 0);
     assert_eq!(code(task.resume().await), Code::IllegalTransition);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resumed_agent_is_told_what_the_earlier_active_periods_used() {
+    let bus = Bus::start();
+    let systemd = Systemd::start(&bus).await;
+    let home = Home::new();
+    // A task whose first active period used 5 s of wall time before it was
+    // interrupted, recorded as the executor records the end of a period.
+    let id = IdGenerator::new().task_id().unwrap();
+    {
+        std::fs::create_dir_all(home.state_dir()).unwrap();
+        let mut store = Store::open(&home.store(), Config::default().trace_limit_bytes).unwrap();
+        store
+            .insert_task(
+                &NewTask {
+                    id: id.clone(),
+                    request: "again".into(),
+                    title: "again".into(),
+                    class: atenia_proto::task::TaskClass::Plan,
+                    parent: None,
+                    labels: atenia_proto::label::Label::USER_PRIVATE,
+                    privacy_mode: None,
+                    plan_only: false,
+                },
+                common::ts(0),
+            )
+            .unwrap();
+        store
+            .transition(&id, TaskState::Planning, None, common::ts(1))
+            .unwrap();
+        store
+            .end_run(
+                &id,
+                TaskState::Interrupted,
+                Some(Code::TaskdStopped),
+                None,
+                5,
+                common::ts(6),
+            )
+            .unwrap();
+    }
+
+    let _taskd = taskd(&home, &bus, planning(600)).await;
+    let conn = bus.connect().await;
+    let task = task(&conn, &id).await;
+    task.resume().await.unwrap();
+    let agent = systemd.agent(&UnitNames::of(&id).agent).await;
+    let hello: Dict = agent.call("Hello", &(1_u32,)).await.unwrap();
+    // The agent's count starts from what was used, not from zero.
+    let usage = usage_of(&hello);
+    assert_eq!(usage.get("wall_us"), Some(&5_000_000), "{usage:?}");
+    assert_eq!(usage.get("steps"), Some(&0), "{usage:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

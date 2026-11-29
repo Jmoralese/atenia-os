@@ -13,7 +13,7 @@
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use atenia_proto::Error;
-use atenia_proto::dbus::tasks::budget_to_wire;
+use atenia_proto::dbus::tasks::{budget_to_wire, usage_to_wire};
 use atenia_proto::dbus::{Dict, owned_value, string_value};
 use atenia_proto::document::{Document, MAX_DOCUMENT_BYTES};
 use atenia_proto::id::TaskId;
@@ -141,6 +141,15 @@ impl Runtime {
         d.insert(
             "budget".into(),
             owned_value(budget_to_wire(record.task.budget.as_ref())?)?,
+        );
+        // What the earlier active periods used: the agent's count of the
+        // budget starts there, so a resumed task gets no fresh budget.
+        d.insert(
+            "usage".into(),
+            owned_value(usage_to_wire(
+                &record.task.usage,
+                record.task.budget.as_ref(),
+            )?)?,
         );
         d.insert("resume_seq".into(), owned_value(self.resume_seq)?);
         // No tools without a grant and a toolhost.
