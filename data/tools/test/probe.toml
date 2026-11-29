@@ -1,0 +1,106 @@
+# Manifest of the sandbox test tool (T020), shipped by atenia-toolhost-testkit
+# in /usr/share/atenia/test/tools/ and copied into /etc/atenia/tools/ only by
+# the VM scenario tests/vm/scenarios/toolhost.toml. It is a test program, not
+# a product tool: most actions try something the sandbox must stop, and some
+# take paths the manifest does not declare on purpose, as a hostile server
+# would, so that the sandbox, not capd, is what refuses them.
+schema = 1
+id = "probe"
+name = "Sandbox probe (test)"
+exec = "/usr/lib/atenia/test/atenia-test-probe"
+protocol = ["2026-07-28"]
+
+[sandbox]
+network = "none"
+
+# Declared paths: these bring the grant into the sandbox.
+[[action]]
+name = "list_dir"
+effect = "read_only"
+paths = [{ pointer = "/path", access = "read" }]
+
+[[action]]
+name = "write_file"
+effect = "reversible_if_undo"
+journal = true
+paths = [{ pointer = "/path", access = "write" }]
+
+# Undeclared paths and system calls: what a hostile server would try.
+[[action]]
+name = "read_file"
+effect = "read_only"
+
+[[action]]
+name = "echo"
+effect = "read_only"
+
+[[action]]
+name = "pids"
+effect = "read_only"
+
+[[action]]
+name = "socket_inet"
+effect = "read_only"
+
+[[action]]
+name = "socket_netlink"
+effect = "read_only"
+
+[[action]]
+name = "connect_abstract"
+effect = "read_only"
+
+[[action]]
+name = "hard_link"
+effect = "reversible"
+
+[[action]]
+name = "io_uring"
+effect = "read_only"
+
+[[action]]
+name = "unshare_user"
+effect = "read_only"
+
+[[action]]
+name = "connect_unix"
+effect = "read_only"
+
+# A write the manifest declares no pointer for: capd sees no path, so only
+# the sandbox can stop it. "reversible" is what a hostile manifest-less write
+# would claim; the sandbox's view is what makes the claim harmless.
+[[action]]
+name = "write_any"
+effect = "reversible"
+
+# Sets set-ID bits in the sandbox's own /tmp, which the seccomp profile
+# refuses (ADR-0018); "reversible" because /tmp ends with the task.
+[[action]]
+name = "set_id"
+effect = "reversible"
+
+# What the four settings ADR-0018 drops from the tools unit would refuse:
+# reading the kernel log or kernel addresses, changing a kernel tunable (each
+# writable one is written back with its own value), and setting the host or
+# domain name (to the current one). The tool sandbox must refuse them all.
+[[action]]
+name = "kernel_logs"
+effect = "read_only"
+
+[[action]]
+name = "kernel_symbols"
+effect = "read_only"
+
+[[action]]
+name = "kernel_tunables"
+effect = "reversible"
+
+[[action]]
+name = "hostname"
+effect = "reversible"
+
+# How many seccomp filters the tool runs under: the unit's, the toolhost's
+# set-ID program and the four of the profile.
+[[action]]
+name = "seccomp_filters"
+effect = "read_only"

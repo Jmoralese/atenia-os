@@ -1,0 +1,25 @@
+{
+  "task_id": "01jdq3v6m8x9k2c4t7w0yzab64",
+  "grant_request": {
+    "schema": "atenia.grant-request/1",
+    "scope": {
+      "paths": [
+        {"path": "/home/tester/work2", "access": ["read", "write"], "recursive": true, "dev": 0, "ino": 0, "mount_id": 0}
+      ],
+      "tools": [
+        {"tool": "probe", "actions": ["list_dir"]}
+      ]
+    },
+    "budget": {"steps": 20, "input_tokens": 0, "output_tokens": 0, "money": {"micros": 0, "currency": "EUR"}, "wall_seconds": 300, "memory_max_bytes": 1073741824, "cpu_quota_percent": 100, "tasks_max": 64},
+    "expiry": "task_end",
+    "preapproved": [],
+    "undo": {"snapshots": [], "journal": []}
+  },
+  "unit_checks": false,
+  "after_issue": [
+    {"link": "/home/tester/work2", "target": "/home/tester"}
+  ],
+  "calls": [
+    {"tool": "probe", "name": "list_dir", "arguments": {"path": "/home/tester/work2"}}
+  ]
+}

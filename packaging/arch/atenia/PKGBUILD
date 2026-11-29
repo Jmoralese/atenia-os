@@ -12,12 +12,15 @@
 # library that the daemons link statically, so its package carries what they
 # share at run time rather than code: the NOTICE that Apache-2.0 asks to ship
 # with the binaries and the configuration reference. Each daemon gets its own
-# package_<name>() as its crate appears: atenia-capd, the capability broker,
-# atenia-taskd, atenia-llm, the local model (its helper is the binary of the
-# atenia-models crate), and atenia-ctl, the command line.
+# package_<name>() as its crate appears: atenia-capd, the capability broker;
+# atenia-taskd, the task service; atenia-llm, the local model (its helper is
+# the binary of the atenia-models crate); atenia-ctl, the command line;
+# atenia-toolhost, the tool host, its sandbox launcher and the egress proxy.
+# atenia-toolhost-testkit holds the sandbox test tool and a taskd stand-in for
+# the VM scenarios; only test images install it.
 
 pkgbase=atenia
-pkgname=(atenia-common atenia-capd atenia-taskd atenia-llm atenia-ctl)
+pkgname=(atenia-common atenia-capd atenia-taskd atenia-llm atenia-ctl atenia-toolhost atenia-toolhost-testkit)
 # The workspace version in /Cargo.toml; tests/packaging/build.test.sh checks
 # that the two agree.
 pkgver=0.0.0
@@ -29,7 +32,7 @@ license=(Apache-2.0)
 # rustup provides cargo; the toolchain is the one rust-toolchain.toml pins.
 # namcap asks a split PKGBUILD to name the run-time dependencies of its
 # packages here too; the dev container has all of them.
-makedepends=(cargo dbus libgcc systemd)
+makedepends=(bubblewrap cargo dbus libgcc systemd)
 # taskd's integration tests run it on a private dbus-daemon.
 checkdepends=(dbus)
 # makepkg's LTO flags make gcc write GCC IR objects for the C code that
@@ -51,13 +54,14 @@ prepare() {
 # The product crates only: atenia-vmtest (tests/vm/harness) is a workspace
 # member so that it goes through the gates (ADR-0013), but it is a developer
 # tool that no package ships, so the package build neither builds nor tests
-# it. tests/packaging/build.test.sh checks that every member outside crates/
-# is excluded here.
+# it. atenia-toolhost-testkit (crates/atenia-toolhost/testkit) is built on its
+# own below, for its test-only package. tests/packaging/build.test.sh checks
+# that every member outside crates/* is excluded from the workspace commands.
 build() {
     cd atenia-workspace
     # In makepkg's build directory, whatever CARGO_TARGET_DIR the caller has.
     export CARGO_TARGET_DIR="${srcdir}/target"
-    cargo build --frozen --release --workspace --exclude atenia-vmtest
+    cargo build --frozen --release --workspace --exclude atenia-vmtest --exclude atenia-toolhost-testkit
     # atenia-ctl's build script writes its man pages and shell completions
     # into its OUT_DIR, target/release/build/atenia-ctl/<hash>/out (Cargo's
     # build directory layout; older Cargo used atenia-ctl-<hash>/out). Copied
@@ -70,12 +74,14 @@ build() {
     [[ -f "${generated}/man/atenia-ctl.1" ]] || { echo "atenia-ctl's build script wrote no man pages" >&2; return 1; }
     rm -rf "${srcdir}/atenia-ctl-generated"
     cp -r "${generated}" "${srcdir}/atenia-ctl-generated"
+    # The test programs: a package of their own that only test images install.
+    cargo build --frozen --release -p atenia-toolhost-testkit
 }
 
 check() {
     cd atenia-workspace
     export CARGO_TARGET_DIR="${srcdir}/target"
-    cargo test --frozen --release --workspace --exclude atenia-vmtest
+    cargo test --frozen --release --workspace --exclude atenia-vmtest --exclude atenia-toolhost-testkit
 }
 
 package_atenia-common() {
@@ -191,4 +197,37 @@ package_atenia-ctl() {
     install -Dm644 "${generated}/completions/atenia-ctl.fish" \
         "${pkgdir}/usr/share/fish/vendor_completions.d/atenia-ctl.fish"
     install -Dm644 docs/reference/atenia-ctl.md "${pkgdir}/usr/share/doc/atenia/atenia-ctl.md"
+}
+
+package_atenia-toolhost() {
+    pkgdesc="AtenIA OS tool host: MCP tool servers under bubblewrap, Landlock and seccomp, and the egress proxy (pre-alpha)"
+    # bubblewrap builds every tool sandbox (ADR-0006); taskd starts the
+    # programs in task units, so they have no unit files of their own.
+    depends=(atenia-common bubblewrap glibc libgcc)
+    cd atenia-workspace
+    for bin in atenia-toolhost atenia-sandbox-exec atenia-egress; do
+        install -Dm755 "${srcdir}/target/release/${bin}" "${pkgdir}/usr/lib/atenia/${bin}"
+    done
+    install -Dm644 docs/reference/toolhost.md "${pkgdir}/usr/share/doc/atenia/toolhost.md"
+}
+
+package_atenia-toolhost-testkit() {
+    pkgdesc="AtenIA OS sandbox test tool and taskd stand-in, for test images only (pre-alpha)"
+    depends=(atenia-toolhost glibc libgcc systemd)
+    cd atenia-workspace
+    for bin in atenia-test-probe atenia-test-drive; do
+        install -Dm755 "${srcdir}/target/release/${bin}" "${pkgdir}/usr/lib/atenia/test/${bin}"
+    done
+    # Listed one by one, so that tests/packaging/build.test.sh can check
+    # that each exists.
+    install -Dm644 crates/atenia-toolhost/testkit/scenarios/toolhost-a.json \
+        "${pkgdir}/usr/share/atenia/test/toolhost/toolhost-a.json"
+    install -Dm644 crates/atenia-toolhost/testkit/scenarios/toolhost-b.json \
+        "${pkgdir}/usr/share/atenia/test/toolhost/toolhost-b.json"
+    install -Dm644 crates/atenia-toolhost/testkit/scenarios/toolhost-c.json \
+        "${pkgdir}/usr/share/atenia/test/toolhost/toolhost-c.json"
+    install -Dm644 crates/atenia-toolhost/testkit/scenarios/toolhost-d.json \
+        "${pkgdir}/usr/share/atenia/test/toolhost/toolhost-d.json"
+    install -Dm644 data/tools/test/probe.toml "${pkgdir}/usr/share/atenia/test/tools/probe.toml"
+    install -Dm644 data/tools/test/probe-net.toml "${pkgdir}/usr/share/atenia/test/tools/probe-net.toml"
 }
