@@ -239,15 +239,17 @@ expect_stdout = '^\{"coredump":"ENOENT","journal":"ENOENT","mail":"ENOENT","medi
 # urandom, tty and their symbolic links". systemd's PrivateDevices= also
 # binds /dev/ptmx, which opens nothing while /dev/pts is masked; the step
 # lists /dev exactly and opens /dev/ptmx as root in the unit's mount
-# namespace. The host's own /dev/shm still holds the secret.
+# namespace. The host's own /dev/shm still holds the secret. Types come from
+# stat(2): systemd binds each device onto an empty file, which is what
+# readdir's d_type (find's %y) reports.
 [[step]]
 name = "seen from the host: the unit's /dev, with an empty /dev/shm and masked terminals"
 run = '''id=$(cat /tmp/tu-probe)
 pid=$(systemctl --machine=live@.host --user show -P MainPID "atenia-agent-$id.service")
 r=/proc/$pid/root
-find "$r/dev" -mindepth 1 -printf '%y %P\n' | LC_ALL=C sort | paste -sd' '
+find "$r/dev" -mindepth 1 -exec stat -c '%F %n' {} + | sed -E "s| $r/dev/| |; s/^character special file/c/; s/^block special file/b/; s/^directory/d/; s/^symbolic link/l/; s/^regular (empty )?file/f/" | LC_ALL=C sort | paste -sd' '
 stat -c %a "$r/dev/pts" "$r/dev/mqueue" "$r/dev/hugepages" | paste -sd' '
-findmnt -N "$pid" -rno FSTYPE,OPTIONS --mountpoint /dev/shm | cut -d, -f1
+findmnt -N "$pid" -rno FSTYPE,OPTIONS --mountpoint /dev/shm | tail -1 | cut -d, -f1
 test -s /dev/shm/atenia-secret && echo "host secret there"
 nsenter -t "$pid" -m -- sh -c ': <>/dev/ptmx && echo "ptmx opened"' 2>/dev/null || echo "ptmx refused"'''
 expect_stdout = '^c full c null c ptmx c random c tty c urandom c zero d char d hugepages d mqueue d pts d shm l char/1:3 l char/1:5 l char/1:7 l char/1:8 l char/1:9 l char/5:0 l char/5:2 l core l fd l log l stderr l stdin l stdout\n0 0 0\ntmpfs rw\nhost secret there\nptmx refused$'
