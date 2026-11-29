@@ -1,8 +1,16 @@
 # atenia-taskd: the task service of AtenIA OS (ADR-0003, ADR-0004), in the
 # person's user manager. It owns org.atenia.Tasks1 and org.atenia.Decisions1 on
-# the session bus and is started by D-Bus activation
-# (/usr/share/dbus-1/services/org.atenia.{Tasks1,Decisions1}.service), so it
-# has no [Install] section.
+# the session bus. Two things start it: D-Bus activation
+# (/usr/share/dbus-1/services/org.atenia.{Tasks1,Decisions1}.service) and
+# atenia-session.target, which pulls it in with Wants= (T028), so it has no
+# [Install] section of its own.
+#
+# Unlike atenia-routerd it is not PartOf=atenia-session.target, on purpose:
+# its tasks run in transient units of this user manager and must run for as
+# long as the manager does, which with lingering is after the graphical
+# session ends (ADR-0004, "Lifecycle"). Stopping taskd with the session would
+# interrupt every task at logout even then. Without lingering the manager
+# stops after the last session, and taskd and its task units with it.
 
 [Unit]
 Description=AtenIA OS task service
@@ -47,7 +55,8 @@ RestrictAddressFamilies=AF_UNIX
 # (ProtectSystem=, ProtectHome=, PrivateTmp=, PrivateDevices=, ProtectProc=,
 # ProtectKernel*=, PrivateUsers=). In a user manager they need a user
 # namespace (systemd implies PrivateUsers= for them), and taskd must act as
-# the person outside one: it resolves and creates the paths of a grant in the
-# person's home and watches its task units' processes through pidfds
-# (ADR-0004). T013, which adds those duties, decides whether any of them can
-# be confined further.
+# the person outside one: it will resolve and create the paths of a grant in
+# the person's home (T024). Since T013 it starts the task units through this
+# manager and confirms each agent's main process with pidfd_open(2) and
+# GetUnitByPIDFD (ADR-0004), which the settings above allow; T013 leaves the
+# file-system confinement for T024, which adds the home paths, to decide.

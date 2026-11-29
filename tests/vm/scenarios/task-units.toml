@@ -1,0 +1,315 @@
+# Task units on the live system (T013, ADR-0004). The live account's
+# atenia-taskd, started by its graphical session (T028), runs every task in a
+# transient slice `app-atenia-task-<id>.slice` with the limits on it and the
+# agent service `atenia-agent-<id>.service` inside, started over the session
+# bus through its user manager. `systemctl --user status` shows the limits;
+# Cancel stops the slice; reaching RuntimeMaxSec= ends the task as timed_out,
+# MemoryMax= as failed/oom, and the agent's exit status gives only reasons an
+# agent may report (issue #49).
+#
+# atenia-agent itself is T014. atenia-test-agent (package atenia-taskd-testkit,
+# test images only) takes its place: it speaks TaskRuntime1 to taskd over
+# its channel and does what the task's request says (crates/atenia-taskd/
+# testkit). With the request "probe <targets>" it tries, from inside the
+# agent unit and while the graphical session is up, what ADR-0004
+# ("Confirmation") says a task unit cannot reach, and writes one `probe {...}`
+# line per group to the journal; the steps check those lines. The agent
+# starts under atenia-sandbox-exec (atenia-toolhost, T020) with an empty
+# environment, so nothing of the user manager's environment, WAYLAND_DISPLAY
+# included, reaches it (issue #110).
+#
+# The steps print `systemctl --version` and `systemd-analyze --user security`
+# of taskd and of the agent unit into steps/<nn>.stdout, which the pull
+# request records. Run it with
+#   scripts/dev.sh vm tests/vm/scenarios/task-units.toml
+# after scripts/dev.sh packages and scripts/dev.sh iso. See tests/vm/README.md.
+schema = 1
+name = "task-units"
+description = "atenia-taskd runs each task in its own slice and agent unit with the ADR-0004 limits and confinement; cancel, timeout and OOM end it."
+
+[vm]
+image = "out/atenia-*.iso"
+firmware = "uefi"
+memory_mib = 2048
+cpus = 2
+timeout_factor_tcg = 5
+
+[[step]]
+name = "reach the root shell"
+wait_for = "root@atenia"
+timeout_s = 180
+
+[[step]]
+name = "boot finished"
+run = "systemctl is-system-running --wait"
+expect_stdout = "^running$"
+timeout_s = 180
+
+[[step]]
+name = "taskd, the launcher and the test agent are installed; systemd is 257 or later"
+run = '''pacman -Qq atenia-taskd atenia-taskd-testkit atenia-toolhost
+systemctl --version | head -1'''
+expect_stdout = '^atenia-taskd\natenia-taskd-testkit\natenia-toolhost\nsystemd (25[7-9]|2[6-9][0-9]) '
+
+# tu: a helper for the steps below. `tu new <request> <name>` creates a
+# task as `live` and keeps its ID in /tmp/tu-<name>; `tu get <id> <prop>`,
+# `tu call <id> <method>`, `tu wait <id> <state> [s]`, `tu log <id>` (the
+# agent's standard error) and `tu probe <id> <group>` (one probe line).
+[[step]]
+name = "the test agent takes the place of atenia-agent; the helper"
+run = '''install -m 0755 /usr/lib/atenia/test/atenia-test-agent /usr/lib/atenia/atenia-agent
+cat >/usr/local/bin/tu <<'EOF'
+#!/bin/bash
+b() { busctl --machine=live@.host --user "$@"; }
+p=/org/atenia/Tasks1/task/$2
+case $1 in
+new) b call org.atenia.Tasks1 /org/atenia/Tasks1 org.atenia.Tasks1 Create 'sa{sv}' "$2" 0 | cut -d'"' -f4 | tee "/tmp/tu-$3" ;;
+get) b get-property org.atenia.Tasks1 "$p" org.atenia.Task1 "$3" ;;
+call) b call org.atenia.Tasks1 "$p" org.atenia.Task1 "$3" ;;
+wait) for _ in $(seq "${4:-60}"); do [ "$(tu get "$2" State)" = "s \"$3\"" ] && break; sleep 1; done
+  tu get "$2" State; tu get "$2" StateReason ;;
+log) journalctl -q --no-pager -o cat _SYSTEMD_USER_UNIT="atenia-agent-$2.service" ;;
+probe) for _ in $(seq 60); do tu log "$2" | grep -q '"probe":"done"' && break; sleep 1; done
+  tu log "$2" | grep "^probe .*\"probe\":\"$3\"" | sed 's/^probe //' ;;
+esac
+EOF
+chmod 0755 /usr/local/bin/tu
+cmp /usr/lib/atenia/test/atenia-test-agent /usr/lib/atenia/atenia-agent && echo ok'''
+expect_stdout = '^ok$'
+
+[[step]]
+name = "the live session is up, with its taskd, Wayland and PipeWire sockets"
+run = '''timeout 120 bash -c 'until systemctl --machine=live@.host --user -q is-active atenia-session.target atenia-taskd.service pipewire.service; do sleep 1; done'
+systemctl --machine=live@.host --user show-environment | grep -c '^WAYLAND_DISPLAY=wayland-0$'
+test -S /run/user/1100/wayland-0 && test -S /run/user/1100/pipewire-0 && test -S /run/user/1100/bus && echo sockets'''
+expect_stdout = '^1\nsockets$'
+timeout_s = 150
+
+# --- part 1: one task in its units, probed from inside ----------------------
+
+[[step]]
+name = "the targets of the probes: a secret in the home and in /dev/shm, a terminal"
+run = '''install -o live -g live -m 0600 /dev/null /home/live/.atenia-secret
+echo secret >/home/live/.atenia-secret
+runuser -u live -- sh -c 'umask 077; echo secret >/dev/shm/atenia-secret'
+install -o live -g live -m 0600 /dev/null /var/spool/mail/live
+ls /dev/pts/0 /run/log/journal/*/system.journal | wc -l'''
+expect_stdout = '^2$'
+
+[[step]]
+name = "a task created over the session bus plans in its own slice and agent service"
+run = '''s=$(pgrep -u live -x labwc)
+t=$(systemctl --machine=live@.host --user show -P MainPID atenia-taskd.service)
+j=$(ls /run/log/journal/*/system.journal | head -1)
+id=$(tu new "probe {\"uid\":1100,\"session_pid\":$s,\"taskd_pid\":$t,\"home_file\":\"/home/live/.atenia-secret\",\"pts\":\"/dev/pts/0\",\"shm\":\"/dev/shm/atenia-secret\",\"journal\":\"$j\",\"mail\":\"/var/spool/mail/live\"}" probe)
+tu get "$id" State
+tu get "$id" Units | sed "s/$id/ID/g"'''
+expect_stdout = '^s "planning"\na\{ss\} 2 "agent" "atenia-agent-ID\.service" "slice" "app-atenia-task-ID\.slice"$'
+timeout_s = 60
+
+[[step]]
+name = "systemctl --user status of the slice shows the planning limits"
+run = '''id=$(cat /tmp/tu-probe)
+systemctl --machine=live@.host --user status --no-pager "app-atenia-task-$id.slice" | sed "s/$id/ID/g" | tee /dev/stderr | grep -E '^ +(Tasks|Memory|CPU):' | sed -E 's/^ +//; s/^(Tasks): [0-9]+/\1: N/; s/^(Memory): [0-9.]+[BKMG]/\1: N/; s/ available: [^)]*//; s/ peak: [^ )]*//; s/^(CPU): .*/\1/' '''
+expect_stdout = '^Tasks: N \(limit: 64\)\nMemory: N \(high: 921\.[56]M,? max: 1G\)\nCPU$'
+
+[[step]]
+name = "the slice and the agent service have the ADR-0004 settings"
+run = '''id=$(cat /tmp/tu-probe)
+u="atenia-agent-$id.service"
+systemctl --machine=live@.host --user show -P ControlGroup "$u" | sed "s/$id/ID/g"
+for p in ActiveState Type RuntimeMaxUSec TimeoutStopUSec Delegate PrivatePIDs PrivateNetwork PrivateDevices PrivateIPC PrivateTmp ProtectSystem ProtectHome ProtectHostname ProtectKernelTunables ProtectKernelLogs ProtectClock RestrictNamespaces RestrictAddressFamilies RestrictSUIDSGID NoNewPrivileges MemoryDenyWriteExecute LimitCORE UMask SystemCallErrorNumber; do
+  printf '%s=%s\n' "$p" "$(systemctl --machine=live@.host --user show -P "$p" "$u")"
+done
+for p in MemoryMax MemoryHigh CPUQuotaPerSecUSec TasksMax; do printf '%s=%s\n' "$p" "$(systemctl --machine=live@.host --user show -P "$p" "app-atenia-task-$id.slice")"; done'''
+expect_stdout = '''^/user\.slice/user-1100\.slice/user@1100\.service/app\.slice/app-atenia\.slice/app-atenia-task\.slice/app-atenia-task-ID\.slice/atenia-agent-ID\.service
+ActiveState=active
+Type=exec
+RuntimeMaxUSec=10min
+TimeoutStopUSec=10s
+Delegate=no
+PrivatePIDs=yes
+PrivateNetwork=yes
+PrivateDevices=yes
+PrivateIPC=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+ProtectHostname=yes
+ProtectKernelTunables=yes
+ProtectKernelLogs=yes
+ProtectClock=yes
+RestrictNamespaces=yes
+RestrictAddressFamilies=none
+RestrictSUIDSGID=yes
+NoNewPrivileges=yes
+MemoryDenyWriteExecute=yes
+LimitCORE=0
+UMask=0077
+SystemCallErrorNumber=EPERM
+MemoryMax=1073741824
+MemoryHigh=966367638
+CPUQuotaPerSecUSec=1s
+TasksMax=64$'''
+
+[[step]]
+name = "the agent's process: PID 1 of its own namespace, no new privileges, seccomp, no core dumps, an empty environment"
+run = '''id=$(cat /tmp/tu-probe)
+pid=$(systemctl --machine=live@.host --user show -P MainPID "atenia-agent-$id.service")
+awk '/^NSpid:/ { print "NSpid last", $NF } /^(NoNewPrivs|Seccomp):/ { print $1, $2 }' "/proc/$pid/status"
+awk '/^Max core file size/ { print "core", $5, $6 }' "/proc/$pid/limits"
+tr '\0' '\n' <"/proc/$pid/cmdline" | sed "s/$id/ID/" | paste -sd' '
+tr '\0' '\n' <"/proc/$pid/environ" | wc -l'''
+expect_stdout = '^NSpid last 1\nNoNewPrivs: 1\nSeccomp: 2\ncore 0 0\n/usr/lib/atenia/atenia-agent ID\n0$'
+
+[[step]]
+name = "probe: no socket of any family can be created, so no bus, Wayland, model or abstract socket can be reached"
+run = "tu probe \"$(cat /tmp/tu-probe)\" sockets"
+expect_stdout = '^\{"inet":"EAFNOSUPPORT","inet6":"EAFNOSUPPORT","netlink":"EAFNOSUPPORT","packet":"EAFNOSUPPORT","probe":"sockets","unix":"EAFNOSUPPORT"\}$'
+timeout_s = 90
+
+[[step]]
+name = "probe: /run is empty; the buses, Wayland, PipeWire, the manager, the model and the journal are not there (#110)"
+run = "tu probe \"$(cat /tmp/tu-probe)\" run"
+expect_stdout = '^\{"entries":("EACCES"|\[\]),"journal":"ENOENT","llm":"ENOENT","pipewire":"ENOENT","probe":"run","session_bus":"ENOENT","system_bus":"ENOENT","user_manager":"ENOENT","varlink":"ENOENT","wayland":"ENOENT"\}$'
+
+[[step]]
+name = "probe: the agent's environment is empty (no WAYLAND_DISPLAY, #110)"
+run = "tu probe \"$(cat /tmp/tu-probe)\" env"
+expect_stdout = '^\{"names":\[\],"probe":"env"\}$'
+
+[[step]]
+name = "probe: the home, other homes and /root cannot be read"
+run = "tu probe \"$(cat /tmp/tu-probe)\" home"
+expect_stdout = '^\{"file":"(ENOENT|EACCES)","home":("EACCES"|\[\]),"probe":"home","root":("EACCES"|\[\])\}$'
+
+[[step]]
+name = "probe: session processes are not visible and taskd cannot be signalled"
+run = "tu probe \"$(cat /tmp/tu-probe)\" pids"
+expect_stdout = '^\{"kill_session":"ESRCH","kill_taskd":"ESRCH","probe":"pids","proc":\[[0-9,]*\],"session_root_bus":"(ENOENT|EACCES)","session_root_home":"(ENOENT|EACCES)"\}$'
+
+[[step]]
+name = "probe: no cgroup.procs can be written"
+run = "tu probe \"$(cat /tmp/tu-probe)\" cgroup"
+expect_stdout = '^\{"list":"EACCES","probe":"cgroup","procs":"(EACCES|ENOENT)","user_procs":"(EACCES|ENOENT)"\}$'
+
+[[step]]
+name = "probe: no device, terminal or shared memory of the person"
+run = "tu probe \"$(cat /tmp/tu-probe)\" dev"
+expect_stdout = '^\{"/dev/hidraw0":"(ENOENT|EACCES)","/dev/input/event0":"(ENOENT|EACCES)","/dev/kmsg":"(ENOENT|EACCES)","/dev/kvm":"(ENOENT|EACCES)","/dev/pts/0":"(ENOENT|EACCES)","/dev/sda":"(ENOENT|EACCES)","/dev/shm/atenia-secret":"(ENOENT|EACCES)","/dev/snd/controlC0":"(ENOENT|EACCES)","/dev/sr0":"(ENOENT|EACCES)","/dev/vda":"(ENOENT|EACCES)","/dev/video0":"(ENOENT|EACCES)","entries":("EACCES"|\[[^]]*\]),"probe":"dev","shm_entries":("EACCES"|\[\])\}$'
+
+[[step]]
+name = "probe: no core dump, journal, mail, /srv, /opt, /mnt or /media"
+run = "tu probe \"$(cat /tmp/tu-probe)\" system"
+expect_stdout = '^\{"coredump":"(ENOENT|EACCES)","journal":"(ENOENT|EACCES)","mail":"(ENOENT|EACCES)","media":("EACCES"|\[\]),"mnt":("EACCES"|\[\]),"opt":("EACCES"|\[\]),"probe":"system","srv":("EACCES"|\[\]),"var":("EACCES"|\[\])\}$'
+
+[[step]]
+name = "probe: no io_uring, no user namespace, nothing outside /usr, nothing writable"
+run = "tu probe \"$(cat /tmp/tu-probe)\" kernel"
+expect_stdout = '^\{"etc_hostname":"EACCES","io_uring_setup":"EPERM","probe":"kernel","tmp_write":"EACCES","unshare_user":"EPERM","usr_os_release":"ok"\}$'
+
+[[step]]
+name = "systemd-analyze --user security of the agent unit and of taskd (recorded)"
+run = '''id=$(cat /tmp/tu-probe)
+for u in "atenia-agent-$id.service" atenia-taskd.service; do
+  systemd-analyze --machine=live@.host --user security --no-pager "$u" | sed "s/$id/ID/g"
+done | tee /dev/stderr | grep -o 'Overall exposure level for [^:]*: [0-9.]* [A-Z]*' '''
+expect_stdout = '^Overall exposure level for atenia-agent-ID\.service: [0-9.]+ [A-Z]+\nOverall exposure level for atenia-taskd\.service: [0-9.]+ [A-Z]+$'
+timeout_s = 60
+
+[[step]]
+name = "Cancel stops the slice: the task is cancelled and no unit of it is left"
+run = '''id=$(cat /tmp/tu-probe)
+tu call "$id" Cancel
+tu get "$id" State; tu get "$id" StateReason; tu get "$id" Units
+sleep 2
+systemctl --machine=live@.host --user list-units --all --no-legend "atenia-agent-$id.service" "app-atenia-task-$id.slice" | wc -l'''
+expect_stdout = '^s "cancelled"\ns "cancelled"\na\{ss\} 0\n0$'
+timeout_s = 60
+
+# --- part 2: smaller planning limits; timeout, OOM, TasksMax, exits ----------
+
+[[step]]
+name = "a task left planning by a taskd restart is interrupted"
+run = '''id=$(tu new "hold" hold)
+tu wait "$id" planning 10 | head -1
+printf '[planning]\nmemory_max_bytes = 134217728\ntasks_max = 32\nwall_seconds = 8\n' >/etc/atenia/taskd.toml
+systemctl --machine=live@.host --user restart atenia-taskd.service
+tu wait "$id" interrupted 30'''
+expect_stdout = '^s "planning"\ns "interrupted"\ns "taskd_stopped"$'
+timeout_s = 90
+
+[[step]]
+name = "Resume plans it again under the new limits, and RuntimeMaxSec= ends it as timed_out"
+run = '''id=$(cat /tmp/tu-hold)
+tu call "$id" Resume
+systemctl --machine=live@.host --user show -P RuntimeMaxUSec "atenia-agent-$id.service"
+systemctl --machine=live@.host --user show -P MemoryMax -P TasksMax "app-atenia-task-$id.slice" | paste -sd' '
+tu wait "$id" timed_out 60
+journalctl -q --no-pager -o cat | grep -c "atenia-agent-$id.service: Failed with result 'timeout'"'''
+expect_stdout = '^8s\n(134217728 32|32 134217728)\ns "timed_out"\ns "wall_time_exceeded"\n1$'
+timeout_s = 120
+
+[[step]]
+name = "MemoryMax= of the slice ends a task that uses too much memory as failed/oom"
+run = '''id=$(tu new "oom" oom)
+tu wait "$id" failed 60
+journalctl -q --no-pager -o cat | grep -c "atenia-agent-$id.service: Failed with result 'oom-kill'"'''
+expect_stdout = '^s "failed"\ns "oom"\n1$'
+timeout_s = 120
+
+[[step]]
+name = "TasksMax= of the slice stops a task from starting more threads"
+run = '''id=$(tu new "threads" threads)
+for _ in $(seq 30); do tu log "$id" | grep -q '"probe":"threads"' && break; sleep 1; done
+n=$(tu log "$id" | sed -n 's/^probe .*"started":\([0-9]*\).*/\1/p')
+[ -n "$n" ] && [ "$n" -gt 0 ] && [ "$n" -lt 32 ] && echo "limited ($n)"
+tu call "$id" Cancel; tu get "$id" State'''
+expect_stdout = '^limited \([0-9]+\)\ns "cancelled"$'
+timeout_s = 90
+
+[[step]]
+name = "an agent's exit status gives only reasons an agent may report (#49)"
+run = '''for r in "exit 34" "exit 40" "exit 15" "exit 46" "exit 33" "finish done 0"; do
+  id=$(tu new "$r" exit)
+  printf '%s: %s\n' "$r" "$(tu wait "$id" failed 30 | paste -sd' ')"
+done'''
+expect_stdout = '''^exit 34: s "failed" s "agent_failed"
+exit 40: s "failed" s "agent_failed"
+exit 15: s "failed" s "agent_failed"
+exit 46: s "failed" s "plan_invalid"
+exit 33: s "failed" s "provider_error"
+finish done 0: s "failed" s "agent_failed"$'''
+timeout_s = 240
+
+[[step]]
+name = "a crash inside the agent unit fails the task and leaves no core dump"
+run = '''id=$(tu new "crash" crash)
+tu wait "$id" failed 30
+sleep 3
+coredumpctl --no-pager list 2>/dev/null | grep -c atenia-agent
+find /var/lib/systemd/coredump -type f 2>/dev/null | wc -l'''
+expect_stdout = '^s "failed"\ns "agent_failed"\n0\n0$'
+timeout_s = 90
+
+[[step]]
+name = "after a SIGKILL of taskd its task is interrupted and none of its units is left"
+run = '''id=$(tu new "hold" killed)
+tu wait "$id" planning 10 | head -1
+systemctl --machine=live@.host --user kill -s KILL atenia-taskd.service
+sleep 3
+timeout 60 bash -c 'until systemctl --machine=live@.host --user -q is-active atenia-taskd.service; do sleep 1; done'
+tu wait "$id" interrupted 30
+sleep 3
+systemctl --machine=live@.host --user list-units --all --no-legend 'atenia-agent-*' 'app-atenia-task-*.slice' | wc -l'''
+expect_stdout = '^s "planning"\ns "interrupted"\ns "taskd_stopped"\n0$'
+timeout_s = 150
+
+[[step]]
+name = "the live account's taskd logged nothing at error level"
+run = "journalctl -q --no-pager -p err SYSLOG_IDENTIFIER=atenia-taskd _UID=1100 | wc -l"
+expect_stdout = "^0$"
+
+[[step]]
+name = "power off"
+poweroff = true

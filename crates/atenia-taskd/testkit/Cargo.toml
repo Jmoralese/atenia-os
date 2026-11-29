@@ -1,0 +1,31 @@
+[package]
+name = "atenia-taskd-testkit"
+description = "A stand-in agent that proves the confinement of AtenIA OS task units on a real system (T013). Installed only on test images."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# One program, packaged as atenia-taskd-testkit, which no production image
+# installs: atenia-test-agent, which a VM scenario puts in the place of
+# /usr/lib/atenia/atenia-agent. It speaks TaskRuntime1 to taskd and, as the
+# task's request says, holds, exits with a status, uses up memory or
+# processes, or tries from inside its unit what ADR-0004 says a task unit
+# cannot reach.
+[[bin]]
+name = "atenia-test-agent"
+path = "src/main.rs"
+
+[dependencies]
+io-uring = { workspace = true }
+nix = { workspace = true, features = ["sched"] }
+rustix = { workspace = true, features = ["fs", "net", "process", "stdio", "thread"] }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time"] }
+zbus = { workspace = true, features = ["p2p", "proxy"] }
+
+[lints]
+workspace = true

@@ -7,12 +7,13 @@
 //! starts again ([`store::Store::recover`]), and serves `org.atenia.Tasks1`
 //! and `org.atenia.Decisions1` on the session bus ([`daemon`]).
 //!
-//! Task execution (the agent and tools units) is T013's, and answering
-//! decisions is T024's; until then the methods that need them answer
-//! `Unavailable`.
+//! It runs each task's agent in transient units of the person's user
+//! manager ([`exec`], ADR-0004). Answering decisions is T024's; until then
+//! `Decide` answers `Unavailable`.
 
 pub mod config;
 pub mod daemon;
+pub mod exec;
 pub mod export;
 pub mod id;
 pub mod objects;

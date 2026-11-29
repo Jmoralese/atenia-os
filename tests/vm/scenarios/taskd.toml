@@ -1,7 +1,11 @@
 # atenia-taskd on the live system (T012): D-Bus activation starts the user
 # service in root's session, `busctl --user introspect` shows both services'
 # interfaces, a task created over the bus is stored privately, and after a
-# SIGKILL systemd restarts taskd with the task still there. The format is the
+# SIGKILL systemd restarts taskd with the task still there, interrupted. Since
+# T013 a new task plans in task units at once; atenia-test-agent (package
+# atenia-taskd-testkit) stands in for atenia-agent (T014) and, as the request
+# "hold ..." says, waits until taskd goes away. Task units themselves are
+# tests/vm/scenarios/task-units.toml. The format is the
 # one in ADR-0013; run it with scripts/dev.sh vm (tests/vm/README.md).
 #
 # The live system logs root in on the console, so root has a user manager and
@@ -53,8 +57,13 @@ run = "export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/ru
 expect_stdout = "^active\nnotify main /user\\.slice/user-0\\.slice/user@0\\.service/app\\.slice/atenia-taskd\\.service$"
 
 [[step]]
+name = "the test agent takes the place of atenia-agent"
+run = "install -m 0755 /usr/lib/atenia/test/atenia-test-agent /usr/lib/atenia/atenia-agent && echo ok"
+expect_stdout = "^ok$"
+
+[[step]]
 name = "a task is created over the session bus"
-run = "export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus; busctl --user call org.atenia.Tasks1 /org/atenia/Tasks1 org.atenia.Tasks1 Create 'sa{sv}' 'Hello from the VM' 0"
+run = "export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus; busctl --user call org.atenia.Tasks1 /org/atenia/Tasks1 org.atenia.Tasks1 Create 'sa{sv}' 'hold Hello from the VM' 0"
 expect_stdout = "^os \"/org/atenia/Tasks1/task/[0-9a-z]{26}\" \"[0-9a-z]{26}\"$"
 
 [[step]]
@@ -69,9 +78,9 @@ expect_stdout = "^active\n1$"
 timeout_s = 90
 
 [[step]]
-name = "the task survived the restart"
-run = "export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus; busctl --user call org.atenia.Tasks1 /org/atenia/Tasks1 org.atenia.Tasks1 List assu 0 '' 0 | grep -o '\"created\" \"Hello from the VM\"'"
-expect_stdout = "^\"created\" \"Hello from the VM\"$"
+name = "the task survived the restart, interrupted"
+run = "export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus; busctl --user call org.atenia.Tasks1 /org/atenia/Tasks1 org.atenia.Tasks1 List assu 0 '' 0 | grep -o '\"interrupted\" \"hold Hello from the VM\"'"
+expect_stdout = "^\"interrupted\" \"hold Hello from the VM\"$"
 
 [[step]]
 name = "the hardening applies to the running process: no new privileges, a seccomp filter, no core dumps"

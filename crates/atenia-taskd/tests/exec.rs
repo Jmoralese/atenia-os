@@ -1,0 +1,682 @@
+//! Task execution (ADR-0004) as taskd drives it: taskd in this process on a
+//! private bus, with a stand-in for the person's user manager on the same
+//! bus (`org.freedesktop.systemd1`). The stand-in records every
+//! `StartTransientUnit` and `StopUnit`, hands the test the agent's end of the
+//! channel, and ends units the way systemd reports it. Real units, real
+//! limits and the real `RuntimeMaxSec=` run in the VM scenario
+//! (`tests/vm/scenarios/task-units.toml`).
+
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "a test fails by panicking"
+)]
+#![allow(
+    clippy::too_many_lines,
+    reason = "each test walks one scenario step by step"
+)]
+#![allow(
+    clippy::unused_self,
+    clippy::used_underscore_binding,
+    reason = "the stand-in has the manager's D-Bus signatures and ignores what it does not need"
+)]
+
+mod common;
+
+use std::collections::{BTreeMap, HashMap};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use atenia_proto::Code;
+use atenia_proto::dbus::Dict;
+use atenia_proto::dbus::tasks::{Task1Proxy, Tasks1Proxy, task_path};
+use atenia_proto::id::TaskId;
+use atenia_proto::task::TaskState;
+use atenia_proto::trace::TraceSource;
+use atenia_taskd::config::{Config, PlanningLimits};
+use atenia_taskd::daemon::{self, Bus as DaemonBus, Options, Running};
+use atenia_taskd::exec::systemd::{UnitRow, unit_path};
+use atenia_taskd::exec::units::UnitNames;
+use atenia_taskd::id::IdGenerator;
+use atenia_taskd::store::{NewTask, Store};
+use common::{Bus, Home, code};
+use zbus::object_server::SignalEmitter;
+use zbus::proxy::CacheProperties;
+use zbus::{Connection, ObjectServer, OwnedObjectPath, OwnedVariant};
+
+// ---------------------------------------------------------------------
+// The stand-in for the user manager
+
+/// One unit the stand-in has loaded.
+#[derive(Debug, Default)]
+struct UnitState {
+    properties: HashMap<String, OwnedVariant>,
+    slice: Option<String>,
+    active: String,
+    result: String,
+    exec_main_code: i32,
+    exec_main_status: i32,
+}
+
+#[derive(Debug, Default)]
+struct ManagerState {
+    units: BTreeMap<String, UnitState>,
+    started: Vec<String>,
+    stopped: Vec<String>,
+    unref: Vec<String>,
+    /// Units `ListUnitsByPatterns` reports besides the loaded ones.
+    leftovers: Vec<String>,
+    /// Every `StartTransientUnit` fails.
+    refuse_starts: bool,
+    channels: HashMap<String, OwnedFd>,
+    jobs: u32,
+}
+
+type Shared = Arc<Mutex<ManagerState>>;
+
+struct MockManager(Shared);
+
+impl MockManager {
+    fn job(&self) -> (u32, OwnedObjectPath) {
+        let mut s = self.0.lock().unwrap();
+        s.jobs += 1;
+        let path = format!("/org/freedesktop/systemd1/job/{}", s.jobs);
+        (s.jobs, OwnedObjectPath::try_from(path).unwrap())
+    }
+}
+
+#[zbus::interface(name = "org.freedesktop.systemd1.Manager")]
+impl MockManager {
+    fn subscribe(&self) {}
+
+    async fn start_transient_unit(
+        &self,
+        name: String,
+        _mode: String,
+        properties: Vec<(String, OwnedVariant)>,
+        _aux: Vec<(String, Vec<(String, OwnedVariant)>)>,
+        #[zbus(object_server)] server: &ObjectServer,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> zbus::fdo::Result<OwnedObjectPath> {
+        {
+            let mut s = self.0.lock().unwrap();
+            if s.refuse_starts {
+                return Err(zbus::fdo::Error::Failed("refused by the test".into()));
+            }
+            if s.units.contains_key(&name) {
+                return Err(zbus::fdo::Error::Failed(format!("{name} already exists")));
+            }
+            let mut unit = UnitState {
+                active: "active".into(),
+                result: "success".into(),
+                ..UnitState::default()
+            };
+            for (k, v) in properties {
+                if k == "StandardInputFileDescriptor" {
+                    let fd: zbus::Fd<'static> = zbus::Fd::try_from(v).unwrap();
+                    s.channels
+                        .insert(name.clone(), OwnedFd::try_from(fd).unwrap());
+                } else {
+                    if k == "Slice" {
+                        unit.slice = Some(String::try_from(v.try_clone().unwrap()).unwrap());
+                    }
+                    unit.properties.insert(k, v);
+                }
+            }
+            s.units.insert(name.clone(), unit);
+            s.started.push(name.clone());
+        }
+        let path = unit_path(&name);
+        server
+            .at(path.as_str(), MockUnit(Arc::clone(&self.0), name.clone()))
+            .await?;
+        server
+            .at(
+                path.as_str(),
+                MockService(Arc::clone(&self.0), name.clone()),
+            )
+            .await?;
+        let (id, job) = self.job();
+        // Sent before the reply: the client subscribed before it called.
+        Self::job_removed(&emitter, id, job.clone(), &name, "done").await?;
+        Ok(job)
+    }
+
+    async fn stop_unit(
+        &self,
+        name: String,
+        _mode: String,
+        #[zbus(object_server)] server: &ObjectServer,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+    ) -> zbus::fdo::Result<OwnedObjectPath> {
+        let ended: Vec<String> = {
+            let mut s = self.0.lock().unwrap();
+            s.stopped.push(name.clone());
+            let names: Vec<String> = s
+                .units
+                .iter()
+                .filter(|(n, u)| **n == name || u.slice.as_deref() == Some(name.as_str()))
+                .map(|(n, _)| n.clone())
+                .collect();
+            for n in &names {
+                let u = s.units.get_mut(n).unwrap();
+                if u.active == "active" {
+                    // SIGTERM ends a Type=exec service cleanly.
+                    u.active = "inactive".into();
+                    u.result = "success".into();
+                    u.exec_main_code = 2;
+                    u.exec_main_status = 15;
+                }
+            }
+            names
+        };
+        for n in ended {
+            announce(server, &n).await;
+        }
+        let (id, job) = self.job();
+        Self::job_removed(&emitter, id, job.clone(), &name, "done").await?;
+        Ok(job)
+    }
+
+    fn list_units_by_patterns(&self, _states: Vec<String>, _patterns: Vec<String>) -> Vec<UnitRow> {
+        let s = self.0.lock().unwrap();
+        s.leftovers
+            .iter()
+            .chain(s.units.keys())
+            .map(|n| {
+                let path = OwnedObjectPath::try_from(unit_path(n)).unwrap();
+                (
+                    n.clone(),
+                    String::new(),
+                    "loaded".into(),
+                    "active".into(),
+                    "running".into(),
+                    String::new(),
+                    path,
+                    0,
+                    String::new(),
+                    OwnedObjectPath::try_from("/").unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    #[zbus(name = "GetUnitByPIDFD")]
+    fn get_unit_by_pidfd(
+        &self,
+        _pidfd: zbus::OwnedFd,
+    ) -> zbus::fdo::Result<(OwnedObjectPath, String, Vec<u8>)> {
+        Err(zbus::fdo::Error::Failed(
+            "the stand-in has no processes".into(),
+        ))
+    }
+
+    #[zbus(signal)]
+    async fn job_removed(
+        emitter: &SignalEmitter<'_>,
+        id: u32,
+        job: OwnedObjectPath,
+        unit: &str,
+        result: &str,
+    ) -> zbus::Result<()>;
+}
+
+/// `PropertiesChanged` for a unit's `ActiveState`.
+async fn announce(server: &ObjectServer, name: &str) {
+    if let Ok(iface) = server
+        .interface::<_, MockUnit>(unit_path(name).as_str())
+        .await
+    {
+        let _ = iface
+            .get()
+            .await
+            .active_state_changed(iface.signal_emitter())
+            .await;
+    }
+}
+
+struct MockUnit(Shared, String);
+
+#[zbus::interface(name = "org.freedesktop.systemd1.Unit")]
+impl MockUnit {
+    fn unref(&self) {
+        self.0.lock().unwrap().unref.push(self.1.clone());
+    }
+
+    #[zbus(property)]
+    fn active_state(&self) -> String {
+        self.0.lock().unwrap().units[&self.1].active.clone()
+    }
+}
+
+struct MockService(Shared, String);
+
+#[zbus::interface(name = "org.freedesktop.systemd1.Service")]
+impl MockService {
+    #[zbus(property)]
+    fn result(&self) -> String {
+        self.0.lock().unwrap().units[&self.1].result.clone()
+    }
+
+    #[zbus(property)]
+    fn exec_main_code(&self) -> i32 {
+        self.0.lock().unwrap().units[&self.1].exec_main_code
+    }
+
+    #[zbus(property)]
+    fn exec_main_status(&self) -> i32 {
+        self.0.lock().unwrap().units[&self.1].exec_main_status
+    }
+
+    #[zbus(property, name = "MainPID")]
+    fn main_pid(&self) -> u32 {
+        0
+    }
+}
+
+/// The stand-in, owning `org.freedesktop.systemd1` on `bus`.
+struct Systemd {
+    state: Shared,
+    conn: Connection,
+}
+
+impl Systemd {
+    async fn start(bus: &Bus) -> Self {
+        let state = Shared::default();
+        let conn = bus.connect().await;
+        conn.object_server()
+            .at("/org/freedesktop/systemd1", MockManager(Arc::clone(&state)))
+            .await
+            .unwrap();
+        conn.request_name("org.freedesktop.systemd1").await.unwrap();
+        Self { state, conn }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, ManagerState> {
+        self.state.lock().unwrap()
+    }
+
+    /// Ends `unit` as systemd reports it.
+    async fn end(&self, unit: &str, result: &str, code: i32, status: i32) {
+        {
+            let mut s = self.lock();
+            let u = s.units.get_mut(unit).unwrap();
+            u.active = if result == "success" {
+                "inactive"
+            } else {
+                "failed"
+            }
+            .into();
+            u.result = result.into();
+            u.exec_main_code = code;
+            u.exec_main_status = status;
+        }
+        announce(self.conn.object_server(), unit).await;
+    }
+
+    /// Ends `unit` with exit status `status`.
+    async fn exit(&self, unit: &str, status: i32) {
+        let result = if status == 0 { "success" } else { "exit-code" };
+        self.end(unit, result, 1, status).await;
+    }
+
+    /// A property `StartTransientUnit` was given for `unit`.
+    fn property<T: TryFrom<OwnedVariant>>(&self, unit: &str, name: &str) -> T
+    where
+        T::Error: std::fmt::Debug,
+    {
+        let s = self.lock();
+        let v = s.units[unit].properties[name].try_clone().unwrap();
+        T::try_from(v).unwrap()
+    }
+
+    /// The agent's end of the channel of `unit`, as a client of
+    /// `TaskRuntime1`.
+    async fn agent(&self, unit: &str) -> zbus::Proxy<'static> {
+        let fd = self.lock().channels.remove(unit).expect("a channel");
+        let conn = zbus::connection::Builder::unix_stream(UnixStream::from(fd))
+            .p2p()
+            .build()
+            .await
+            .unwrap();
+        zbus::Proxy::new_owned(
+            conn,
+            "org.atenia.TaskRuntime1",
+            "/org/atenia/TaskRuntime1",
+            "org.atenia.TaskRuntime1",
+        )
+        .await
+        .unwrap()
+    }
+}
+
+// ---------------------------------------------------------------------
+// Helpers
+
+fn planning(wall_seconds: u32) -> Config {
+    Config {
+        planning: PlanningLimits {
+            memory_max_bytes: 128 * 1024 * 1024,
+            cpu_quota_percent: 50,
+            tasks_max: 16,
+            wall_seconds,
+        },
+        ..Config::default()
+    }
+}
+
+async fn taskd(home: &Home, bus: &Bus, config: Config) -> Running {
+    daemon::start(Options {
+        state_dir: home.state_dir(),
+        config,
+        bus: DaemonBus::Address(bus.address.clone()),
+    })
+    .await
+    .unwrap()
+}
+
+async fn tasks(conn: &Connection) -> Tasks1Proxy<'static> {
+    Tasks1Proxy::builder(conn)
+        .cache_properties(CacheProperties::No)
+        .build()
+        .await
+        .unwrap()
+}
+
+async fn task(conn: &Connection, id: &TaskId) -> Task1Proxy<'static> {
+    Task1Proxy::builder(conn)
+        .path(task_path(id).unwrap())
+        .cache_properties(CacheProperties::No)
+        .build()
+        .await
+        .unwrap()
+}
+
+async fn create(conn: &Connection, request: &str) -> (TaskId, Task1Proxy<'static>) {
+    let (_, id) = tasks(conn)
+        .await
+        .create(request, &Dict::new())
+        .await
+        .unwrap();
+    let id: TaskId = id.parse().unwrap();
+    let proxy = task(conn, &id).await;
+    (id, proxy)
+}
+
+/// Waits up to 10 s for the task to reach `state`; returns its reason.
+async fn reaches(task: &Task1Proxy<'_>, state: TaskState) -> String {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let now = task.state().await.unwrap();
+        if now == state.as_str() {
+            return task.state_reason().await.unwrap();
+        }
+        assert!(Instant::now() < deadline, "the task is {now}, not {state}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+// ---------------------------------------------------------------------
+// Tests
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_task_plans_in_its_own_units_and_ends_timed_out_at_runtime_max() {
+    let bus = Bus::start();
+    let systemd = Systemd::start(&bus).await;
+    let home = Home::new();
+    let _taskd = taskd(&home, &bus, planning(7)).await;
+    let conn = bus.connect().await;
+    let (id, task) = create(&conn, "Summarise my notes").await;
+    let names = UnitNames::of(&id);
+
+    // Create returns with the task planning in its own slice and service.
+    assert_eq!(task.state().await.unwrap(), "planning");
+    assert_eq!(
+        systemd.lock().started,
+        [names.slice.clone(), names.agent.clone()]
+    );
+    let units = task.units().await.unwrap();
+    assert_eq!(units.get("slice"), Some(&names.slice));
+    assert_eq!(units.get("agent"), Some(&names.agent));
+    assert_eq!(units.get("tools"), None);
+
+    // The budget's limits (here the planning limits) are on the slice...
+    assert_eq!(
+        systemd.property::<u64>(&names.slice, "MemoryMax"),
+        128 * 1024 * 1024
+    );
+    assert_eq!(
+        systemd.property::<u64>(&names.slice, "MemoryHigh"),
+        128 * 1024 * 1024 / 10 * 9
+    );
+    assert_eq!(
+        systemd.property::<u64>(&names.slice, "CPUQuotaPerSecUSec"),
+        500_000
+    );
+    assert_eq!(systemd.property::<u64>(&names.slice, "TasksMax"), 16);
+    // ... and the wall time and the confinement on the agent service.
+    assert_eq!(
+        systemd.property::<String>(&names.agent, "Slice"),
+        names.slice
+    );
+    assert_eq!(
+        systemd.property::<u64>(&names.agent, "RuntimeMaxUSec"),
+        7_000_000
+    );
+    assert_eq!(
+        systemd.property::<String>(&names.agent, "PrivatePIDs"),
+        "yes"
+    );
+    assert!(systemd.property::<bool>(&names.agent, "AddRef"));
+    assert!(systemd.property::<bool>(&names.agent, "PrivateNetwork"));
+    assert_eq!(systemd.property::<String>(&names.agent, "Type"), "exec");
+
+    // The channel is the agent's, and only Hello opens it.
+    let agent = systemd.agent(&names.agent).await;
+    let note = r#"{"schema":"atenia.trace/note/1","text":"thinking"}"#;
+    let refused: Result<(), _> = agent.call("Note", &("note", note)).await;
+    assert!(
+        refused
+            .unwrap_err()
+            .to_string()
+            .contains("Hello comes first")
+    );
+    let wrong: Result<Dict, _> = agent.call("Hello", &(2_u32,)).await;
+    assert!(wrong.unwrap_err().to_string().contains("protocol_mismatch"));
+    let hello: Dict = agent.call("Hello", &(1_u32,)).await.unwrap();
+    assert_eq!(
+        String::try_from(hello["task_id"].try_clone().unwrap()).unwrap(),
+        id.as_str()
+    );
+    assert_eq!(
+        String::try_from(hello["request"].try_clone().unwrap()).unwrap(),
+        "Summarise my notes"
+    );
+    assert_eq!(
+        u64::try_from(hello["resume_seq"].try_clone().unwrap()).unwrap(),
+        0
+    );
+    let again: Result<Dict, _> = agent.call("Hello", &(1_u32,)).await;
+    assert!(again.unwrap_err().to_string().contains("already"));
+
+    // A note is stored as the agent's; a kind only taskd records is refused.
+    let () = agent.call("Note", &("note", note)).await.unwrap();
+    let page = task.get_trace(0, 0).await.unwrap();
+    let last = page.0.last().unwrap();
+    assert_eq!(last.1, "note");
+    assert_eq!(last.3, TraceSource::Agent.as_str());
+    let state = r#"{"schema":"atenia.trace/state/1","from":"planning","to":"done"}"#;
+    let forged: Result<(), _> = agent.call("Note", &("state", state)).await;
+    assert!(forged.is_err());
+    let unknown: Result<(), _> = agent.call("ToolCall", &("fs", "read", "{}")).await;
+    assert!(unknown.unwrap_err().to_string().contains("UnknownMethod"));
+
+    // RuntimeMaxSec= reached: systemd reports Result=timeout.
+    systemd.end(&names.agent, "timeout", 2, 15).await;
+    assert_eq!(
+        reaches(&task, TaskState::TimedOut).await,
+        "wall_time_exceeded"
+    );
+    assert!(task.units().await.unwrap().is_empty());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !systemd.lock().stopped.contains(&names.slice) {
+        assert!(Instant::now() < deadline, "the slice was not stopped");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    // The reference AddRef took was dropped after the outcome was read.
+    assert_eq!(systemd.lock().unref, std::slice::from_ref(&names.agent));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancel_stops_the_slice_and_the_end_of_the_units_does_not_override_it() {
+    let bus = Bus::start();
+    let systemd = Systemd::start(&bus).await;
+    let home = Home::new();
+    let _taskd = taskd(&home, &bus, planning(600)).await;
+    let conn = bus.connect().await;
+    let (id, task) = create(&conn, "Cancel me").await;
+    let names = UnitNames::of(&id);
+    assert_eq!(task.state().await.unwrap(), "planning");
+
+    task.cancel().await.unwrap();
+    assert_eq!(task.state().await.unwrap(), "cancelled");
+    assert_eq!(task.state_reason().await.unwrap(), "cancelled");
+    assert!(systemd.lock().stopped.contains(&names.slice));
+    // The units ended with SIGTERM; the task stays cancelled.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(task.state().await.unwrap(), "cancelled");
+    assert_eq!(task.state_reason().await.unwrap(), "cancelled");
+    assert!(task.units().await.unwrap().is_empty());
+    assert_eq!(code(task.cancel().await), Code::IllegalTransition);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_cannot_choose_a_reason_that_is_not_its_own() {
+    let bus = Bus::start();
+    let systemd = Systemd::start(&bus).await;
+    let home = Home::new();
+    let _taskd = taskd(&home, &bus, planning(600)).await;
+    let conn = bus.connect().await;
+    // (exit status or systemd result, the task's reason). Issue #49: the
+    // agent's exit status cannot claim cancelled (34), grant_denied (40),
+    // budget_exhausted (15) or root_identity_mismatch (43).
+    let cases: [(i32, Option<&str>, &str); 9] = [
+        (34, None, "agent_failed"),
+        (40, None, "agent_failed"),
+        (15, None, "agent_failed"),
+        (43, None, "agent_failed"),
+        (46, None, "plan_invalid"),
+        (33, None, "provider_error"),
+        (203, None, "unavailable"),
+        (0, None, "agent_failed"),
+        (9, Some("oom-kill"), "oom"),
+    ];
+    for (status, result, reason) in cases {
+        let (id, task) = create(&conn, &format!("exit {status}")).await;
+        let agent = UnitNames::of(&id).agent;
+        match result {
+            Some(r) => systemd.end(&agent, r, 2, status).await,
+            None => systemd.exit(&agent, status).await,
+        }
+        assert_eq!(
+            reaches(&task, TaskState::Failed).await,
+            reason,
+            "status {status}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn finish_is_validated_and_a_planning_task_never_ends_done() {
+    let bus = Bus::start();
+    let systemd = Systemd::start(&bus).await;
+    let home = Home::new();
+    let _taskd = taskd(&home, &bus, planning(600)).await;
+    let conn = bus.connect().await;
+    let (id, task) = create(&conn, "finish").await;
+    let names = UnitNames::of(&id);
+    let agent = systemd.agent(&names.agent).await;
+    let _: Dict = agent.call("Hello", &(1_u32,)).await.unwrap();
+    let bad: Result<(), _> = agent.call("Finish", &("maybe", "")).await;
+    assert!(bad.is_err());
+    let not_object: Result<(), _> = agent.call("Finish", &("done", "[1]")).await;
+    assert!(not_object.is_err());
+    let () = agent
+        .call("Finish", &("done", r#"{"schema":"atenia.surface/1"}"#))
+        .await
+        .unwrap();
+    let twice: Result<(), _> = agent.call("Finish", &("done", "")).await;
+    assert!(twice.unwrap_err().to_string().contains("already"));
+    systemd.exit(&names.agent, 0).await;
+    // Planning goes on only with a plan, which an exit status cannot give.
+    assert_eq!(reaches(&task, TaskState::Failed).await, "agent_failed");
+    assert_eq!(task.get_result().await.unwrap(), "");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn units_left_from_before_are_stopped_at_start_and_their_tasks_interrupted() {
+    let bus = Bus::start();
+    let systemd = Systemd::start(&bus).await;
+    let home = Home::new();
+    // A task that was planning when the last taskd stopped.
+    let ids = IdGenerator::new();
+    let id = ids.task_id().unwrap();
+    {
+        std::fs::create_dir_all(home.state_dir()).unwrap();
+        let mut store = Store::open(&home.store(), Config::default().trace_limit_bytes).unwrap();
+        store
+            .insert_task(
+                &NewTask {
+                    id: id.clone(),
+                    request: "left".into(),
+                    title: "left".into(),
+                    class: atenia_proto::task::TaskClass::Plan,
+                    parent: None,
+                    labels: atenia_proto::label::Label::USER_PRIVATE,
+                    privacy_mode: None,
+                    plan_only: false,
+                },
+                common::ts(0),
+            )
+            .unwrap();
+        store
+            .transition(&id, TaskState::Planning, None, common::ts(1))
+            .unwrap();
+    }
+    let names = UnitNames::of(&id);
+    systemd.lock().leftovers = vec![names.agent.clone(), names.slice.clone()];
+
+    let _taskd = taskd(&home, &bus, planning(600)).await;
+    let stopped = systemd.lock().stopped.clone();
+    assert!(stopped.contains(&names.agent), "{stopped:?}");
+    assert!(stopped.contains(&names.slice), "{stopped:?}");
+    let conn = bus.connect().await;
+    let task = task(&conn, &id).await;
+    assert_eq!(task.state().await.unwrap(), "interrupted");
+    assert_eq!(task.state_reason().await.unwrap(), "taskd_stopped");
+
+    // Resume plans it again, in new units, and tells the agent where the
+    // trace stopped.
+    systemd.lock().leftovers.clear();
+    task.resume().await.unwrap();
+    assert_eq!(task.state().await.unwrap(), "planning");
+    let agent = systemd.agent(&names.agent).await;
+    let hello: Dict = agent.call("Hello", &(1_u32,)).await.unwrap();
+    assert!(u64::try_from(hello["resume_seq"].try_clone().unwrap()).unwrap() > 0);
+    assert_eq!(code(task.resume().await), Code::IllegalTransition);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_start_the_manager_refuses_fails_the_task_as_unavailable() {
+    let bus = Bus::start();
+    let systemd = Systemd::start(&bus).await;
+    systemd.lock().refuse_starts = true;
+    let home = Home::new();
+    let _taskd = taskd(&home, &bus, planning(600)).await;
+    let conn = bus.connect().await;
+    let (_, task) = create(&conn, "no units").await;
+    assert_eq!(task.state().await.unwrap(), "failed");
+    assert_eq!(task.state_reason().await.unwrap(), "unavailable");
+}

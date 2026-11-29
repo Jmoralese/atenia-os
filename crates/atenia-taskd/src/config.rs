@@ -10,11 +10,21 @@
 //! # How long taskd waits for the reader of an `ExportTrace` descriptor to
 //! # make room before it closes the descriptor, in milliseconds.
 //! export_stall_timeout_ms = 30000
+//!
+//! # The limits of a task's units while it plans, before a grant gives it a
+//! # budget (ADR-0004).
+//! [planning]
+//! memory_max_bytes = 1073741824
+//! cpu_quota_percent = 100
+//! tasks_max = 64
+//! wall_seconds = 600
 //! ```
 
 use std::time::Duration;
 
 use serde::Deserialize;
+
+use crate::exec::units::Limits;
 
 /// Name of the configuration (`taskd.toml`).
 pub const NAME: &str = "taskd";
@@ -37,6 +47,50 @@ pub struct Config {
     /// How long a descriptor's reader may leave it full before taskd closes
     /// it, in milliseconds.
     pub export_stall_timeout_ms: u64,
+    /// The limits of a task's units while it plans.
+    pub planning: PlanningLimits,
+}
+
+/// The limits of a task's slice and agent service before a grant gives the
+/// task a budget: while it plans (`[planning]` in `taskd.toml`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct PlanningLimits {
+    /// `MemoryMax=` of the slice, in bytes.
+    pub memory_max_bytes: u64,
+    /// `CPUQuota=` of the slice, in percent of one CPU.
+    pub cpu_quota_percent: u32,
+    /// `TasksMax=` of the slice (processes and threads).
+    pub tasks_max: u32,
+    /// `RuntimeMaxSec=` of the agent service, in seconds.
+    pub wall_seconds: u32,
+}
+
+/// Smallest accepted [`PlanningLimits::memory_max_bytes`]: 64 MiB.
+pub const MIN_PLANNING_MEMORY_BYTES: u64 = 64 * 1024 * 1024;
+
+impl Default for PlanningLimits {
+    fn default() -> Self {
+        Self {
+            memory_max_bytes: 1024 * 1024 * 1024,
+            cpu_quota_percent: 100,
+            tasks_max: 64,
+            wall_seconds: 600,
+        }
+    }
+}
+
+impl PlanningLimits {
+    /// The limits of the units.
+    #[must_use]
+    pub fn limits(&self) -> Limits {
+        Limits {
+            memory_max_bytes: self.memory_max_bytes,
+            cpu_quota_percent: self.cpu_quota_percent,
+            tasks_max: self.tasks_max,
+            runtime: Duration::from_secs(u64::from(self.wall_seconds)),
+        }
+    }
 }
 
 impl Default for Config {
@@ -44,6 +98,7 @@ impl Default for Config {
         Self {
             trace_limit_bytes: DEFAULT_TRACE_LIMIT_BYTES,
             export_stall_timeout_ms: DEFAULT_EXPORT_STALL_TIMEOUT_MS,
+            planning: PlanningLimits::default(),
         }
     }
 }
@@ -70,6 +125,25 @@ impl Config {
             return Err(InvalidConfig(
                 "key `export_stall_timeout_ms`: must be at least 1".to_owned(),
             ));
+        }
+        let p = &self.planning;
+        if p.memory_max_bytes < MIN_PLANNING_MEMORY_BYTES {
+            return Err(InvalidConfig(format!(
+                "key `planning.memory_max_bytes`: {} is below the minimum of \
+                 {MIN_PLANNING_MEMORY_BYTES}",
+                p.memory_max_bytes
+            )));
+        }
+        for (key, value) in [
+            ("cpu_quota_percent", p.cpu_quota_percent),
+            ("tasks_max", p.tasks_max),
+            ("wall_seconds", p.wall_seconds),
+        ] {
+            if value == 0 {
+                return Err(InvalidConfig(format!(
+                    "key `planning.{key}`: must be at least 1"
+                )));
+            }
         }
         Ok(())
     }
@@ -114,5 +188,29 @@ mod tests {
             ..Config::default()
         };
         assert!(zero.validate().is_err());
+    }
+
+    #[test]
+    fn planning_limits_have_defaults_and_ranges() {
+        let c: Config = toml::from_str("[planning]\nwall_seconds = 5").unwrap();
+        assert_eq!(c.planning.wall_seconds, 5);
+        assert_eq!(c.planning.memory_max_bytes, 1 << 30);
+        assert_eq!(c.planning.cpu_quota_percent, 100);
+        assert_eq!(c.planning.tasks_max, 64);
+        c.validate().unwrap();
+        assert_eq!(
+            c.planning.limits().runtime,
+            std::time::Duration::from_secs(5)
+        );
+        assert!(toml::from_str::<Config>("[planning]\nwall = 5").is_err());
+        for bad in [
+            "[planning]\nwall_seconds = 0",
+            "[planning]\ntasks_max = 0",
+            "[planning]\ncpu_quota_percent = 0",
+            "[planning]\nmemory_max_bytes = 1000",
+        ] {
+            let c: Config = toml::from_str(bad).unwrap();
+            assert!(c.validate().unwrap_err().0.contains("planning."), "{bad}");
+        }
     }
 }

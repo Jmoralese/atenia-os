@@ -12,11 +12,13 @@ publish.workspace = true
 [dependencies]
 atenia-common = { path = "../atenia-common" }
 atenia-proto = { path = "../atenia-proto" }
+futures-util = { workspace = true }
 getrandom = { workspace = true }
 rusqlite = { workspace = true }
 # fs: statfs for the snapshot check (ADR-0015 section 8); FIONBIO for
 # descriptors taskd writes to without blocking (ADR-0015 section 7).
-rustix = { workspace = true, features = ["fs"] }
+# process: pidfd_open for confirming a task unit's main process (ADR-0004).
+rustix = { workspace = true, features = ["fs", "process"] }
 serde = { workspace = true, features = ["derive"] }
 # raw_value: stored trace payloads are written into exports as they are.
 serde_json = { workspace = true, features = ["raw_value"] }
@@ -24,8 +26,9 @@ thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "time", "sync", "signal"] }
 tracing = { workspace = true }
 # object-manager: InterfacesAdded and InterfacesRemoved for task and
-# decision objects (dbus/README.md).
-zbus = { workspace = true, features = ["proxy", "service", "object-manager"] }
+# decision objects (dbus/README.md). p2p: TaskRuntime1 on each agent's
+# channel (ADR-0004).
+zbus = { workspace = true, features = ["proxy", "service", "object-manager", "p2p"] }
 
 [dev-dependencies]
 futures-util = { workspace = true }

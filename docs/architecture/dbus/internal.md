@@ -29,6 +29,16 @@ confirms it with `GetUnitByPIDFD` (ADR-0004).
 
 ## org.atenia.TaskRuntime1 (served by taskd to the agent)
 
+**Implemented so far (T013).** taskd serves `Hello`, `Note` and `Finish`
+(revision 1) on each agent's channel, a socket pair whose other end is the
+agent service's standard input and output. `Hello` comes first and once;
+`tools_json` is `[]` until grants and the toolhost are wired in. `Note` takes
+`note` and `plan` events only, stored with source `agent`. `Finish` takes
+`done` or `failed` and a result that is empty or a JSON object of at most
+1 MiB, once; a task ends `done` only if it was `running`, called
+`Finish("done", ...)` and exited 0. `GetContext`, `ModelCall`, `ToolCall` and
+`WaitDecision` are not served yet (`org.freedesktop.DBus.Error.UnknownMethod`).
+
 ```
 Hello(in u protocol, out a{sv} task)
 ```

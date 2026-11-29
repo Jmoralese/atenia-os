@@ -13,7 +13,11 @@ use zbus::Connection;
 use zbus::connection::AuthMechanism;
 use zbus::fdo::ObjectManager;
 
-use crate::config::Config;
+use atenia_proto::Code;
+use atenia_proto::task::TaskState;
+
+use crate::config::{Config, PlanningLimits};
+use crate::exec::Executor;
 use crate::objects::{DecisionsRoot, TasksRoot};
 use crate::service::Taskd;
 use crate::snapshots;
@@ -103,6 +107,34 @@ fn state_dir(path: &Path) -> Result<(), StartError> {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).map_err(err)
 }
 
+/// Gives `taskd` task execution when the person's user manager is on its
+/// bus, after stopping every task unit left from before (ADR-0004): none has
+/// a channel to this taskd. A task that still had units and was not already
+/// marked by crash recovery becomes `interrupted` too.
+async fn executor(
+    taskd: &Arc<Taskd>,
+    connection: &Connection,
+    planning: PlanningLimits,
+) -> Result<(), StartError> {
+    let Some(exec) = Executor::connect(connection, Arc::downgrade(taskd), planning).await? else {
+        tracing::warn!("no service manager on the bus: tasks are stored but not executed");
+        return Ok(());
+    };
+    for task in exec.reconcile().await? {
+        let interrupted = match taskd.task(&task).await {
+            Ok(r) => r.task.state.can_transition_to(TaskState::Interrupted),
+            Err(_) => false,
+        };
+        if interrupted {
+            let _ = taskd
+                .transition(&task, TaskState::Interrupted, Some(Code::TaskdStopped))
+                .await;
+        }
+    }
+    taskd.set_executor(exec);
+    Ok(())
+}
+
 /// Opens the store, runs crash recovery (ADR-0004), exports every object,
 /// and only then takes the names `org.atenia.Tasks1` and
 /// `org.atenia.Decisions1`, so a client that sees a name sees every object.
@@ -138,7 +170,9 @@ pub async fn start(options: Options) -> Result<Running, StartError> {
     }
     .build()
     .await?;
+    let planning = options.config.planning;
     let taskd = Taskd::new(store, options.config, &connection);
+    executor(&taskd, &connection, planning).await?;
     let objects = connection.object_server();
     objects.at(tasks::ROOT_PATH, ObjectManager).await?;
     objects.at(decisions::ROOT_PATH, ObjectManager).await?;

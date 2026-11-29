@@ -20,7 +20,8 @@
 # images install it.
 
 pkgbase=atenia
-pkgname=(atenia-common atenia-capd atenia-taskd atenia-llm atenia-toolhost atenia-toolhost-testkit)
+# atenia-taskd-testkit holds the stand-in agent of the task-units VM scenario.
+pkgname=(atenia-common atenia-capd atenia-taskd atenia-llm atenia-toolhost atenia-toolhost-testkit atenia-taskd-testkit)
 # The workspace version in /Cargo.toml; tests/packaging/build.test.sh checks
 # that the two agree.
 pkgver=0.0.0
@@ -61,15 +62,14 @@ build() {
     cd atenia-workspace
     # In makepkg's build directory, whatever CARGO_TARGET_DIR the caller has.
     export CARGO_TARGET_DIR="${srcdir}/target"
-    cargo build --frozen --release --workspace --exclude atenia-vmtest --exclude atenia-toolhost-testkit
-    # The test programs: a package of their own that only test images install.
-    cargo build --frozen --release -p atenia-toolhost-testkit
+    cargo build --frozen --release --workspace --exclude atenia-vmtest --exclude atenia-toolhost-testkit --exclude atenia-taskd-testkit
+    cargo build --frozen --release -p atenia-toolhost-testkit -p atenia-taskd-testkit
 }
 
 check() {
     cd atenia-workspace
     export CARGO_TARGET_DIR="${srcdir}/target"
-    cargo test --frozen --release --workspace --exclude atenia-vmtest --exclude atenia-toolhost-testkit
+    cargo test --frozen --release --workspace --exclude atenia-vmtest --exclude atenia-toolhost-testkit --exclude atenia-taskd-testkit
 }
 
 package_atenia-common() {
@@ -108,7 +108,7 @@ package_atenia-capd() {
 }
 
 package_atenia-taskd() {
-    pkgdesc="AtenIA OS task service: task store, lifecycle, Tasks1 and Decisions1 on the session bus (pre-alpha)"
+    pkgdesc="AtenIA OS task service: task store, lifecycle, task units, Tasks1 and Decisions1 on the session bus (pre-alpha)"
     # The user manager that runs the unit is systemd, which every Arch system
     # has (base); a dependency on it would only make namcap ask for it in
     # makedepends. atenia-common carries the NOTICE the binary ships under.
@@ -194,4 +194,11 @@ package_atenia-toolhost-testkit() {
         "${pkgdir}/usr/share/atenia/test/toolhost/toolhost-d.json"
     install -Dm644 data/tools/test/probe.toml "${pkgdir}/usr/share/atenia/test/tools/probe.toml"
     install -Dm644 data/tools/test/probe-net.toml "${pkgdir}/usr/share/atenia/test/tools/probe-net.toml"
+}
+
+package_atenia-taskd-testkit() {
+    pkgdesc="AtenIA OS stand-in agent that tests task units, for test images only (pre-alpha)"
+    depends=(atenia-taskd glibc libgcc)
+    install -Dm755 "${srcdir}/target/release/atenia-test-agent" \
+        "${pkgdir}/usr/lib/atenia/test/atenia-test-agent"
 }

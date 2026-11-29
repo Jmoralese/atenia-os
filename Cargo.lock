@@ -186,6 +186,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "atenia-taskd-testkit"
+version = "0.0.0"
+dependencies = [
+ "io-uring",
+ "nix",
+ "rustix",
+ "serde_json",
+ "tokio",
+ "zbus",
+]
+
+[[package]]
 name = "atenia-toolhost"
 version = "0.0.0"
 dependencies = [
