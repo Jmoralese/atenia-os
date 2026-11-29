@@ -45,12 +45,12 @@ cargo_version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"$/\1
 assert_ne "" "${cargo_version}" "workspace version in Cargo.toml"
 assert_eq "${cargo_version}" "$(pkgbuild_value "${WORKSPACE_PKGBUILD}" '${pkgver}')" "pkgver"
 
-t "the workspace PKGBUILD splits into atenia-common, atenia-capd and atenia-taskd, builds the local checkout, and checks it"
+t "the workspace PKGBUILD splits into atenia-common, atenia-capd, atenia-taskd and atenia-llm, builds the local checkout, and checks it"
 assert_eq "atenia" "$(pkgbuild_value "${WORKSPACE_PKGBUILD}" '${pkgbase}')" "pkgbase"
-assert_eq "atenia-common atenia-capd atenia-taskd" "$(pkgbuild_value "${WORKSPACE_PKGBUILD}" '${pkgname[*]}')" "pkgname"
+assert_eq "atenia-common atenia-capd atenia-taskd atenia-llm" "$(pkgbuild_value "${WORKSPACE_PKGBUILD}" '${pkgname[*]}')" "pkgname"
 assert_eq "atenia-workspace.tar" "$(pkgbuild_value "${WORKSPACE_PKGBUILD}" '${source[*]}')" "source"
 assert_eq "Apache-2.0" "$(pkgbuild_value "${WORKSPACE_PKGBUILD}" '${license[*]}')" "license"
-for fn in prepare build check package_atenia-common package_atenia-capd package_atenia-taskd; do
+for fn in prepare build check package_atenia-common package_atenia-capd package_atenia-taskd package_atenia-llm; do
     grep -q "^${fn}() {" "${WORKSPACE_PKGBUILD}" || fail "the workspace PKGBUILD has no ${fn}()"
 done
 assert_contains "$(cat "${WORKSPACE_PKGBUILD}")" "cargo fetch --locked" "prepare()"
@@ -108,6 +108,52 @@ assert_eq "any" "$(pkgbuild_value "${KEYRING_PKGBUILD}" '${arch[*]}')" "arch"
 assert_eq "atenia-keyring.install" "$(pkgbuild_value "${KEYRING_PKGBUILD}" '${install}')" "install"
 assert_contains "$(cat "${KEYRING_PKGBUILD}")" '"${pkgdir}/usr/share/pacman/keyrings/"' "package()"
 assert_contains "$(pkgbuild_value "${KEYRING_PKGBUILD}" '${pkgdesc}')" "DEVELOPMENT" "pkgdesc"
+
+LLAMA_PKGBUILD="${ARCH_DIR}/llama-cpp/PKGBUILD"
+CUDA_PKGBUILD="${ARCH_DIR}/llama-cpp-cuda/PKGBUILD"
+
+t "llama.cpp is pinned to a release tag whose source tarball has a SHA-256"
+assert_eq "atenia-llama-server atenia-llama-server-vulkan" "$(pkgbuild_value "${LLAMA_PKGBUILD}" '${pkgname[*]}')" "pkgname"
+llama_version="$(pkgbuild_value "${LLAMA_PKGBUILD}" '${pkgver}')"
+[[ "${llama_version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "pkgver '${llama_version}' is not a release version"
+assert_eq "llama.cpp-${llama_version}.tar.gz::https://github.com/ggml-org/llama.cpp/archive/refs/tags/v${llama_version}.tar.gz" \
+    "$(pkgbuild_value "${LLAMA_PKGBUILD}" '${source[0]}')" "source of the tarball"
+[[ "$(pkgbuild_value "${LLAMA_PKGBUILD}" '${sha256sums[0]}')" =~ ^[0-9a-f]{64}$ ]] ||
+    fail "the tarball's checksum is not a SHA-256"
+[[ "$(pkgbuild_value "${LLAMA_PKGBUILD}" '${_commit}')" =~ ^[0-9a-f]{40}$ ]] ||
+    fail "_commit is not a full commit ID"
+assert_eq "MIT" "$(pkgbuild_value "${LLAMA_PKGBUILD}" '${license[*]}')" "license"
+
+t "the CUDA PKGBUILD builds the same release from the same checksum, and both GPU builds ship the same drop-in"
+for expr in '${pkgver}' '${_commit}' '${source[*]}' '${sha256sums[*]}' '${license[*]}'; do
+    assert_eq "$(pkgbuild_value "${LLAMA_PKGBUILD}" "${expr}")" "$(pkgbuild_value "${CUDA_PKGBUILD}" "${expr}")" \
+        "${expr} of atenia-llama-server-cuda"
+done
+cmp -s "${ARCH_DIR}/llama-cpp/atenia-llm-gpu.conf" "${ARCH_DIR}/llama-cpp-cuda/atenia-llm-gpu.conf" ||
+    fail "the two copies of atenia-llm-gpu.conf differ"
+assert_eq "$(sha256sum "${ARCH_DIR}/llama-cpp/atenia-llm-gpu.conf" | cut -d' ' -f1)" \
+    "$(pkgbuild_value "${LLAMA_PKGBUILD}" '${sha256sums[1]}')" "checksum of atenia-llm-gpu.conf"
+assert_contains "$(cat "${CUDA_PKGBUILD}")" "-DGGML_CUDA=ON" "atenia-llama-server-cuda build()"
+assert_contains "$(cat "${LLAMA_PKGBUILD}")" "-DGGML_VULKAN=ON" "atenia-llama-server build()"
+# Each GPU build replaces the CPU build: atenia-llama-server-vulkan in its package
+# function, atenia-llama-server-cuda at the top of its PKGBUILD.
+assert_eq "atenia-llama-server=${llama_version}|atenia-llama-server" \
+    "$(pkgbuild_value "${CUDA_PKGBUILD}" '${provides[*]}|${conflicts[*]}')" "provides and conflicts of atenia-llama-server-cuda"
+vulkan_fn="$(sed -n '/^package_atenia-llama-server-vulkan() {$/,/^}$/p' "${LLAMA_PKGBUILD}")"
+assert_contains "${vulkan_fn}" 'provides=("atenia-llama-server=${pkgver}")' "package_atenia-llama-server-vulkan()"
+assert_contains "${vulkan_fn}" 'conflicts=(atenia-llama-server)' "package_atenia-llama-server-vulkan()"
+assert_contains "${vulkan_fn}" 'atenia-llm.service.d/50-gpu.conf' "package_atenia-llama-server-vulkan()"
+assert_not_contains "$(sed -n '/^package_atenia-llama-server() {$/,/^}$/p' "${LLAMA_PKGBUILD}")" "50-gpu.conf" \
+    "package_atenia-llama-server() (the CPU build keeps the unit closed)"
+
+t "the llama.cpp builds turn off everything that reaches the network, and build the server only"
+for file in "${LLAMA_PKGBUILD}" "${CUDA_PKGBUILD}"; do
+    text="$(cat "${file}")"
+    for option in -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_CONNECT=OFF -DLLAMA_OPENSSL=OFF \
+        -DLLAMA_SUBPROCESS=OFF -DGGML_NATIVE=OFF -DGGML_AVX2=ON -DBUILD_SHARED_LIBS=OFF "--target llama-server"; do
+        assert_contains "${text}" "${option}" "${file#"${ARCH_DIR}/"}"
+    done
+done
 
 t "the PKGBUILDs and the install script pass shellcheck"
 if command -v shellcheck >/dev/null 2>&1; then
@@ -336,7 +382,7 @@ assert_eq 0 "${RUN_STATUS}" "exit status (stderr: ${RUN_ERR})"
 BUILD_OUT="${RUN_OUT}"
 REPO="${FIX}/out/repo"
 KEYS="${FIX}/out/keyring"
-assert_eq "atenia-capd-0.0.0-1-any.pkg.tar.zst|atenia-capd-0.0.0-1-any.pkg.tar.zst.sig|atenia-common-0.0.0-1-any.pkg.tar.zst|atenia-common-0.0.0-1-any.pkg.tar.zst.sig|atenia-keyring-0.0.0-1-any.pkg.tar.zst|atenia-keyring-0.0.0-1-any.pkg.tar.zst.sig|atenia-taskd-0.0.0-1-any.pkg.tar.zst|atenia-taskd-0.0.0-1-any.pkg.tar.zst.sig|atenia.db|atenia.db.sig|atenia.db.tar.gz|atenia.db.tar.gz.sig|atenia.files|atenia.files.sig|atenia.files.tar.gz|atenia.files.tar.gz.sig|" \
+assert_eq "atenia-capd-0.0.0-1-any.pkg.tar.zst|atenia-capd-0.0.0-1-any.pkg.tar.zst.sig|atenia-common-0.0.0-1-any.pkg.tar.zst|atenia-common-0.0.0-1-any.pkg.tar.zst.sig|atenia-keyring-0.0.0-1-any.pkg.tar.zst|atenia-keyring-0.0.0-1-any.pkg.tar.zst.sig|atenia-llama-server-1.1.0-1-any.pkg.tar.zst|atenia-llama-server-1.1.0-1-any.pkg.tar.zst.sig|atenia-llama-server-vulkan-1.1.0-1-any.pkg.tar.zst|atenia-llama-server-vulkan-1.1.0-1-any.pkg.tar.zst.sig|atenia-llm-0.0.0-1-any.pkg.tar.zst|atenia-llm-0.0.0-1-any.pkg.tar.zst.sig|atenia-taskd-0.0.0-1-any.pkg.tar.zst|atenia-taskd-0.0.0-1-any.pkg.tar.zst.sig|atenia.db|atenia.db.sig|atenia.db.tar.gz|atenia.db.tar.gz.sig|atenia.files|atenia.files.sig|atenia.files.tar.gz|atenia.files.tar.gz.sig|" \
     "$(find "${REPO}" -mindepth 1 -printf '%f\n' | LC_ALL=C sort | tr '\n' '|')" "files in out/repo"
 assert_eq "" "$(find "${REPO}" "${KEYS}" -type l)" "symbolic links in out/ (copies, not links)"
 assert_eq "atenia-revoked|atenia-trusted|atenia.gpg|" \
@@ -349,7 +395,7 @@ FPR="$(sed -n 's/^GPGKEY=//p' "${FAKE_LOG}/makepkg.atenia.env")"
 assert_contains "${BUILD_OUT}" "development signing key ${FPR} (destroyed when this build ends)" "stdout"
 
 t "the database lists every package and is signed by the key out/keyring trusts"
-assert_eq "atenia-capd-0.0.0-1|atenia-common-0.0.0-1|atenia-keyring-0.0.0-1|atenia-taskd-0.0.0-1|" \
+assert_eq "atenia-capd-0.0.0-1|atenia-common-0.0.0-1|atenia-keyring-0.0.0-1|atenia-llama-server-1.1.0-1|atenia-llama-server-vulkan-1.1.0-1|atenia-llm-0.0.0-1|atenia-taskd-0.0.0-1|" \
     "$(bsdtar -tf "${REPO}/atenia.db" | sed -n 's|/desc$||p' | sort | tr '\n' '|')" "database entries"
 assert_eq "${FPR}:4:" "$(cat "${KEYS}/atenia-trusted")" "atenia-trusted"
 assert_eq "" "$(cat "${KEYS}/atenia-revoked")" "atenia-revoked"
@@ -436,10 +482,10 @@ assert_eq "" "$(grep -v ' 0/0 ' "${FAKE_LOG}/makepkg.atenia.tar" || true)" "entr
 assert_eq "" "$(grep -v " $(date -u -d "@${EPOCH}" '+%Y-%m-%d %H:%M:%S') " "${FAKE_LOG}/makepkg.atenia.tar" |
     grep -v " $(date -d "@${EPOCH}" '+%Y-%m-%d %H:%M:%S') " || true)" "entries not dated SOURCE_DATE_EPOCH"
 
-t "namcap checks every PKGBUILD and every package"
-assert_eq "${FIX}/packaging/arch/atenia-keyring/PKGBUILD|${FIX}/packaging/arch/atenia/PKGBUILD|" \
+t "namcap checks every PKGBUILD but the optional ones, and every package"
+assert_eq "${FIX}/packaging/arch/atenia-keyring/PKGBUILD|${FIX}/packaging/arch/atenia/PKGBUILD|${FIX}/packaging/arch/llama-cpp/PKGBUILD|" \
     "$(grep '/PKGBUILD$' "${FAKE_LOG}/namcap" | LC_ALL=C sort | tr '\n' '|')" "PKGBUILDs given to namcap"
-assert_eq "atenia-capd-0.0.0-1-any.pkg.tar.zst|atenia-common-0.0.0-1-any.pkg.tar.zst|atenia-keyring-0.0.0-1-any.pkg.tar.zst|atenia-taskd-0.0.0-1-any.pkg.tar.zst|" \
+assert_eq "atenia-capd-0.0.0-1-any.pkg.tar.zst|atenia-common-0.0.0-1-any.pkg.tar.zst|atenia-keyring-0.0.0-1-any.pkg.tar.zst|atenia-llama-server-1.1.0-1-any.pkg.tar.zst|atenia-llama-server-vulkan-1.1.0-1-any.pkg.tar.zst|atenia-llm-0.0.0-1-any.pkg.tar.zst|atenia-taskd-0.0.0-1-any.pkg.tar.zst|" \
     "$(grep '\.pkg\.tar\.zst$' "${FAKE_LOG}/namcap" | sed 's|.*/||' | sort | tr '\n' '|')" \
     "packages given to namcap"
 assert_contains "${BUILD_OUT}" "PKGBUILD: 0 errors, 1 warnings" "stdout (namcap summary)"
@@ -452,6 +498,33 @@ assert_eq 0 "${RUN_STATUS}" "exit status (stderr: ${RUN_ERR})"
 second="$(sed -n 's/^GPGKEY=//p' "${FAKE_LOG}/makepkg.atenia.env")"
 assert_ne "${first}" "${second}" "fingerprint of the second build"
 assert_eq "${second}:4:" "$(cat "${KEYS}/atenia-trusted")" "atenia-trusted after the second build"
+
+t "an optional PKGBUILD is built only when --with names it"
+[[ ! -e "${FAKE_LOG}/makepkg.llama-cpp-cuda.args" ]] || fail "makepkg ran for atenia-llama-server-cuda without --with"
+fresh_dirs
+run env -u SOURCE_DATE_EPOCH -u GNUPGHOME ATENIA_DEV_CONTAINER=1 HOME="${FAKE_HOME}" \
+    TMPDIR="${FAKE_TMP}" SOURCE_DATE_EPOCH="${EPOCH}" FAKE_LOG="${FAKE_LOG}" PATH="${FAKE_BIN}:${PATH}" \
+    bash "${FIX}/scripts/build-packages.sh" --with llama-cpp-cuda
+assert_eq 0 "${RUN_STATUS}" "exit status (stderr: ${RUN_ERR})"
+[[ -e "${FAKE_LOG}/makepkg.llama-cpp-cuda.args" ]] || fail "makepkg did not run for atenia-llama-server-cuda"
+[[ -f "${REPO}/atenia-llama-server-cuda-1.1.0-1-any.pkg.tar.zst" ]] || fail "atenia-llama-server-cuda is not in out/repo"
+assert_contains "$(bsdtar -tf "${REPO}/atenia.db")" "atenia-llama-server-cuda-1.1.0-1/desc" "database entries"
+
+t "--with refuses a directory that is not an optional PKGBUILD"
+for bad in atenia llama-cpp no-such-dir ../atenia; do
+    reset_out
+    fresh_dirs
+    run env -u SOURCE_DATE_EPOCH -u GNUPGHOME ATENIA_DEV_CONTAINER=1 HOME="${FAKE_HOME}" \
+        TMPDIR="${FAKE_TMP}" SOURCE_DATE_EPOCH="${EPOCH}" FAKE_LOG="${FAKE_LOG}" PATH="${FAKE_BIN}:${PATH}" \
+        bash "${FIX}/scripts/build-packages.sh" --with "${bad}"
+    assert_ne 0 "${RUN_STATUS}" "exit status for --with ${bad}"
+    assert_contains "${RUN_ERR}" "not an optional PKGBUILD" "stderr for --with ${bad}"
+    [[ ! -e "${FAKE_LOG}/makepkg.atenia.args" ]] || fail "makepkg ran for --with ${bad}"
+    kept_old_output
+    assert_eq "" "$(home_left)" "files left in HOME for --with ${bad}"
+done
+run bash "${REPO_ROOT}/scripts/build-packages.sh" --with
+assert_eq 2 "${RUN_STATUS}" "exit status of --with without a value"
 
 t "without SOURCE_DATE_EPOCH, the packages get the commit time of HEAD (ADR-0011)"
 GITFIX="${WORK}/git-checkout"

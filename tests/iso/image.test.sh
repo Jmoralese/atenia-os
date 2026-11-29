@@ -261,7 +261,7 @@ for desc in "${local_descs[@]}"; do
     [[ ",${validation}," == *,pgp,* ]] || not_pgp+=" ${desc#var/lib/pacman/local/}(${validation:-none})"
 done
 assert_eq "" "${not_pgp}" "packages not validated by signature"
-for pkg in atenia-common atenia-keyring atenia-capd atenia-taskd; do
+for pkg in atenia-common atenia-keyring atenia-capd atenia-taskd atenia-llm atenia-llama-server; do
     grep -qE "^var/lib/pacman/local/${pkg}-[^/-]+-[^/-]+/desc$" < <(printf '%s\n' "${local_descs[@]}") ||
         fail "${pkg} is not in the image's local database"
 done
@@ -274,6 +274,21 @@ for path in /usr/bin/atenia-taskd /usr/lib/systemd/user/atenia-taskd.service \
 done
 assert_contains "$(root_file usr/lib/systemd/user/atenia-taskd.service)" "Type=notify" \
     "atenia-taskd.service in the image"
+
+# pacman takes a package from the first repository in pacman.conf that has
+# its name, [core] and [extra] before [atenia]: an [atenia] package whose
+# name Arch also uses is silently replaced by Arch's (T016 met it with
+# llama-cpp). Every [atenia] package that is installed must be the version
+# the medium carries.
+t "every installed package of [atenia] is the one the medium carries, not an Arch package of the same name"
+shadowed=""
+for pkg in "${live_packages[@]}"; do
+    nvr="${pkg%-*.pkg.tar.zst}"
+    name="${nvr%-*-*}"
+    installed="$(sed -n "s|^var/lib/pacman/local/\\(${name}-[^/-]*-[^/-]*\\)/desc\$|\\1|p" < <(printf '%s\n' "${local_descs[@]}"))"
+    [[ -z "${installed}" || "${installed}" == "${nvr}" ]] || shadowed+=" ${name}(${installed}, not ${nvr})"
+done
+assert_eq "" "${shadowed}" "[atenia] packages replaced by another repository's"
 
 t "the udev rule that keeps systemd-loop@ off the boot CD-ROM is on the live system"
 assert_contains "$(root_file etc/udev/rules.d/98-atenia-live-no-cdrom-loop.rules)" \

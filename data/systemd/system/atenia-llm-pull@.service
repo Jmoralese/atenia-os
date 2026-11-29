@@ -1,0 +1,62 @@
+# atenia-llm-pull@<model>:<licence>.service: downloads one model of the
+# catalog for atenia-llm (ADR-0007, threat model C55). Pre-alpha.
+#
+# The instance names the model's catalog ID and the licence the person
+# accepts, exactly as the catalog states it, for example
+#   systemctl start atenia-llm-pull@qwen3-1.7b-q8_0:Apache-2.0.service
+# Without the right licence nothing is downloaded. The file goes to
+# /var/lib/atenia-llm/downloads/ and is moved into /var/lib/atenia-llm/models/
+# only with the catalog's size and SHA-256; a failed, wrong or stopped
+# download leaves nothing behind (docs/reference/llm.md).
+#
+# It runs as atenia-llm, like the service, and unlike the service it has the
+# network, without link-local and multicast addresses (no cloud metadata
+# endpoint at 169.254.169.254, for a redirect to reach). Local and private
+# addresses stay reachable for a mirror on the local network ([pull] mirror
+# in llm.toml).
+
+[Unit]
+Description=AtenIA local model: download %i
+Documentation=file:///usr/share/doc/atenia/llm.md
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/atenia/atenia-llm-helper pull %i
+User=atenia-llm
+Group=atenia-llm
+StateDirectory=atenia-llm
+StateDirectoryMode=0700
+UMask=0077
+# Large models take long on slow links.
+TimeoutStartSec=6h
+
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+IPAddressDeny=link-local multicast
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+ProcSubset=pid
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+LimitCORE=0

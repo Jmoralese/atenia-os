@@ -1,0 +1,77 @@
+# Maintainer: Javier Morales <155529581+Jmoralese@users.noreply.github.com>
+#
+# PKGBUILD of llama.cpp's HTTP server with the CUDA backend, for NVIDIA GPUs:
+# the same pinned release and source checksum as packaging/arch/llama-cpp,
+# and the same options, with GGML_CUDA on. See packaging/README.md.
+#
+# OPTIONAL: scripts/build-packages.sh builds it only when asked
+# (scripts/dev.sh packages --with llama-cpp-cuda), because it needs the CUDA
+# toolkit (the cuda package, several GB), which the dev container does not
+# install. It has not been built or run by the project yet; the CPU and
+# Vulkan builds are the tested ones.
+#
+# The GPU architectures are CMake's default for the toolkit
+# (CMAKE_CUDA_ARCHITECTURES unset lets ggml choose its list).
+
+pkgname=atenia-llama-server-cuda
+pkgver=1.1.0
+pkgrel=1
+_commit=074f1f3f730c1d17f34645d62c1859c74bedbdd8
+pkgdesc="llama.cpp HTTP server (llama-server), CUDA build for NVIDIA GPUs"
+arch=(x86_64)
+url="https://github.com/ggml-org/llama.cpp"
+license=(MIT)
+depends=(cuda gcc-libs glibc)
+optdepends=('nvidia-utils: the NVIDIA driver; atenia-llm-helper reads the GPU memory with nvidia-smi')
+makedepends=(cmake cuda)
+provides=("atenia-llama-server=${pkgver}")
+conflicts=(atenia-llama-server)
+options=(!lto !debug)
+source=("llama.cpp-${pkgver}.tar.gz::https://github.com/ggml-org/llama.cpp/archive/refs/tags/v${pkgver}.tar.gz"
+        atenia-llm-gpu.conf)
+sha256sums=('370603b8d973f4c02cd68ff2b815859c0f71878a57075cf2758015ceb7fc7990'
+            '63afcfff69357cf368719c6e0bec49b4bbe6548d3f9239f915f09a11457038aa')
+
+build() {
+    # The cuda package installs nvcc under /opt/cuda.
+    export PATH="/opt/cuda/bin:${PATH}"
+    cmake -S "llama.cpp-${pkgver}" -B build \
+        -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_INSTALL_PREFIX=/usr \
+        -DBUILD_SHARED_LIBS=OFF \
+        -DGGML_NATIVE=OFF \
+        -DGGML_SSE42=ON -DGGML_AVX=ON -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_BMI2=ON \
+        -DGGML_CCACHE=OFF \
+        -DGGML_CUDA=ON \
+        -DLLAMA_BUILD_IS_DEV=OFF \
+        -DLLAMA_BUILD_NUMBER=0 \
+        -DLLAMA_BUILD_COMMIT="${_commit:0:7}" \
+        -DLLAMA_BUILD_TESTS=OFF \
+        -DLLAMA_BUILD_EXAMPLES=OFF \
+        -DLLAMA_BUILD_APP=OFF \
+        -DLLAMA_BUILD_TOOLS=ON \
+        -DLLAMA_BUILD_SERVER=ON \
+        -DLLAMA_BUILD_UI=OFF \
+        -DLLAMA_USE_PREBUILT_UI=OFF \
+        -DLLAMA_CONNECT=OFF \
+        -DLLAMA_OPENSSL=OFF \
+        -DLLAMA_SUBPROCESS=OFF \
+        -DLLAMA_LLGUIDANCE=OFF
+    cmake --build build --target llama-server --parallel "$(nproc)"
+}
+
+check() {
+    # Without a GPU the CUDA runtime reports no device, and the server still
+    # prints its version.
+    build/bin/llama-server --version 2>&1 | grep -F "${_commit:0:7}"
+}
+
+package() {
+    install -Dm755 build/bin/llama-server "${pkgdir}/usr/lib/atenia/llama-server"
+    install -Dm644 "llama.cpp-${pkgver}/LICENSE" "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+    cp -r --no-preserve=ownership "llama.cpp-${pkgver}/licenses" \
+        "${pkgdir}/usr/share/licenses/${pkgname}/third-party"
+    chmod -R u=rwX,go=rX "${pkgdir}/usr/share/licenses/${pkgname}/third-party"
+    install -Dm644 "${srcdir}/atenia-llm-gpu.conf" \
+        "${pkgdir}/usr/lib/systemd/system/atenia-llm.service.d/50-gpu.conf"
+}

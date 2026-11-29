@@ -1,0 +1,347 @@
+# atenia-llm on the live ISO (T016), CPU build: the smallest model of the
+# catalog is pulled from a mirror the harness serves, a wrong checksum leaves
+# nothing behind, a pull over HTTPS from local servers trusts the system CA
+# store and follows a redirect to another host, the service answers a completion on a socket only the group
+# atenia-llm reaches, and the endpoints that show or change server-wide
+# state are refused (threat model ADV-SUP-02, ADV-LOC-03, ADV-LOC-04). Run it
+# with
+#   scripts/dev.sh vm tests/vm/scenarios/llm.toml
+# after scripts/dev.sh packages and scripts/dev.sh iso. See tests/vm/README.md.
+#
+# The model file (386 MB) is downloaded by the harness on the host, from its
+# catalog URL, checked against the catalog's SHA-256 (the entry below must
+# equal the catalog's; crates/atenia-models/tests/shipped.rs checks that) and
+# served to the guest at http://10.0.2.100/. It is never in the repository or
+# the image. The guest's pulls still verify it themselves.
+#
+# Two test accounts: member (in atenia-llm) and outsider (not in it).
+schema = 1
+name = "llm"
+description = "atenia-llm pulls a verified model, answers a completion on a group-only socket, and refuses slot, metrics and property endpoints."
+
+[vm]
+image = "out/atenia-*.iso"
+firmware = "uefi"
+memory_mib = 2048
+cpus = 2
+
+[[vm.serve]]
+name = "smollm2-360m-instruct-q8_0.gguf"
+url = "https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF/resolve/593b5a2e04c8f3e4ee880263f93e0bd2901ad47f/smollm2-360m-instruct-q8_0.gguf"
+sha256 = "48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201"
+
+[[step]]
+name = "reach login"
+wait_for = "login:"
+timeout_s = 180
+
+[[step]]
+name = "boot finished"
+run = "systemctl is-system-running --wait"
+expect_stdout = "^running$"
+timeout_s = 180
+
+# Arch's own llama-cpp (and its ggml) must not be what got installed: a
+# package name that [extra] also has is taken from [extra].
+[[step]]
+name = "atenia-llm and the CPU build of llama.cpp are installed, the service is not enabled"
+run = '''systemctl is-enabled atenia-llm.service; getent passwd atenia-llm | cut -d: -f1,7; test -e /usr/lib/systemd/system/atenia-llm.service.d && echo gpu-drop-in || echo no-gpu-drop-in; pacman -Q atenia-llama-server; pacman -Qq llama-cpp ggml 2>/dev/null | wc -l; /usr/lib/atenia/llama-server --version 2>&1 | grep -o '074f1f3' | head -1'''
+expect_stdout = '^disabled\natenia-llm:/[a-z/]*nologin\nno-gpu-drop-in\natenia-llama-server 1\.1\.0-1\n0\n074f1f3$'
+
+[[step]]
+name = "the guest is below the minimum tier"
+run = "/usr/lib/atenia/atenia-llm-helper tier"
+expect_stdout = '(?m)^tier: below minimum$'
+
+[[step]]
+name = "the tier as JSON"
+run = "/usr/lib/atenia/atenia-llm-helper tier --json | grep -o '\"tier\": *[a-z\"]*'"
+expect_stdout = '^"tier": null$'
+
+# The live system's writable layer is a 256 MiB tmpfs; the model needs more.
+[[step]]
+name = "room for the model"
+run = "mount -o remount,size=1536M /run/archiso/cowspace && df -m --output=size /run/archiso/cowspace | tail -1 | tr -d ' '"
+expect_stdout = '^1536$'
+
+[[step]]
+name = "test accounts and the mirror"
+run = '''set -e
+useradd -m -u 1001 member; usermod -aG atenia-llm member
+useradd -m -u 1002 outsider
+install -d -m 0755 /etc/atenia /etc/atenia/models
+printf '[pull]\nmirror = "http://10.0.2.100"\n' >/etc/atenia/llm.toml
+id -nG member; id -nG outsider'''
+expect_stdout = '^member atenia-llm\noutsider$'
+
+[[step]]
+name = "a download that does not name the model's licence is refused before any byte"
+run = '''systemctl start atenia-llm-pull@smollm2-360m-instruct-q8_0:MIT.service; echo "exit $?"; journalctl -u atenia-llm-pull@smollm2-360m-instruct-q8_0:MIT.service -o verbose --no-pager | grep -o 'accept it by naming it: atenia-llm-pull@smollm2-360m-instruct-q8_0:Apache-2.0.service' | head -1; ls -A /var/lib/atenia-llm'''
+expect_stdout = '^exit [1-9][0-9]*\naccept it by naming it: atenia-llm-pull@smollm2-360m-instruct-q8_0:Apache-2.0\.service$'
+timeout_s = 60
+
+# ADV-SUP-02: the administrator's catalog layer changes the model's SHA-256,
+# so the file the mirror sends no longer matches.
+[[step]]
+name = "a wrong checksum aborts the download and leaves no partial model in place"
+run = '''printf '[model."smollm2-360m-instruct-q8_0"]\nsha256 = "%s"\n' 0000000000000000000000000000000000000000000000000000000000000000 >/etc/atenia/models/catalog.toml
+systemctl start atenia-llm-pull@smollm2-360m-instruct-q8_0:Apache-2.0.service; echo "exit $?"
+journalctl -u atenia-llm-pull@smollm2-360m-instruct-q8_0:Apache-2.0.service -o verbose --no-pager | grep -o 'SHA-256 is [0-9a-f]*, the catalog says [0-9a-f]*' | head -1
+echo "models: $(ls -A /var/lib/atenia-llm/models | paste -sd' ')"
+echo "downloads: $(ls -A /var/lib/atenia-llm/downloads | paste -sd' ')"'''
+expect_stdout = '^exit [1-9][0-9]*\nSHA-256 is 48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201, the catalog says 0{64}\nmodels: \ndownloads: smollm2-360m-instruct-q8_0\.lock$'
+timeout_s = 900
+
+# ADV-SUP-02, interrupted (tester): the administrator's wrong digest is
+# still in place, so this pull can never succeed, whatever the timing; it is
+# stopped once the partial file has data, and must leave nothing behind and
+# say it was stopped. "partial seen: no" means the download ended before the
+# stop, and the step fails rather than pass without testing the interruption.
+[[step]]
+name = "a download stopped half-way leaves no partial model in place"
+run = '''u=atenia-llm-pull@smollm2-360m-instruct-q8_0:Apache-2.0.service
+p=/var/lib/atenia-llm/downloads/smollm2-360m-instruct-q8_0.gguf.partial
+systemctl reset-failed "$u"; systemctl start --no-block "$u"
+seen=no
+for _ in $(seq 600); do test "$(stat -c %s "$p" 2>/dev/null || echo 0)" -gt 0 && { seen=yes; break; }; sleep 0.1; done
+echo "partial seen: $seen"
+test "$seen" = yes && stat -c '%a %U:%G' "$p"
+ls -A /var/lib/atenia-llm/models | wc -l
+systemctl stop "$u"; echo "after stop: $(systemctl show -p ActiveState --value "$u")"
+journalctl -u "$u" -o verbose --no-pager | grep -c 'ERROR=stopped by SIGTERM; the partial download was removed'
+echo "models: $(ls -A /var/lib/atenia-llm/models | paste -sd' ')"
+echo "downloads: $(ls -A /var/lib/atenia-llm/downloads | paste -sd' ')"'''
+expect_stdout = '^partial seen: yes\n600 atenia-llm:atenia-llm\n0\nafter stop: (failed|inactive)\n1\nmodels: \ndownloads: smollm2-360m-instruct-q8_0\.lock$'
+timeout_s = 120
+
+[[step]]
+name = "with the catalog's checksum the model is pulled into place, private to atenia-llm"
+run = '''rm /etc/atenia/models/catalog.toml; systemctl reset-failed
+systemctl start atenia-llm-pull@smollm2-360m-instruct-q8_0:Apache-2.0.service; echo "exit $?"
+cd /var/lib/atenia-llm
+stat -c '%n %a %U:%G' . models downloads
+stat -c '%n %a %U:%G %s' models/smollm2-360m-instruct-q8_0.gguf
+sha256sum models/smollm2-360m-instruct-q8_0.gguf | cut -d' ' -f1
+echo "downloads: $(ls -A downloads | paste -sd' ')"'''
+expect_stdout = '^exit 0\n\. 700 atenia-llm:atenia-llm\nmodels 700 atenia-llm:atenia-llm\ndownloads 700 atenia-llm:atenia-llm\nmodels/smollm2-360m-instruct-q8_0\.gguf 600 atenia-llm:atenia-llm 386404992\n48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201\ndownloads: smollm2-360m-instruct-q8_0\.lock$'
+timeout_s = 900
+
+# Without a mirror the unit fetches the catalog URL over HTTPS. Two local
+# TLS servers stand in for Hugging Face and its CDN: models.atenia.test
+# answers 302 to cdn.atenia.test, each with a certificate for its own name
+# only, from a CA made here. The names resolve through the guest's NSS from
+# /etc/hosts (the step records whether systemd-resolved is the resolver);
+# no DNS server on a network is asked.
+[[step]]
+name = "a test CA and two local TLS servers, an origin that redirects and a CDN"
+run = '''set -e
+d=/root/https; install -d -m 0700 "$d" "$d/origin/resolve/c0ffee" "$d/cdn"; cd "$d"
+printf '[req]\ndistinguished_name = dn\nprompt = no\nx509_extensions = ca\n[dn]\nCN = AtenIA VM test CA\n[ca]\nbasicConstraints = critical,CA:TRUE\nkeyUsage = critical,keyCertSign,cRLSign\nsubjectKeyIdentifier = hash\n' >ca.cnf
+k='-newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes'
+openssl req -x509 -config ca.cnf $k -days 2 -keyout ca.key -out ca.pem 2>/dev/null
+for n in models cdn; do
+  openssl req -new $k -subj "/CN=$n.atenia.test" -keyout $n.key -out $n.csr 2>/dev/null
+  printf 'subjectAltName = DNS:%s.atenia.test\nextendedKeyUsage = serverAuth\nbasicConstraints = CA:FALSE\n' $n >$n.ext
+  openssl x509 -req -in $n.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 -extfile $n.ext -out $n.pem 2>/dev/null
+done
+printf '127.0.0.2 models.atenia.test\n127.0.0.3 cdn.atenia.test\n' >>/etc/hosts
+head -c 1048576 /dev/urandom >probe.bin; sha256sum probe.bin | cut -d' ' -f1 >probe.sha256
+printf 'HTTP/1.1 302 Found\r\nLocation: https://cdn.atenia.test:8444/probe.gguf\r\nContent-Length: 0\r\n\r\n' >origin/resolve/c0ffee/probe.gguf
+{ printf 'HTTP/1.1 200 OK\r\nContent-Length: 1048576\r\n\r\n'; cat probe.bin; } >cdn/probe.gguf
+systemd-run -q -u https-origin -p WorkingDirectory=$d/origin openssl s_server -quiet -HTTP -accept 8443 -cert $d/models.pem -key $d/models.key
+systemd-run -q -u https-cdn -p WorkingDirectory=$d/cdn openssl s_server -quiet -HTTP -accept 8444 -cert $d/cdn.pem -key $d/cdn.key
+for _ in $(seq 50); do test "$(ss -Hltn 'sport = :8443 or sport = :8444' | wc -l)" = 2 && break; sleep 0.1; done
+echo "listening: $(ss -Hltn 'sport = :8443 or sport = :8444' | wc -l)"
+echo "resolver: $(systemctl is-active systemd-resolved || true)"
+getent hosts models.atenia.test cdn.atenia.test | tr -s ' ' '''
+expect_stdout = '^listening: 2\nresolver: [a-z]+\n127\.0\.0\.2 models\.atenia\.test\n127\.0\.0\.3 cdn\.atenia\.test$'
+timeout_s = 60
+
+# The administrator's catalog layer adds a 1 MiB model "https-probe" whose
+# URL is the origin's, and llm.toml names no mirror.
+[[step]]
+name = "over HTTPS, a server the system CA store does not trust is refused"
+run = '''printf '[model.https-probe]\nname = "HTTPS probe"\npublisher = "AtenIA VM test"\ntiers = ["minimum"]\nlicence = "Apache-2.0"\nlicence_url = "https://models.atenia.test:8443/LICENSE"\nurl = "https://models.atenia.test:8443/resolve/c0ffee/probe.gguf"\nfile = "https-probe.gguf"\nsize = 1048576\nsha256 = "%s"\n' "$(cat /root/https/probe.sha256)" >/etc/atenia/models/catalog.toml
+: >/etc/atenia/llm.toml
+u=atenia-llm-pull@https-probe:Apache-2.0.service
+systemctl start "$u"; echo "exit $?"
+journalctl -u "$u" -o verbose --no-pager | grep -o 'ERROR=.*invalid peer certificate: UnknownIssuer' | sed 's/^ERROR=.*: invalid/invalid/' | head -1
+echo "models: $(ls -A /var/lib/atenia-llm/models | paste -sd' ')"
+echo "downloads: $(ls -A /var/lib/atenia-llm/downloads | paste -sd' ')"'''
+expect_stdout = '^exit [1-9][0-9]*\ninvalid peer certificate: UnknownIssuer\nmodels: smollm2-360m-instruct-q8_0\.gguf\ndownloads: https-probe\.lock smollm2-360m-instruct-q8_0\.lock$'
+timeout_s = 120
+
+# The same pull once the test CA is an anchor of the system store
+# (update-ca-trust, as an administrator adds one): the unit follows the
+# redirect to the CDN host and verifies the file. Everything the HTTPS
+# steps added is then removed.
+[[step]]
+name = "over HTTPS, with the CA in the system store, the pull follows the redirect to another host and is verified"
+run = '''set -e
+d=/root/https; u=atenia-llm-pull@https-probe:Apache-2.0.service
+install -m 0644 $d/ca.pem /etc/ca-certificates/trust-source/anchors/atenia-vm-test.crt
+update-ca-trust
+systemctl reset-failed "$u"
+set +e; systemctl start "$u"; echo "exit $?"; set -e
+journalctl -u "$u" -o verbose --no-pager | grep -o 'FROM=.*' | tail -1
+f=/var/lib/atenia-llm/models/https-probe.gguf
+stat -c '%a %U:%G %s' $f
+test "$(sha256sum $f | cut -d' ' -f1)" = "$(cat $d/probe.sha256)" && echo "sha256 matches"
+systemctl stop https-origin https-cdn
+rm -f $f /var/lib/atenia-llm/downloads/https-probe.lock /etc/atenia/models/catalog.toml /etc/ca-certificates/trust-source/anchors/atenia-vm-test.crt
+update-ca-trust
+sed -i '/^127\.0\.0\.[23] [a-z]*\.atenia\.test$/d' /etc/hosts
+rm -rf $d
+echo "models: $(ls -A /var/lib/atenia-llm/models | paste -sd' ')"'''
+expect_stdout = '^exit 0\nFROM=https://cdn\.atenia\.test:8444/probe\.gguf\n600 atenia-llm:atenia-llm 1048576\nsha256 matches\nmodels: smollm2-360m-instruct-q8_0\.gguf$'
+timeout_s = 120
+
+[[step]]
+name = "the service starts with the selected model on a group-only socket"
+run = '''printf 'model = "smollm2-360m-instruct-q8_0"\n\n[pull]\nmirror = "http://10.0.2.100"\n' >/etc/atenia/llm.toml
+systemctl start atenia-llm.service
+for _ in $(seq 240); do curl -s --unix-socket /run/atenia-llm/llm.sock http://localhost/health 2>/dev/null | grep -q '"ok"' && break; sleep 0.5; done
+systemctl is-active atenia-llm.service
+stat -c '%n %a %U:%G %F' /run/atenia-llm /run/atenia-llm/llm.sock'''
+expect_stdout = '^active\n/run/atenia-llm 750 atenia-llm:atenia-llm directory\n/run/atenia-llm/llm\.sock 660 atenia-llm:atenia-llm socket$'
+timeout_s = 180
+
+# ADV-LOC-03.
+[[step]]
+name = "a user outside atenia-llm cannot connect"
+run = '''runuser -u outsider -- curl -s --unix-socket /run/atenia-llm/llm.sock http://localhost/health; echo "exit $?"; runuser -u outsider -- ls /run/atenia-llm 2>&1 | grep -o 'Permission denied' | head -1'''
+expect_stdout = '^exit 7\nPermission denied$'
+
+[[step]]
+name = "a member gets a completion"
+run = '''runuser -u member -- curl -s --unix-socket /run/atenia-llm/llm.sock http://localhost/v1/chat/completions -H 'Content-Type: application/json' -d '{"messages":[{"role":"user","content":"Say hello in one word."}],"max_tokens":16,"temperature":0}' >/tmp/completion.json; echo "exit $?"
+grep -o '"model":"[^"]*"' /tmp/completion.json
+grep -o '"finish_reason":"[a-z]*"' /tmp/completion.json
+sed -n 's/.*"content":"\([^"]*\)".*/\1/p' /tmp/completion.json | grep -c '[[:alnum:]]' '''
+expect_stdout = '^exit 0\n"model":"smollm2-360m-instruct-q8_0"\n"finish_reason":"(stop|length)"\n1$'
+timeout_s = 120
+
+# ADV-LOC-04: while member's request with a unique marker runs, outsider is
+# added to the group as a second member and asks every endpoint that could
+# show it.
+[[step]]
+name = "another member sees neither the running prompt nor its output"
+run = '''usermod -aG atenia-llm outsider
+q() { runuser -u outsider -- curl -s --unix-socket /run/atenia-llm/llm.sock "$@"; }
+runuser -u member -- curl -s --unix-socket /run/atenia-llm/llm.sock http://localhost/v1/chat/completions -H 'Content-Type: application/json' -d '{"messages":[{"role":"user","content":"MARKER-5c1e9a7d tell a long story about a lighthouse."}],"max_tokens":256,"temperature":0}' >/tmp/marker.json &
+sleep 1
+q -o /tmp/slots -w 'slots %{http_code}\n' http://localhost/slots
+q -o /tmp/metrics -w 'metrics %{http_code}\n' http://localhost/metrics
+q -o /tmp/setprops -w 'set-props %{http_code}\n' -X POST -H 'Content-Type: application/json' -d '{"n_ctx":1}' http://localhost/props
+q -o /tmp/save -w 'slot-save %{http_code}\n' -X POST -H 'Content-Type: application/json' -d '{"filename":"x.bin"}' 'http://localhost/slots/0?action=save'
+q -o /tmp/props -w 'props %{http_code}\n' http://localhost/props
+test -s /tmp/marker.json && echo "request finished early" || echo "request still running"
+wait
+out=$(sed -n 's/.*"content":"\([^"]*\)".*/\1/p' /tmp/marker.json | cut -c1-24)
+test -n "$out" && echo "output: yes" || echo "output: none"
+cat /tmp/slots /tmp/metrics /tmp/setprops /tmp/save /tmp/props >/tmp/seen
+echo "marker seen: $(grep -c MARKER-5c1e9a7d /tmp/seen)"
+echo "output seen: $(grep -cF -- "$out" /tmp/seen)"'''
+expect_stdout = '^slots 501\nmetrics 501\nset-props 501\nslot-save 501\nprops 200\nrequest still running\noutput: yes\nmarker seen: 0\noutput seen: 0$'
+timeout_s = 180
+
+[[step]]
+name = "the journal holds no prompt"
+run = "journalctl -u atenia-llm.service -o verbose --no-pager | grep -c MARKER-5c1e9a7d"
+expect_stdout = '^0$'
+expect_exit = 1
+
+# R18, issue #36: by default no request reuses another's cached prompt, but
+# a client can ask for it in its own request, and timings.cache_n then says
+# how many leading tokens the slot shared with the previous request. This
+# step records that residual; if llama.cpp ever stops honouring the request
+# field, it fails, and the threat model and docs/reference/llm.md change.
+[[step]]
+name = "cached-prompt reuse is off by default and a request can still opt in (R18)"
+run = '''ask() { runuser -u outsider -- curl -s --unix-socket /run/atenia-llm/llm.sock http://localhost/completion -H 'Content-Type: application/json' -d "$1" | grep -o '"cache_n":[0-9]*'; }
+ask '{"prompt":"MARKER-5c1e9a7d tell a long story about a lighthouse.","n_predict":1}'
+ask '{"prompt":"MARKER-5c1e9a7d tell a long story about a lighthouse.","n_predict":1}'
+ask '{"prompt":"MARKER-5c1e9a7d tell a long story about a lighthouse.","n_predict":1,"cache_prompt":true,"id_slot":0}' | sed 's/"cache_n":[1-9][0-9]*/"cache_n":reused/' '''
+expect_stdout = '^"cache_n":0\n"cache_n":0\n"cache_n":reused$'
+timeout_s = 60
+
+# R18 across accounts, as issue #36 asks (tester): the step above has one
+# account reuse its own prompt. Here member sends a prompt with the server's
+# defaults and outsider, a second group member, guesses how it began. The
+# server has one slot (parallel = 1), so every request uses the slot member
+# just filled. With the defaults the right guess shares nothing; asking for
+# reuse, the right guess shares more leading tokens than a wrong one, which
+# is the prefix disclosure R18 accepts until a filtering proxy exists (G5).
+[[step]]
+name = "a second member learns how another's prompt began only by asking for reuse (R18, #36)"
+run = '''c() { runuser -u "$1" -- curl -s --unix-socket /run/atenia-llm/llm.sock http://localhost/completion -H 'Content-Type: application/json' -d "$2" | grep -o '"cache_n":[0-9]*' | cut -d: -f2; }
+a() { c member '{"prompt":"SECRET-3f2a notes of the harbour meeting on the third floor","n_predict":1}' >/dev/null; }
+o=',"cache_prompt":true,"id_slot":0'
+a; off=$(c outsider '{"prompt":"SECRET-3f2a notes of the harbour","n_predict":1}')
+a; right=$(c outsider "{\"prompt\":\"SECRET-3f2a notes of the harbour\",\"n_predict\":1$o}")
+a; wrong=$(c outsider "{\"prompt\":\"PUBLIC-9d71 list of the garden\",\"n_predict\":1$o}")
+echo "right guess, defaults: $off"
+test "$right" -gt "$wrong" && echo "right guess with reuse shares more: yes" || echo "right guess with reuse shares more: no ($right vs $wrong)"'''
+expect_stdout = '^right guess, defaults: 0\nright guess with reuse shares more: yes$'
+timeout_s = 60
+
+[[step]]
+name = "the server is llama-server with the fixed options, a clean environment and no network"
+run = '''pid=$(systemctl show -p MainPID --value atenia-llm.service)
+cat /proc/$pid/comm
+tr '\0' '\n' </proc/$pid/cmdline | grep -xE -- '--no-slots|--no-cache-prompt|--offline|--host' | paste -sd' '
+tr '\0' '\n' </proc/$pid/cmdline | grep -cxE -- '--slots|--metrics|--props|--slot-save-path|--tools|--agent|--api-key|--port'
+tr '\0' '\n' </proc/$pid/environ | cut -d= -f1 | sort | paste -sd' '
+test "$(readlink /proc/$pid/ns/net)" != "$(readlink /proc/1/ns/net)" && echo "own network namespace"
+nsenter -t $pid -n ip -o link | awk '{print $2}' | paste -sd' '
+nsenter -t $pid -n ss -Htuan | wc -l'''
+expect_stdout = '^llama-server\n--host --no-slots --no-cache-prompt --offline\n0\nHOME LANG PATH XDG_CACHE_HOME XDG_CONFIG_HOME\nown network namespace\nlo:\n0$'
+expect_exit = 0
+
+# An active local session, as polkit counts it, is one on a seat: polkit
+# treats a session without a seat (machinectl shell, ssh, runuser) as not
+# local. vt <user> <command...> runs the command in a PAM login session on
+# tty8 of seat0 (beyond the six VTs logind starts a getty on, so nothing
+# else takes the terminal), which chvt makes the foreground VT, so the
+# session is local and active. For member, the polkit rule lets the pull
+# start; the model is already in place, so the helper verifies it and
+# downloads nothing.
+[[step]]
+name = "a member in an active local session starts a download without a password"
+run = '''vt() { local who=$1; shift; systemd-run -q --wait --collect -p PAMName=login -p TTYPath=/dev/tty8 -p StandardInput=tty -p StandardOutput=journal -p StandardError=journal -p User="$who" "$@"; }
+u=atenia-llm-pull@smollm2-360m-instruct-q8_0:Apache-2.0.service
+chvt 8
+n=$(journalctl -u "$u" -o cat --no-pager | grep -c 'already present and verified')
+vt member /usr/bin/systemctl start --no-ask-password "$u"; echo "exit $?"
+echo "verified again: $(( $(journalctl -u "$u" -o cat --no-pager | grep -c 'already present and verified') - n ))"'''
+expect_stdout = '^exit 0\nverified again: 1$'
+timeout_s = 60
+
+[[step]]
+name = "a download needs an administrator for a non-member, or outside an active local session"
+run = '''vt() { local who=$1; shift; systemd-run -q --wait --collect -p PAMName=login -p TTYPath=/dev/tty8 -p StandardInput=tty -p StandardOutput=journal -p StandardError=journal -p User="$who" "$@"; }
+u=atenia-llm-pull@qwen3-0.6b-q8_0:Apache-2.0.service
+gpasswd -d outsider atenia-llm >/dev/null
+vt outsider /usr/bin/systemctl start --no-ask-password "$u" 2>/dev/null; echo "outsider on the VT: exit $?"
+runuser -u member -- systemctl start --no-ask-password "$u" 2>&1 | grep -o 'requires interactive authentication'
+echo "$(systemctl show -p ActiveState --value "$u") $(systemctl show -p Result --value "$u")"
+ls -A /var/lib/atenia-llm/models'''
+expect_stdout = '^outsider on the VT: exit [1-9][0-9]*\nrequires interactive authentication\ninactive success\nsmollm2-360m-instruct-q8_0\.gguf$'
+timeout_s = 60
+
+# Recorded for the pull request.
+[[step]]
+name = "systemd-analyze security"
+run = "systemd-analyze security --no-pager atenia-llm.service atenia-llm-pull@x:y.service"
+expect_stdout = '(?s)Overall exposure level for atenia-llm\.service: \d+\.\d.*Overall exposure level for atenia-llm-pull@x:y\.service: \d+\.\d'
+
+[[step]]
+name = "the service stops cleanly"
+run = "systemctl stop atenia-llm.service; systemctl is-active atenia-llm.service; test -e /run/atenia-llm/llm.sock && echo socket-left || echo socket-gone"
+expect_stdout = '^inactive\nsocket-gone$'
+expect_exit = 0
+
+[[step]]
+name = "no failed units"
+run = "systemctl list-units --failed --no-legend --plain"
+expect_stdout = "^$"

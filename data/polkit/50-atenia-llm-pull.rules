@@ -1,0 +1,23 @@
+// Lets a member of the group atenia-llm, in an active local session, start a
+// download of a catalog model (atenia-llm-pull@<model>:<licence>.service)
+// without administrator authentication (ADR-0007). Installed as
+// /usr/share/polkit-1/rules.d/50-atenia-llm-pull.rules by atenia-llm.
+//
+// Only "start" is granted, only for units named as the catalog's model IDs
+// and SPDX licences can be; the helper still refuses a model the catalog does
+// not list or a licence other than the model's. Stopping a download, or any
+// other unit, keeps systemd's default (administrator authentication).
+polkit.addRule(function (action, subject) {
+    if (action.id !== "org.freedesktop.systemd1.manage-units") {
+        return polkit.Result.NOT_HANDLED;
+    }
+    var unit = action.lookup("unit");
+    var verb = action.lookup("verb");
+    if (verb === "start" &&
+        typeof unit === "string" &&
+        /^atenia-llm-pull@[a-z0-9][a-z0-9._-]{0,63}:[A-Za-z0-9.-]{1,64}\.service$/.test(unit) &&
+        subject.local && subject.active && subject.isInGroup("atenia-llm")) {
+        return polkit.Result.YES;
+    }
+    return polkit.Result.NOT_HANDLED;
+});

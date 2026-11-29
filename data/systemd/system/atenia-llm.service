@@ -1,0 +1,77 @@
+# atenia-llm, the local model of AtenIA OS (ADR-0007). Pre-alpha.
+#
+# llama.cpp's llama-server (package atenia-llama-server or one of its GPU builds),
+# started by atenia-llm-helper, which picks the model from
+# /usr/share/atenia/models/catalog.toml and /etc/atenia/llm.toml and runs the
+# server with a fixed set of options (docs/reference/llm.md): only the UNIX
+# socket /run/atenia-llm/llm.sock, no slot or metrics endpoint, no POST
+# /props, no slot cache files, no web UI, no tools, no agent mode, no prompt
+# cache shared between requests by default (threat model C53, C54).
+#
+# It runs as the static system user atenia-llm (sysusers.d/atenia-llm.conf)
+# with no network at all (PrivateNetwork=yes). The socket is reachable by
+# the group atenia-llm only: the runtime directory is 0750 and UMask=0117
+# makes the socket 0660, because llama-server creates it with the umask and
+# changes no mode. The state directory, which holds the models, is 0700.
+#
+# The unit is written for the CPU build. The GPU builds ship the drop-in
+# atenia-llm.service.d/50-gpu.conf, which opens the GPU's device nodes.
+
+[Unit]
+Description=AtenIA local model (llama.cpp server)
+Documentation=file:///usr/share/doc/atenia/llm.md
+# Nothing to serve before a model is pulled: the unit is skipped, not failed.
+ConditionDirectoryNotEmpty=/var/lib/atenia-llm/models
+
+[Service]
+Type=exec
+ExecStart=/usr/lib/atenia/atenia-llm-helper launch
+User=atenia-llm
+Group=atenia-llm
+RuntimeDirectory=atenia-llm
+RuntimeDirectoryMode=0750
+StateDirectory=atenia-llm
+StateDirectoryMode=0700
+UMask=0117
+Restart=on-failure
+RestartSec=5s
+# llama-server reads /etc/llama.cpp/config.ini and
+# $XDG_CONFIG_HOME/llama.cpp/config.ini before its arguments, and every
+# LLAMA_ARG_* variable. The first is hidden here; the helper starts the
+# server with an environment of its own, in which XDG_CONFIG_HOME names a
+# directory that cannot exist (the file system is read-only), and with no
+# LLAMA_* variable, so the server's options are only the ones it passes.
+InaccessiblePaths=-/etc/llama.cpp
+
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+IPAddressDeny=any
+RestrictAddressFamilies=AF_UNIX
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RemoveIPC=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+# Prompts are in its memory.
+LimitCORE=0
+
+[Install]
+WantedBy=multi-user.target

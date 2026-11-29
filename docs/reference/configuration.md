@@ -145,6 +145,15 @@ and stores it with `systemd-creds --user encrypt` in
 `$XDG_CONFIG_HOME/atenia/credentials/<provider-id>.cred` (mode `0600`);
 routerd decrypts it with `systemd-creds --user decrypt` for each call.
 
+## atenia-llm
+
+The local model (ADR-0007) reads two system layers and no user layer:
+`llm.toml` (`/usr/share/atenia/llm.toml`, `/etc/atenia/llm.toml`: the model
+to serve, context size, slots, threads and an optional download mirror) and
+the model catalog (`/usr/share/atenia/models/catalog.toml`,
+`/etc/atenia/models/catalog.toml`). Unknown keys are errors in both. Every
+key, and what the service refuses, is in [llm.md](llm.md).
+
 ## Logging
 
 Under systemd, a service's standard error is connected to the journal and
