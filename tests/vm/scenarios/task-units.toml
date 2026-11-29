@@ -243,10 +243,12 @@ timeout_s = 60
 name = "a task left planning by a taskd restart is interrupted"
 run = '''id=$(tu new "hold" hold)
 tu wait "$id" planning 10 | head -1
+install -d -m 0755 /etc/atenia
 printf '[planning]\nmemory_max_bytes = 134217728\ntasks_max = 32\nwall_seconds = 8\n' >/etc/atenia/taskd.toml
+cat /etc/atenia/taskd.toml | wc -l
 systemctl --machine=live@.host --user restart atenia-taskd.service
 tu wait "$id" interrupted 30'''
-expect_stdout = '^s "planning"\ns "interrupted"\ns "taskd_stopped"$'
+expect_stdout = '^s "planning"\n4\ns "interrupted"\ns "taskd_stopped"$'
 timeout_s = 90
 
 [[step]]
@@ -262,11 +264,15 @@ timeout_s = 120
 
 [[step]]
 name = "MemoryMax= of the slice ends a task that uses too much memory as failed/oom"
-run = '''id=$(tu new "oom" oom)
-tu wait "$id" failed 60
+# MemoryHigh= (90 %) throttles the allocations first, so reaching MemoryMax=
+# takes longer than 8 s (about 18 s here): the wall time goes up to 120 s.
+run = '''printf '[planning]\nmemory_max_bytes = 134217728\ntasks_max = 32\nwall_seconds = 120\n' >/etc/atenia/taskd.toml
+systemctl --machine=live@.host --user restart atenia-taskd.service
+id=$(tu new "oom" oom)
+tu wait "$id" failed 110
 journalctl -q --no-pager -o cat | grep -c "atenia-agent-$id.service: Failed with result 'oom-kill'"'''
 expect_stdout = '^s "failed"\ns "oom"\n1$'
-timeout_s = 120
+timeout_s = 180
 
 [[step]]
 name = "TasksMax= of the slice stops a task from starting more threads"
@@ -292,14 +298,18 @@ exit 33: s "failed" s "provider_error"
 finish done 0: s "failed" s "agent_failed"$'''
 timeout_s = 240
 
+# systemd-coredump still records the crash (coredumpctl lists it), but
+# LimitCORE=0 makes it store nothing: the journal says so and no file is
+# written.
 [[step]]
 name = "a crash inside the agent unit fails the task and leaves no core dump"
 run = '''id=$(tu new "crash" crash)
 tu wait "$id" failed 30
 sleep 3
-coredumpctl --no-pager list 2>/dev/null | grep -c atenia-agent
+journalctl -q --no-pager -o cat | grep -c 'Resource limits disable core dumping for process [0-9]* (atenia-agent)'
+coredumpctl --no-pager info atenia-agent 2>/dev/null | grep -c 'Storage: none'
 find /var/lib/systemd/coredump -type f 2>/dev/null | wc -l'''
-expect_stdout = '^s "failed"\ns "agent_failed"\n0\n0$'
+expect_stdout = '^s "failed"\ns "agent_failed"\n1\n1\n0$'
 timeout_s = 90
 
 [[step]]
