@@ -141,6 +141,23 @@ as the user `atenia-llm`. It:
 5. moves the file into `models/` only with exactly the catalog's size and
    SHA-256, after syncing it.
 
+What the tests show of the HTTPS path, and what they do not:
+
+- On the host (`crates/atenia-models/tests/https.rs`), against local TLS
+  servers with a CA made for each test: the client sends SNI and ALPN
+  `http/1.1`, refuses a certificate from an untrusted CA, for another name
+  or expired, follows a redirect to another host and a relative one, and
+  refuses a redirect to `http://` without connecting to it.
+- In the VM (`tests/vm/scenarios/llm.toml`), through the real unit: a pull
+  from a local HTTPS server is refused until the test CA is added to the
+  system store with `update-ca-trust`, then follows a 302 to a second host
+  and is verified. The two names resolve through the system resolver from
+  `/etc/hosts`.
+- **Not tested:** a download from Hugging Face itself, its real redirect
+  chain to its CDN, and a DNS query to a server on the network from inside
+  the unit (under `RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX`). The
+  VM's model pulls use the plain-HTTP mirror.
+
 On any failure, and when the unit is stopped, the partial file is removed:
 **nothing partial or unverified is left in `models/`**, and the journal says
 why (for a wrong checksum, both digests).

@@ -1,6 +1,7 @@
 # atenia-llm on the live ISO (T016), CPU build: the smallest model of the
 # catalog is pulled from a mirror the harness serves, a wrong checksum leaves
-# nothing behind, the service answers a completion on a socket only the group
+# nothing behind, a pull over HTTPS from local servers trusts the system CA
+# store and follows a redirect to another host, the service answers a completion on a socket only the group
 # atenia-llm reaches, and the endpoints that show or change server-wide
 # state are refused (threat model ADV-SUP-02, ADV-LOC-03, ADV-LOC-04). Run it
 # with
@@ -124,6 +125,76 @@ sha256sum models/smollm2-360m-instruct-q8_0.gguf | cut -d' ' -f1
 echo "downloads: $(ls -A downloads | paste -sd' ')"'''
 expect_stdout = '^exit 0\n\. 700 atenia-llm:atenia-llm\nmodels 700 atenia-llm:atenia-llm\ndownloads 700 atenia-llm:atenia-llm\nmodels/smollm2-360m-instruct-q8_0\.gguf 600 atenia-llm:atenia-llm 386404992\n48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201\ndownloads: smollm2-360m-instruct-q8_0\.lock$'
 timeout_s = 900
+
+# Without a mirror the unit fetches the catalog URL over HTTPS. Two local
+# TLS servers stand in for Hugging Face and its CDN: models.atenia.test
+# answers 302 to cdn.atenia.test, each with a certificate for its own name
+# only, from a CA made here. The names resolve through the guest's NSS from
+# /etc/hosts (the step records whether systemd-resolved is the resolver);
+# no DNS server on a network is asked.
+[[step]]
+name = "a test CA and two local TLS servers, an origin that redirects and a CDN"
+run = '''set -e
+d=/root/https; install -d -m 0700 "$d" "$d/origin/resolve/c0ffee" "$d/cdn"; cd "$d"
+printf '[req]\ndistinguished_name = dn\nprompt = no\nx509_extensions = ca\n[dn]\nCN = AtenIA VM test CA\n[ca]\nbasicConstraints = critical,CA:TRUE\nkeyUsage = critical,keyCertSign,cRLSign\nsubjectKeyIdentifier = hash\n' >ca.cnf
+k='-newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes'
+openssl req -x509 -config ca.cnf $k -days 2 -keyout ca.key -out ca.pem 2>/dev/null
+for n in models cdn; do
+  openssl req -new $k -subj "/CN=$n.atenia.test" -keyout $n.key -out $n.csr 2>/dev/null
+  printf 'subjectAltName = DNS:%s.atenia.test\nextendedKeyUsage = serverAuth\nbasicConstraints = CA:FALSE\n' $n >$n.ext
+  openssl x509 -req -in $n.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 2 -extfile $n.ext -out $n.pem 2>/dev/null
+done
+printf '127.0.0.2 models.atenia.test\n127.0.0.3 cdn.atenia.test\n' >>/etc/hosts
+head -c 1048576 /dev/urandom >probe.bin; sha256sum probe.bin | cut -d' ' -f1 >probe.sha256
+printf 'HTTP/1.1 302 Found\r\nLocation: https://cdn.atenia.test:8444/probe.gguf\r\nContent-Length: 0\r\n\r\n' >origin/resolve/c0ffee/probe.gguf
+{ printf 'HTTP/1.1 200 OK\r\nContent-Length: 1048576\r\n\r\n'; cat probe.bin; } >cdn/probe.gguf
+systemd-run -q -u https-origin -p WorkingDirectory=$d/origin openssl s_server -quiet -HTTP -accept 8443 -cert $d/models.pem -key $d/models.key
+systemd-run -q -u https-cdn -p WorkingDirectory=$d/cdn openssl s_server -quiet -HTTP -accept 8444 -cert $d/cdn.pem -key $d/cdn.key
+for _ in $(seq 50); do test "$(ss -Hltn 'sport = :8443 or sport = :8444' | wc -l)" = 2 && break; sleep 0.1; done
+echo "listening: $(ss -Hltn 'sport = :8443 or sport = :8444' | wc -l)"
+echo "resolver: $(systemctl is-active systemd-resolved || true)"
+getent hosts models.atenia.test cdn.atenia.test | tr -s ' ' '''
+expect_stdout = '^listening: 2\nresolver: [a-z]+\n127\.0\.0\.2 models\.atenia\.test\n127\.0\.0\.3 cdn\.atenia\.test$'
+timeout_s = 60
+
+# The administrator's catalog layer adds a 1 MiB model "https-probe" whose
+# URL is the origin's, and llm.toml names no mirror.
+[[step]]
+name = "over HTTPS, a server the system CA store does not trust is refused"
+run = '''printf '[model.https-probe]\nname = "HTTPS probe"\npublisher = "AtenIA VM test"\ntiers = ["minimum"]\nlicence = "Apache-2.0"\nlicence_url = "https://models.atenia.test:8443/LICENSE"\nurl = "https://models.atenia.test:8443/resolve/c0ffee/probe.gguf"\nfile = "https-probe.gguf"\nsize = 1048576\nsha256 = "%s"\n' "$(cat /root/https/probe.sha256)" >/etc/atenia/models/catalog.toml
+: >/etc/atenia/llm.toml
+u=atenia-llm-pull@https-probe:Apache-2.0.service
+systemctl start "$u"; echo "exit $?"
+journalctl -u "$u" -o verbose --no-pager | grep -o 'ERROR=.*invalid peer certificate: UnknownIssuer' | sed 's/^ERROR=.*: invalid/invalid/' | head -1
+echo "models: $(ls -A /var/lib/atenia-llm/models | paste -sd' ')"
+echo "downloads: $(ls -A /var/lib/atenia-llm/downloads | paste -sd' ')"'''
+expect_stdout = '^exit [1-9][0-9]*\ninvalid peer certificate: UnknownIssuer\nmodels: smollm2-360m-instruct-q8_0\.gguf\ndownloads: https-probe\.lock smollm2-360m-instruct-q8_0\.lock$'
+timeout_s = 120
+
+# The same pull once the test CA is an anchor of the system store
+# (update-ca-trust, as an administrator adds one): the unit follows the
+# redirect to the CDN host and verifies the file. Everything the HTTPS
+# steps added is then removed.
+[[step]]
+name = "over HTTPS, with the CA in the system store, the pull follows the redirect to another host and is verified"
+run = '''set -e
+d=/root/https; u=atenia-llm-pull@https-probe:Apache-2.0.service
+install -m 0644 $d/ca.pem /etc/ca-certificates/trust-source/anchors/atenia-vm-test.crt
+update-ca-trust
+systemctl reset-failed "$u"
+set +e; systemctl start "$u"; echo "exit $?"; set -e
+journalctl -u "$u" -o verbose --no-pager | grep -o 'FROM=.*' | tail -1
+f=/var/lib/atenia-llm/models/https-probe.gguf
+stat -c '%a %U:%G %s' $f
+test "$(sha256sum $f | cut -d' ' -f1)" = "$(cat $d/probe.sha256)" && echo "sha256 matches"
+systemctl stop https-origin https-cdn
+rm -f $f /var/lib/atenia-llm/downloads/https-probe.lock /etc/atenia/models/catalog.toml /etc/ca-certificates/trust-source/anchors/atenia-vm-test.crt
+update-ca-trust
+sed -i '/^127\.0\.0\.[23] [a-z]*\.atenia\.test$/d' /etc/hosts
+rm -rf $d
+echo "models: $(ls -A /var/lib/atenia-llm/models | paste -sd' ')"'''
+expect_stdout = '^exit 0\nFROM=https://cdn\.atenia\.test:8444/probe\.gguf\n600 atenia-llm:atenia-llm 1048576\nsha256 matches\nmodels: smollm2-360m-instruct-q8_0\.gguf$'
+timeout_s = 120
 
 [[step]]
 name = "the service starts with the selected model on a group-only socket"

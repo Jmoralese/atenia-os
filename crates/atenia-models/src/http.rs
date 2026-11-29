@@ -6,6 +6,16 @@
 //! The body is streamed in chunks; [`crate::pull`] bounds it by the size the
 //! catalog states and checks its SHA-256, which is what makes a download
 //! trustworthy whatever the server or the network did.
+//!
+//! What the tests show: `tests/https.rs` runs TLS servers on the host with
+//! a CA made for each test ([`Client::with_roots`]): server-name checking,
+//! SNI, ALPN, an untrusted, expired or wrongly named certificate, a redirect
+//! to another host and a relative one, and a redirect to `http://`. The VM
+//! scenario `tests/vm/scenarios/llm.toml` pulls through the real unit over
+//! HTTPS from a local server, with the system CA store and names resolved
+//! by the system resolver from `/etc/hosts`. No test fetches from Hugging
+//! Face itself, follows its real redirect to its CDN, or queries a DNS
+//! server on a network.
 
 use std::fmt;
 use std::sync::Arc;
@@ -274,6 +284,24 @@ impl Client {
             return Err(HttpError::Tls(
                 "no usable certificate in the system CA store".into(),
             ));
+        }
+        Self::with_roots(roots)
+    }
+
+    /// A client that trusts exactly the certificates of `roots`, with the
+    /// same TLS settings as [`Client::with_system_roots`]: the ring
+    /// provider, rustls's safe default protocol versions, ALPN `http/1.1`
+    /// and server-name checking. The helper always uses the system store;
+    /// this is for tests that run a TLS server with a certificate made for
+    /// the test.
+    ///
+    /// # Errors
+    ///
+    /// [`HttpError::Tls`] when `roots` is empty or rustls refuses the
+    /// configuration.
+    pub fn with_roots(roots: rustls::RootCertStore) -> Result<Self, HttpError> {
+        if roots.is_empty() {
+            return Err(HttpError::Tls("no trusted certificate".into()));
         }
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let mut config = rustls::ClientConfig::builder_with_provider(provider)
