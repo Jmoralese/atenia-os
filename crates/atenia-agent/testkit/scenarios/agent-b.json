@@ -1,0 +1,38 @@
+{
+  "request": "Keep reading the notes.",
+  "budget": {
+    "steps": 2,
+    "input_tokens": 100000,
+    "output_tokens": 10000,
+    "money": {"micros": 1000000, "currency": "EUR"},
+    "wall_seconds": 120,
+    "memory_max_bytes": 268435456,
+    "cpu_quota_percent": 100,
+    "tasks_max": 32
+  },
+  "tools": [
+    {
+      "tool": "atenia.test",
+      "name": "read",
+      "description": "Reads a text file of the project.",
+      "inputSchema": {"type": "object", "properties": {"path": {"type": "string"}}}
+    }
+  ],
+  "model": [
+    {"events": [
+      {"type": "tool_call", "id": "call-1", "name": "atenia_test__read", "arguments": {"path": "a"}},
+      {"type": "usage", "input_tokens": 10, "output_tokens": 5},
+      {"type": "stop", "reason": "tool_use"}
+    ]},
+    {"events": [
+      {"type": "tool_call", "id": "call-2", "name": "atenia_test__read", "arguments": {"path": "b"}},
+      {"type": "usage", "input_tokens": 10, "output_tokens": 5},
+      {"type": "stop", "reason": "tool_use"}
+    ]},
+    {"events": [
+      {"type": "tool_call", "id": "call-3", "name": "atenia_test__read", "arguments": {"path": "c"}},
+      {"type": "usage", "input_tokens": 10, "output_tokens": 5},
+      {"type": "stop", "reason": "tool_use"}
+    ]}
+  ]
+}

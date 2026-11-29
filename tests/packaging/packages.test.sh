@@ -76,7 +76,7 @@ done
 for file in atenia.db atenia.db.sig atenia.files atenia.files.sig; do
     [[ -f "${REPO}/${file}" && ! -L "${REPO}/${file}" ]] || fail "${file} is missing or a link"
 done
-assert_eq "atenia-capd atenia-common atenia-keyring atenia-llama-server atenia-llama-server-vulkan atenia-llm atenia-session atenia-taskd atenia-taskd-testkit atenia-toolhost atenia-toolhost-testkit" \
+assert_eq "atenia-agent atenia-agent-testkit atenia-capd atenia-common atenia-keyring atenia-llama-server atenia-llama-server-vulkan atenia-llm atenia-session atenia-taskd atenia-taskd-testkit atenia-toolhost atenia-toolhost-testkit" \
     "$(bsdtar -tf "${REPO}/atenia.db" | sed -n 's|-[^-]*-[^-]*/desc$||p' | sort | paste -sd' ')" \
     "packages in the database"
 
@@ -100,7 +100,7 @@ assert_eq 0 "${RUN_STATUS}" "pacman -Sy (${RUN_OUT} ${RUN_ERR})"
 # Only [atenia] is configured, so dependencies on Arch packages (pacman)
 # cannot resolve; -dd skips that check, not the signature checks.
 pm "${WORK}/good.conf" good -Swdd atenia-capd atenia-common atenia-keyring atenia-llm atenia-llama-server atenia-llama-server-vulkan atenia-session atenia-taskd \
-    atenia-taskd-testkit atenia-toolhost atenia-toolhost-testkit
+    atenia-taskd-testkit atenia-toolhost atenia-toolhost-testkit atenia-agent atenia-agent-testkit
 assert_eq 0 "${RUN_STATUS}" "pacman -Sw (${RUN_OUT} ${RUN_ERR})"
 assert_contains "${RUN_OUT}" "checking package integrity" "pacman -Sw"
 
@@ -242,8 +242,9 @@ assert_eq "$(sha256sum <"${REPO_ROOT}/data/systemd/user/atenia-taskd.service")" 
     "$(bsdtar -xOf "${REPO}/${taskd_pkg}" usr/lib/systemd/user/atenia-taskd.service | sha256sum)" \
     "atenia-taskd.service"
 pkginfo="$(bsdtar -xOf "${REPO}/${taskd_pkg}" .PKGINFO)"
-# atenia-toolhost: the launcher every task unit starts under.
-for dep in atenia-common atenia-toolhost glibc libgcc; do
+# atenia-toolhost: the launcher every task unit starts under; atenia-agent:
+# the program every agent unit runs.
+for dep in atenia-agent atenia-common atenia-toolhost glibc libgcc; do
     assert_contains "${pkginfo}" "depend = ${dep}" ".PKGINFO of ${taskd_pkg}"
 done
 
@@ -252,6 +253,18 @@ taskd_testkit_pkg="$(printf '%s\n' "${PACKAGES[@]}" | grep '^atenia-taskd-testki
 assert_eq "usr/lib/atenia/test/atenia-test-agent" \
     "$(bsdtar -tf "${REPO}/${taskd_testkit_pkg}" | grep -vE '^\.(PKGINFO|BUILDINFO|MTREE)$' | grep -v '/$' | sort | paste -sd' ')" \
     "files of ${taskd_testkit_pkg}"
+
+t "atenia-agent ships the agent program outside PATH and its reference, and no unit file"
+agent_pkg="$(printf '%s\n' "${PACKAGES[@]}" | grep '^atenia-agent-[0-9]')"
+assert_eq "usr/lib/atenia/atenia-agent usr/share/doc/atenia/agent.md" \
+    "$(bsdtar -tf "${REPO}/${agent_pkg}" | grep -vE '^\.(PKGINFO|BUILDINFO|MTREE)$' | grep -v '/$' | LC_ALL=C sort | paste -sd' ')" \
+    "files of ${agent_pkg}"
+
+t "atenia-agent-testkit ships only the stand-in and its specs, below test directories"
+agent_testkit_pkg="$(printf '%s\n' "${PACKAGES[@]}" | grep '^atenia-agent-testkit-')"
+assert_eq "usr/lib/atenia/test/atenia-agent-drive usr/share/atenia/test/agent/agent-a.json usr/share/atenia/test/agent/agent-b.json" \
+    "$(bsdtar -tf "${REPO}/${agent_testkit_pkg}" | grep -vE '^\.(PKGINFO|BUILDINFO|MTREE)$' | grep -v '/$' | LC_ALL=C sort | paste -sd' ')" \
+    "files of ${agent_testkit_pkg}"
 
 t "atenia-toolhost ships the tool host, the launcher and the egress proxy, and needs bubblewrap"
 toolhost_pkg="$(printf '%s\n' "${PACKAGES[@]}" | grep '^atenia-toolhost-[0-9]')"
