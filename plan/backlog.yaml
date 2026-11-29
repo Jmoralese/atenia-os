@@ -376,7 +376,7 @@ tasks:
   - id: T017
     title: atenia-ctl — command line
     status: in_progress
-    note: "PR #121"
+    note: "PR #121; end-to-end run moved to T043"
     phase: F1
     role: implementer
     area: [crates/atenia-ctl]
@@ -390,7 +390,7 @@ tasks:
       completions and man pages generated at build time. Human and --json output.
     acceptance:
       - "Snapshot tests of help and --json output."
-      - "VM scenario: `atenia-ctl task run` with the mock provider prints the result and trace."
+      - "VM scenario: `atenia-ctl task run` follows a real task through taskd and the agent unit, and prints its result and trace. (The run to done with the mock provider moved to T043, which serves ModelCall and ToolCall; issue #150.)"
 
   - id: T018
     title: Local model benchmark and default choice per tier
@@ -456,7 +456,8 @@ tasks:
 
   - id: T021
     title: Built-in tools — fs, sys, web
-    status: in_progress
+    status: done
+    note: "PR #168"
     phase: F2
     role: implementer
     area: [crates/atenia-tools]
@@ -492,7 +493,8 @@ tasks:
 
   - id: T023
     title: Taint tracking and the irreversibility policy
-    status: in_progress
+    status: done
+    note: "PR #154"
     phase: F2
     role: implementer
     area: [crates/atenia-agent/src/taint, crates/atenia-capd/src/policy]
@@ -511,7 +513,7 @@ tasks:
   - id: T024
     title: Decision flow
     status: in_progress
-    note: "PR #112 waits for T017 (VM check)"
+    note: "PR #112; VM run moved to T043"
     phase: F2
     role: implementer
     area: [crates/atenia-taskd/src/decisions]
@@ -525,7 +527,7 @@ tasks:
       approval is bound to the exact action and arguments shown.
     acceptance:
       - "Tests: approving decision A cannot authorize a different action (binding)."
-      - "VM scenario: task pauses on decision, approve via ctl, task completes."
+      - "Tests over D-Bus: a decision raised by a task is listed, approved or denied by the session user only, and expires. (The VM run where a task pauses, is approved with atenia-ctl and completes moved to T043, which serves ToolCall and WaitDecision; issue #150.)"
 
   - id: T025
     title: Adversarial security suite
@@ -548,6 +550,7 @@ tasks:
   - id: T026
     title: atenia-memd — personal memory
     status: in_progress
+    note: "PR #158; gates to re-run after the WSL disk check"
     phase: F3
     role: implementer
     area: [crates/atenia-memd, data/systemd/user/atenia-memd.service]
@@ -747,7 +750,7 @@ tasks:
     phase: F5
     role: tester
     area: [tests/vm/e2e]
-    deps: [T035, T036, T037]
+    deps: [T035, T036, T037, T043]
     security_review: false
     vm_test: true
     description: >
@@ -805,3 +808,41 @@ tasks:
       and personal data, reproducibility check.
     acceptance:
       - "Audit report with no open blocking item."
+
+  # ---------------------------------------------------------------- added 2026-11-29 (wave 7)
+  - id: T043
+    title: taskd TaskRuntime1 - ModelCall, ToolCall, WaitDecision, GetContext
+    phase: F2
+    role: implementer
+    area: [crates/atenia-taskd/src/exec]
+    deps: [T013, T014, T017, T020, T021, T023, T024, T044]
+    security_review: true
+    vm_test: true
+    description: >
+      Serve the rest of TaskRuntime1 in taskd (issue #150): ModelCall forwards
+      to routerd, ToolCall checks the call with capd and runs it in the task's
+      tools unit through the toolhost, WaitDecision raises and waits on the
+      decision flow, GetContext returns what the ADRs allow. The labels of
+      T023 travel with every call. Owns the follow-ups that wait for these
+      methods (#124, #126-#129, #132 and the rest of #133).
+    acceptance:
+      - "VM scenario: `atenia-ctl task run` with routerd's mock provider completes a task that calls a built-in tool, and prints its result and trace (moved from T017)."
+      - "VM scenario: a task pauses on a decision, is approved with atenia-ctl, and completes; a denied decision ends it without the action (moved from T024)."
+      - "VM scenario: the packaged agent under the task-unit launcher completes a task end to end (ADV-ESC-01)."
+
+  - id: T044
+    title: Package atenia-routerd with D-Bus activation on the ISO
+    phase: F2
+    role: integrator
+    area: [packaging/arch, data/dbus, iso]
+    deps: [T008, T015]
+    security_review: true
+    vm_test: true
+    description: >
+      routerd has no package, no D-Bus activation file for org.atenia.Router1
+      and is not in iso/packages.x86_64 (found in T017). Package it like capd
+      and taskd, with its hardened unit, the mock provider available to test
+      images only, and the packaging and ISO tests updated.
+    acceptance:
+      - "VM scenario: org.atenia.Router1 starts by D-Bus activation and answers a routing request with the mock provider."
+      - "Packaging tests list the routerd package and its files."
