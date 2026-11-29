@@ -9,10 +9,11 @@ Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## Current state
 
-AtenIA OS is pre-alpha and the repository is private for now. There is no code
-to build yet: the first tasks write documentation, the dev container and the
-Cargo workspace. Expect the rules below to be applied strictly from the start,
-and the tooling around them to arrive task by task.
+AtenIA OS is pre-alpha. The ISO boots in a VM and the core services (task,
+capability, routing, local model, agent loop and tool host) are in place, but
+there is no release yet and nothing is meant for daily use. The work in
+progress and what comes next are in [plan/STATUS.md](plan/STATUS.md) and
+[plan/backlog.yaml](plan/backlog.yaml). The rules below apply strictly.
 
 ## How work is organised
 
