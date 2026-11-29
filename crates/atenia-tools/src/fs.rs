@@ -715,7 +715,24 @@ fn rename(from: &str, to: &str) -> Result<Outcome, Outcome> {
         &te.name,
         RenameFlags::NOREPLACE,
     )
-    .map_err(|e| fs(&FsError::sys("move", &format!("{f} to {t}"), e)))?;
+    .map_err(|e| {
+        // EXDEV between two directories of one mount is not a mount
+        // boundary: it is Landlock refusing to move an entry to another
+        // directory (LANDLOCK_ACCESS_FS_REFER), which the tools unit's own
+        // domain denies to every tool today (issue #167).
+        if e == Errno::XDEV
+            && Mount::of(&fe.parent).is_ok_and(|m| m.holds(&te.parent))
+        {
+            return Outcome::error(
+                "cross_directory_refused",
+                format!(
+                    "the sandbox refuses to move {f} into another directory (Landlock REFER); a rename within one directory works"
+                ),
+            )
+            .with("errno", json!("EXDEV"));
+        }
+        fs(&FsError::sys("move", &format!("{f} to {t}"), e))
+    })?;
     Ok(Outcome::ok(json!({
         "from": f.as_str(),
         "to": t.as_str(),

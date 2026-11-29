@@ -33,7 +33,7 @@ What every result shares:
 | `search` | `read_only` | no | `/path` read | Files below a directory by name (`name`, case-insensitive substring) and content (`text`, bytes); at most 1000 results, 100 000 entries, depth 64, 1 MiB a file and 64 MiB in all. |
 | `write` | `reversible_if_undo` | yes | `/path` write | Replaces the content of an existing regular file, in place (same inode). At most 1 MiB. |
 | `create` | `reversible_if_undo` | yes | `/path` create | A new file (optionally with content) or directory; never replaces and never creates parents. |
-| `move` | `reversible_if_undo` | yes | `/from` delete, `/to` create | Renames with `RENAME_NOREPLACE`; never into itself. |
+| `move` | `reversible_if_undo` | yes | `/from` delete, `/to` create | Renames with `RENAME_NOREPLACE`; never into itself. In a tool sandbox, only within one directory for now (see below). |
 | `delete` | `reversible_if_undo` | yes | `/path` delete | Removes a file, a link (never its target) or an empty directory; with `recursive`, a whole tree. |
 | `delete_permanently` | `irreversible` | no | `/path` delete | The same, for when the person means it to be final: capd asks every time. |
 
@@ -66,6 +66,17 @@ refuses another mount below it (`crosses_mount`), a tree of more than
 Each success reports `changed`, the paths and what happened to them. The
 tool keeps no journal itself: taskd copies the paths capd's `journal_paths`
 names before it forwards the call (T022).
+
+**Limit: no move into another directory in a sandbox (issue #167).** On
+the live ISO, a `move` from one directory to another fails in the tool's
+sandbox with `EXDEV`. A rename within one directory works. Landlock
+refuses to move an entry to a new parent directory unless every layer of
+the domain grants `LANDLOCK_ACCESS_FS_REFER`. The tools unit's own layer
+handles no file-system rights, but the kernel still denies REFER in it, and
+granting REFER there would make Landlock refuse the `mount(2)` calls that
+bubblewrap needs. The tool reports this case as `cross_directory_refused`,
+not as a mount boundary. Fixing it needs a change to the sandbox design
+(ADR-0006, ADR-0018).
 
 ## sys
 

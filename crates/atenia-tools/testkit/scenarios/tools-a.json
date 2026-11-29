@@ -42,6 +42,7 @@
     {"tool": "web", "name": "fetch", "arguments": {"url": "https://web.atenia.example:8443/big-chunked"}, "labels": ["user", "private"]},
     {"tool": "web", "name": "fetch", "arguments": {"url": "https://other.atenia.example:8443/text"}, "labels": ["user", "private"]},
     {"tool": "web", "name": "fetch", "arguments": {"url": "https://web.atenia.example:8443/redirect-other"}, "labels": ["user", "private"]},
-    {"tool": "web", "name": "fetch", "arguments": {"url": "https://web.atenia.example:8443/text"}}
+    {"tool": "web", "name": "fetch", "arguments": {"url": "https://web.atenia.example:8443/text"}},
+    {"tool": "fs", "name": "move", "arguments": {"from": "/home/tester/src/app/new.txt", "to": "/home/tester/src/app/renamed.txt"}}
   ]
 }
