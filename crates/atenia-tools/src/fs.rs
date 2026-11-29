@@ -28,7 +28,8 @@
 //!   copies across file systems (`crosses_mount`).
 //! * `delete` removes one entry; with `recursive`, a directory and what lies
 //!   below it, never following a link and refusing, before it removes
-//!   anything, a tree that contains another mount or more than
+//!   anything, a tree that contains another mount (of a directory or of a
+//!   single file) or more than
 //!   [`MAX_WALK_ENTRIES`] entries (the write record's own limit).
 //! * No action creates a hard link (the sandbox's seccomp profile refuses
 //!   `linkat` anyway) or a temporary file.
@@ -425,6 +426,22 @@ impl Search {
                 continue;
             };
             let t = file_type(&st);
+            // A directory's mount is checked on the open directory below;
+            // any other entry can be a mount point too (a bind mount of one
+            // file), whose content and size are not this tree's.
+            if t != FileType::Directory {
+                match self.mount.holds_entry(dir, &name) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        self.skipped_mounts += 1;
+                        continue;
+                    }
+                    Err(_) => {
+                        self.unreadable += 1;
+                        continue;
+                    }
+                }
+            }
             let name_hit = self
                 .name
                 .as_ref()
@@ -794,9 +811,26 @@ fn scan(
                 return Err(FsError::sys("enter", &child, Errno::XDEV));
             }
             scan(&sub, &child, mount, depth + 1, count)?;
+        } else {
+            refuse_other_mount(dir, &name, &child, mount)?;
         }
     }
     Ok(())
+}
+
+/// Refuses (`EXDEV`) the entry `name` of `dir` when it is not on `mount`: a
+/// file, link or other non-directory can be a mount point too (a bind mount
+/// of one file), and removing the tree would stop at it (`EBUSY`) after the
+/// entries before it were gone.
+fn refuse_other_mount(dir: &OwnedFd, name: &str, at: &str, mount: &Mount) -> Result<(), FsError> {
+    if mount
+        .holds_entry(dir, name)
+        .map_err(|e| FsError::sys("stat", at, e))?
+    {
+        Ok(())
+    } else {
+        Err(FsError::sys("remove", at, Errno::XDEV))
+    }
 }
 
 /// Removes everything below the open directory `dir`, bottom-up, never
@@ -834,6 +868,7 @@ fn remove_below(
             rustix::fs::unlinkat(dir, name.as_str(), AtFlags::REMOVEDIR)
                 .map_err(|e| FsError::sys("remove", &child, e))?;
         } else {
+            refuse_other_mount(dir, &name, &child, mount)?;
             rustix::fs::unlinkat(dir, name.as_str(), AtFlags::empty())
                 .map_err(|e| FsError::sys("remove", &child, e))?;
         }

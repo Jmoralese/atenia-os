@@ -190,7 +190,23 @@ timeout_s = 180
 # that holds it must refuse before it removes anything ("a.txt" sorts
 # before "mnt"), a recursive delete of the mount point itself is refused,
 # and search and disk_usage do not enter it (fs.rs, sys.rs; threat model
-# C36, RESOLVE_NO_XDEV).
+# C36, RESOLVE_NO_XDEV). A second tree, "ftree", holds no directory mount,
+# only a bind mount of a single file ("f.txt", bound to tree/z/b.txt): a
+# recursive delete must refuse it before it removes "a.txt" (which sorts
+# before it), and search and disk_usage must neither read nor count it.
+[[step]]
+name = "task C: another tree in the project holds a mount of one file"
+run = '''set -e
+t=/home/tester/src/app/tree
+f=/home/tester/src/app/ftree
+install -d -o tester -g tester "$t" "$t/z" "$f" "$f/z"
+printf zz >"$t/z/b.txt"; chown tester:tester "$t/z/b.txt"
+printf a >"$f/a.txt"; printf c >"$f/z/c.txt"; touch "$f/f.txt"; chown tester:tester "$f/a.txt" "$f/z/c.txt" "$f/f.txt"
+mount --bind "$t/z/b.txt" "$f/f.txt"
+findmnt -n -o TARGET -M "$f/f.txt"; cat "$f/f.txt"; echo'''
+expect_stdout = "^/home/tester/src/app/ftree/f\\.txt\nzz$"
+timeout_s = 30
+
 [[step]]
 name = "task C: a tree in the project holds another mount"
 run = '''set -e
@@ -222,7 +238,10 @@ cat >/run/tools-vm/tools-c.json <<'EOF'
     {"tool": "fs", "name": "delete", "arguments": {"path": "/home/tester/src/app/tree", "recursive": true}},
     {"tool": "fs", "name": "delete", "arguments": {"path": "/home/tester/src/app/tree/mnt", "recursive": true}},
     {"tool": "fs", "name": "search", "arguments": {"path": "/home/tester/src/app/tree", "text": "inside"}},
-    {"tool": "sys", "name": "disk_usage", "arguments": {"path": "/home/tester/src/app/tree"}}
+    {"tool": "sys", "name": "disk_usage", "arguments": {"path": "/home/tester/src/app/tree"}},
+    {"tool": "fs", "name": "delete", "arguments": {"path": "/home/tester/src/app/ftree", "recursive": true}},
+    {"tool": "fs", "name": "search", "arguments": {"path": "/home/tester/src/app/ftree", "text": "zz"}},
+    {"tool": "sys", "name": "disk_usage", "arguments": {"path": "/home/tester/src/app/ftree"}}
   ]
 }
 EOF
@@ -232,17 +251,22 @@ expect_stdout = "^tmpfs$"
 timeout_s = 30
 
 [[step]]
-name = "task C: recursive deletes refuse the other mount before removing anything; search and disk_usage do not enter it"
+name = "task C: recursive deletes refuse the other mount, a directory's or a file's, before removing anything; search and disk_usage do not enter it"
 run = '''set -e
 t=/home/tester/src/app/tree
+f=/home/tester/src/app/ftree
 rc=0; as-unit atenia-taskd app.slice /usr/lib/atenia/test/atenia-test-drive run /run/tools-vm/tools-c.json >/run/tools-vm/c.out 2>/run/tools-vm/c.err || rc=$?
 systemd-cat -t tools-vm-task-c </run/tools-vm/c.err
 test "$rc" -eq 0 || { tail -20 /run/tools-vm/c.err; cat /run/tools-vm/c.out; exit 1; }
 grep -E '"call":(0|1|2),' /run/tools-vm/c.out
 grep '"call":3,' /run/tools-vm/c.out | grep -oE '"outcome":"[a-z_]+"|"(apparent_bytes|directories|files)":[0-9]+|"mounts":[0-9]+' | paste -sd' '
 ls -A "$t" | paste -sd' '; cat "$t/mnt/inside.txt"; echo; cat "$t/z/b.txt"; echo
+grep -E '"call":(4|5),' /run/tools-vm/c.out
+grep '"call":6,' /run/tools-vm/c.out | grep -oE '"outcome":"[a-z_]+"|"(apparent_bytes|directories|files)":[0-9]+|"mounts":[0-9]+' | paste -sd' '
+(cd "$f" && find . -mindepth 1 | sort | paste -sd' '); cat "$f/a.txt" "$f/z/c.txt"; echo
+umount "$f/f.txt"
 umount "$t/mnt"'''
-expect_stdout = '^\{"call":0,"name":"delete","outcome":"tool_error","result":\{"errno":"EXDEV","error":"crosses_mount","ok":false\}\}\n\{"call":1,"name":"delete","outcome":"tool_error","result":\{"errno":"EBUSY","error":"busy","ok":false\}\}\n\{"call":2,"name":"search","outcome":"ok","result":\{"matches":\[\],"ok":true,"path":"/home/tester/src/app/tree","skipped":\{"mounts":1,"not_utf8":0,"symlinks":0,"unreadable":0\},"truncated":false,"truncated_by":null,"visited":4\}\}\n"outcome":"ok" "apparent_bytes":3 "directories":2 "files":2 "mounts":1\na\.txt mnt z\ninside the mount\nzz$'
+expect_stdout = '^\{"call":0,"name":"delete","outcome":"tool_error","result":\{"errno":"EXDEV","error":"crosses_mount","ok":false\}\}\n\{"call":1,"name":"delete","outcome":"tool_error","result":\{"errno":"EBUSY","error":"busy","ok":false\}\}\n\{"call":2,"name":"search","outcome":"ok","result":\{"matches":\[\],"ok":true,"path":"/home/tester/src/app/tree","skipped":\{"mounts":1,"not_utf8":0,"symlinks":0,"unreadable":0\},"truncated":false,"truncated_by":null,"visited":4\}\}\n"outcome":"ok" "apparent_bytes":3 "directories":2 "files":2 "mounts":1\na\.txt mnt z\ninside the mount\nzz\n\{"call":4,"name":"delete","outcome":"tool_error","result":\{"errno":"EXDEV","error":"crosses_mount","ok":false\}\}\n\{"call":5,"name":"search","outcome":"ok","result":\{"matches":\[\],"ok":true,"path":"/home/tester/src/app/ftree","skipped":\{"mounts":1,"not_utf8":0,"symlinks":0,"unreadable":0\},"truncated":false,"truncated_by":null,"visited":4\}\}\n"outcome":"ok" "apparent_bytes":2 "directories":1 "files":2 "mounts":1\n\./a\.txt \./f\.txt \./z \./z/c\.txt\nac$'
 timeout_s = 180
 
 [[step]]

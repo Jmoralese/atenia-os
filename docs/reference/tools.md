@@ -60,9 +60,13 @@ which promises that they change only the paths their pointers name: `write`
 changes one file in place and refuses one with a second hard link
 (`hard_linked`), since writing it would change another name; `create` and
 `move` never replace an entry; no temporary file or implicit parent is
-made. A recursive `delete` removes only what is below the named directory,
-refuses another mount below it (`crosses_mount`), a tree of more than
-100 000 entries or deeper than 64, and names it cannot report (not UTF-8).
+made. A recursive `delete` removes only what is below the named directory
+and refuses, before it removes anything, another mount below it
+(`crosses_mount`), whether a directory or a single file is mounted there (a
+file bind mount), a tree of more than 100 000 entries or deeper than 64,
+and names it cannot report (not UTF-8). `search` and `disk_usage` do not
+enter another mount either, and neither read nor count a mounted file; they
+report how many they skipped (`skipped.mounts`).
 Each success reports `changed`, the paths and what happened to them. The
 tool keeps no journal itself: taskd copies the paths capd's `journal_paths`
 names before it forwards the call (T022).

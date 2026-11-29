@@ -240,6 +240,22 @@ impl Usage {
                 self.unreadable += 1;
                 continue;
             };
+            // A directory's mount is checked on the open directory below;
+            // any other entry can be a mount point too (a bind mount of one
+            // file), whose size is not this tree's.
+            if file_type(&st) != FileType::Directory {
+                match mount.holds_entry(dir, &name) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        self.skipped_mounts += 1;
+                        continue;
+                    }
+                    Err(_) => {
+                        self.unreadable += 1;
+                        continue;
+                    }
+                }
+            }
             self.allocated_bytes = self
                 .allocated_bytes
                 .saturating_add(u64::try_from(st.st_blocks).unwrap_or(0).saturating_mul(512));

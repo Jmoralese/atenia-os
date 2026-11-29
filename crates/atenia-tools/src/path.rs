@@ -40,13 +40,14 @@
 //! #163); closing it in the tool needs a decision the ADRs do not make
 //! (issue #169). The recursive operations ([`crate::fs`] search and delete,
 //! [`crate::sys`] disk usage) do refuse to enter another mount below the
-//! directory they start from.
+//! directory they start from, including a mount of a single file
+//! ([`Mount::holds_entry`]).
 
 use std::ffi::{OsStr, OsString};
 use std::os::fd::{AsFd, OwnedFd};
 
 use atenia_proto::capability::GrantPath;
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat, StatxFlags};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat, Statx, StatxFlags};
 use rustix::io::Errno;
 use serde_json::Value;
 
@@ -324,18 +325,13 @@ pub fn open_any(path: &GrantPath) -> Result<OwnedFd, FsError> {
     Entry::resolve(path)?.open(OFlags::PATH, Mode::empty())
 }
 
-/// The mount ID of the open file `fd`, when the kernel reports one
-/// (`statx(2)`, `STATX_MNT_ID`, Linux 5.8).
-#[must_use]
-pub fn mount_id(fd: impl AsFd) -> Option<u64> {
-    let st = rustix::fs::statx(fd, "", AtFlags::EMPTY_PATH, StatxFlags::MNT_ID).ok()?;
-    StatxFlags::from_bits_truncate(st.stx_mask)
-        .contains(StatxFlags::MNT_ID)
-        .then_some(st.stx_mnt_id)
-}
-
 /// Where a recursive walk is: the device and mount it started on, which it
 /// never leaves.
+///
+/// Both come from `statx(2)`: the device always, the mount ID when the
+/// kernel reports one (`STATX_MNT_ID`, Linux 5.8). Without a mount ID only
+/// the device is compared, which cannot tell a bind mount of the same file
+/// system apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Mount {
     dev: u64,
@@ -343,24 +339,61 @@ pub struct Mount {
 }
 
 impl Mount {
-    /// The mount of the open directory `fd`.
+    fn from_statx(st: &Statx) -> Self {
+        Self {
+            dev: rustix::fs::makedev(st.stx_dev_major, st.stx_dev_minor),
+            mnt: StatxFlags::from_bits_truncate(st.stx_mask)
+                .contains(StatxFlags::MNT_ID)
+                .then_some(st.stx_mnt_id),
+        }
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        other.dev == self.dev
+            && (other.mnt.is_none() || self.mnt.is_none() || other.mnt == self.mnt)
+    }
+
+    /// The mount of the open file `fd` (usually a directory).
     ///
     /// # Errors
     ///
-    /// The errno of `fstat(2)`.
+    /// The errno of `statx(2)`.
     pub fn of(fd: impl AsFd) -> Result<Self, Errno> {
-        let st = rustix::fs::fstat(&fd)?;
-        Ok(Self {
-            dev: st.st_dev,
-            mnt: mount_id(&fd),
-        })
+        let st = rustix::fs::statx(fd, "", AtFlags::EMPTY_PATH, StatxFlags::MNT_ID)?;
+        Ok(Self::from_statx(&st))
     }
 
     /// Whether the open directory `fd` is on this mount.
     #[must_use]
     pub fn holds(&self, fd: impl AsFd) -> bool {
-        Self::of(fd).is_ok_and(|m| {
-            m.dev == self.dev && (m.mnt.is_none() || self.mnt.is_none() || m.mnt == self.mnt)
+        Self::of(fd).is_ok_and(|m| self.same(&m))
+    }
+
+    /// Whether the entry `name` of the open directory `dir`, whatever its
+    /// type, is on this mount. The lookup follows no last link and triggers
+    /// no automount, but it does cross a mount made on `name`, so an entry
+    /// that is itself a mount point (a bind mount of a single file, too) is
+    /// seen as that mount and is not held.
+    ///
+    /// With both mount IDs only they are compared: overlayfs may report a
+    /// non-directory with the device of its layer rather than of the
+    /// overlay, which says nothing about mounts. Without them the device is
+    /// compared, which errs towards refusing.
+    ///
+    /// # Errors
+    ///
+    /// The errno of `statx(2)`.
+    pub fn holds_entry(&self, dir: impl AsFd, name: &str) -> Result<bool, Errno> {
+        let st = rustix::fs::statx(
+            dir,
+            name,
+            AtFlags::SYMLINK_NOFOLLOW | AtFlags::NO_AUTOMOUNT,
+            StatxFlags::MNT_ID,
+        )?;
+        let entry = Self::from_statx(&st);
+        Ok(match (self.mnt, entry.mnt) {
+            (Some(walk), Some(found)) => walk == found,
+            _ => entry.dev == self.dev,
         })
     }
 }
@@ -419,7 +452,63 @@ pub fn is_within(outer: &GrantPath, inner: &GrantPath) -> bool {
 mod tests {
     #![allow(clippy::unwrap_used, reason = "a test fails by panicking")]
 
-    use super::{MAX_NAME_BYTES, parse};
+    use std::collections::BTreeSet;
+
+    use rustix::fs::{Mode, OFlags};
+
+    use super::{MAX_NAME_BYTES, Mount, entries, join, parse};
+
+    /// The mount points `/proc/self/mountinfo` lists (field 5, with its
+    /// octal escapes undone).
+    fn mount_points() -> BTreeSet<String> {
+        let info = std::fs::read_to_string("/proc/self/mountinfo").unwrap();
+        info.lines()
+            .map(|line| {
+                let field = line.split(' ').nth(4).unwrap();
+                let mut out = Vec::new();
+                let mut bytes = field.bytes();
+                while let Some(b) = bytes.next() {
+                    if b == b'\\' {
+                        let octal: String = bytes.by_ref().take(3).map(char::from).collect();
+                        out.push(u8::from_str_radix(&octal, 8).unwrap());
+                    } else {
+                        out.push(b);
+                    }
+                }
+                String::from_utf8(out).unwrap()
+            })
+            .collect()
+    }
+
+    /// `holds_entry` agrees with the kernel's mount table for every entry of
+    /// a few system directories, whatever the entry is. In a container
+    /// these hold mounts of single files too (`/etc/hosts`, `/etc/hostname`
+    /// and `/etc/resolv.conf` under Docker), the case a recursive delete
+    /// must refuse; no test outside the VM can make one itself.
+    #[test]
+    fn holds_entry_refuses_every_mount_point_and_nothing_else() {
+        let points = mount_points();
+        let mut checked = 0;
+        for dir in ["/", "/etc", "/dev"] {
+            let fd = rustix::fs::open(
+                dir,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .unwrap();
+            let mount = Mount::of(&fd).unwrap();
+            let (names, _) = entries(&fd).unwrap();
+            for name in names {
+                let Ok(held) = mount.holds_entry(&fd, &name) else {
+                    continue;
+                };
+                let at = join(dir, &name);
+                assert_eq!(held, !points.contains(&at), "{at}");
+                checked += 1;
+            }
+        }
+        assert!(checked > 0);
+    }
 
     #[test]
     fn only_absolute_normalized_paths_are_accepted() {
