@@ -187,3 +187,68 @@ async fn config_show_merges_the_layers() {
     assert_eq!(run.run(&["config", "show"]).await, 0, "{}", run.err.text());
     snapshot("config/all.txt", &setup.stable(&run.out.text()));
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn json_output_and_errors_are_one_document() {
+    let setup = Setup::new(&["wsl-vgem"]);
+    for args in [
+        vec!["--json", "model", "status"],
+        vec!["--json", "model", "tier"],
+        vec!["--json", "config", "show"],
+        vec!["--json", "config", "show", "taskd"],
+    ] {
+        let mut run = setup.run(Scripted::default());
+        assert_eq!(run.run(&args).await, 0, "{args:?}: {}", run.err.text());
+        let text = run.out.text();
+        let mut docs = serde_json::Deserializer::from_str(&text).into_iter::<serde_json::Value>();
+        let doc = docs.next().unwrap().unwrap();
+        assert!(docs.next().is_none(), "{args:?}: more than one document");
+        assert!(doc.get("error").is_none(), "{args:?}: {doc}");
+    }
+
+    // A failed pull: the error document has the exit status, and nothing
+    // was started.
+    let system = FakeSystem::default();
+    let mut run = setup.run(Scripted::default());
+    run.ctx.system = Box::new(system.clone());
+    let status = run
+        .run(&["--json", "model", "pull", "smollm2-360m-instruct-q8_0"])
+        .await;
+    assert_eq!(status, 1);
+    let doc: serde_json::Value = serde_json::from_str(&run.out.text()).unwrap();
+    assert_eq!(doc["error"]["status"], 1, "{doc}");
+    assert!(
+        doc["error"]["hint"]
+            .as_str()
+            .is_some_and(|h| h.contains("--accept-licence Apache-2.0")),
+        "{doc}"
+    );
+    assert_eq!(*system.started.lock().unwrap(), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_licence_or_model_that_could_break_the_unit_name_is_refused() {
+    // The unit is `atenia-llm-pull@<ID>:<SPDX>.service`: an ID or licence
+    // with `/`, `:`, `@` or spaces must never reach systemctl.
+    let setup = Setup::new(&["wsl-vgem"]);
+    for (model, licence) in [
+        ("smollm2-360m-instruct-q8_0", "Apache-2.0:x"),
+        ("smollm2-360m-instruct-q8_0", "Apache-2.0 MIT"),
+        ("smollm2-360m-instruct-q8_0", "../Apache-2.0"),
+        ("../smollm2-360m-instruct-q8_0", "Apache-2.0"),
+        ("smollm2@x", "Apache-2.0"),
+    ] {
+        let system = FakeSystem::default();
+        let mut run = setup.run(Scripted::default());
+        run.ctx.system = Box::new(system.clone());
+        let status = run
+            .run(&["model", "pull", model, "--accept-licence", licence])
+            .await;
+        assert_ne!(status, 0, "{model} {licence}");
+        assert!(
+            system.started.lock().unwrap().is_empty(),
+            "{model} {licence}: started {:?}",
+            system.started.lock().unwrap()
+        );
+    }
+}
