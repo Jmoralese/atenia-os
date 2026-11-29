@@ -1,0 +1,29 @@
+[package]
+name = "atenia-tools-testkit"
+description = "An HTTPS test server, a test CA and a CONNECT proxy that test the AtenIA OS web tool (T021). Installed only on test images."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# The library serves atenia-tools' own tests (a TLS server with a CA made for
+# each test and a stand-in for the egress proxy). The program serves the VM
+# scenario tests/vm/scenarios/tools.toml, where the real egress proxy stands
+# in front of it; it ships only in the atenia-tools-testkit package, which
+# only the test image installs.
+[[bin]]
+name = "atenia-test-https"
+path = "src/bin/atenia-test-https.rs"
+
+[dependencies]
+base64 = { workspace = true }
+rcgen = { workspace = true }
+rustls = { workspace = true }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "time", "io-util", "macros", "sync"] }
+tokio-rustls = { workspace = true }
+
+[lints]
+workspace = true

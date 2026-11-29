@@ -1,0 +1,56 @@
+[package]
+name = "atenia-tools"
+description = "The AtenIA OS built-in tools: MCP servers for files (fs), system information (sys) and HTTPS fetches (web), run by the toolhost (ADR-0006)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# One program per tool (ADR-0002), each an MCP server of revision 2026-07-28
+# on its standard input and output. The toolhost starts each in its own
+# sandbox (ADR-0006); its manifest is data/tools/<id>.toml.
+[[bin]]
+name = "atenia-tool-fs"
+path = "src/bin/atenia-tool-fs.rs"
+
+[[bin]]
+name = "atenia-tool-sys"
+path = "src/bin/atenia-tool-sys.rs"
+
+[[bin]]
+name = "atenia-tool-web"
+path = "src/bin/atenia-tool-web.rs"
+
+[dependencies]
+atenia-proto = { path = "../atenia-proto" }
+base64 = { workspace = true }
+bytes = { workspace = true }
+http = { workspace = true }
+http-body-util = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+rustix = { workspace = true, features = ["fs"] }
+rustls = { workspace = true }
+rustls-native-certs = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true, features = ["rt", "net", "time", "io-util"] }
+tokio-rustls = { workspace = true }
+
+[dev-dependencies]
+# The toolhost's MCP client and manifest schema, and capd's manifest rules
+# and policy: the tests speak to the real programs the way the toolhost does
+# and classify every action the way capd does.
+atenia-capd = { path = "../atenia-capd" }
+atenia-toolhost = { path = "../atenia-toolhost" }
+# A TLS test server and a CONNECT proxy for the web tool's tests.
+atenia-tools-testkit = { path = "testkit" }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "net", "time", "io-util", "process", "macros"] }
+
+[lints]
+workspace = true

@@ -11,7 +11,10 @@ resolver = "3"
 # crates/atenia-taskd/testkit holds the stand-in agent that the task-units VM
 # scenario uses (T013); it ships only in the atenia-taskd-testkit package,
 # which only the test image installs.
-members = ["crates/*", "crates/atenia-agent/testkit", "crates/atenia-taskd/testkit", "crates/atenia-toolhost/testkit", "tests/vm/harness"]
+# crates/atenia-tools/testkit holds the HTTPS test server of the built-in
+# tools' tests and VM scenario (T021); it ships only in the
+# atenia-tools-testkit package, which only the test image installs.
+members = ["crates/*", "crates/atenia-agent/testkit", "crates/atenia-taskd/testkit", "crates/atenia-toolhost/testkit", "crates/atenia-tools/testkit", "tests/vm/harness"]
 
 # Metadata every member inherits with `<field>.workspace = true`.
 [workspace.package]
@@ -53,8 +56,9 @@ nix = { version = "0.32.0", default-features = false, features = ["user"] }
 # Property tests (atenia-capd); without the fork and timeout features, which
 # pull in process-spawning helpers the tests do not need.
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
-# Test only (atenia-models): a CA and server certificates made when a test
-# runs, so no key is ever in the repository; with ring, like rustls.
+# Test only (atenia-models, atenia-tools-testkit): a CA and server
+# certificates made when a test runs, so no key is ever in the repository;
+# with ring, like rustls.
 rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "ring"] }
 regex = { version = "1.13.2", default-features = false, features = ["std", "perf", "unicode"] }
 # Grants in /var/lib/atenia-capd/grants.sqlite (ADR-0002, ADR-0005), with the
