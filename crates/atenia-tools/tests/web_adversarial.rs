@@ -504,7 +504,11 @@ fn every_url_that_is_not_https_is_refused_without_a_connection() {
         );
     }
     assert!(w.proxy.asked().is_empty(), "nothing reached the proxy");
-    assert_eq!(w.heads(), Vec::<String>::new(), "nothing reached the server");
+    assert_eq!(
+        w.heads(),
+        Vec::<String>::new(),
+        "nothing reached the server"
+    );
 }
 
 #[test]

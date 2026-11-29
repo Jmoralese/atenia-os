@@ -43,7 +43,7 @@ const TMPFS_MAGIC: i64 = 0x0102_1994;
 /// Where the race tests build their trees: a tmpfs, never a disk.
 ///
 /// On 2026-11-29 the WSL2 kernel raised an ext4 error while these races ran
-/// on the dev container's disk ("ext4_dx_csum_set: dir seems corrupt",
+/// on the dev container's disk ("`ext4_dx_csum_set`: dir seems corrupt",
 /// then the journal aborted and the whole file system was remounted
 /// read-only); the create race, which fills a directory that keeps being
 /// exchanged, was running. A test must never be able to damage the
