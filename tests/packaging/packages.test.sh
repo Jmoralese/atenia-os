@@ -76,7 +76,7 @@ done
 for file in atenia.db atenia.db.sig atenia.files atenia.files.sig; do
     [[ -f "${REPO}/${file}" && ! -L "${REPO}/${file}" ]] || fail "${file} is missing or a link"
 done
-assert_eq "atenia-capd atenia-common atenia-keyring atenia-taskd" \
+assert_eq "atenia-capd atenia-common atenia-keyring atenia-taskd atenia-toolhost atenia-toolhost-testkit" \
     "$(bsdtar -tf "${REPO}/atenia.db" | sed -n 's|-[^-]*-[^-]*/desc$||p' | sort | paste -sd' ')" \
     "packages in the database"
 
@@ -99,7 +99,7 @@ pm "${WORK}/good.conf" good -Sy
 assert_eq 0 "${RUN_STATUS}" "pacman -Sy (${RUN_OUT} ${RUN_ERR})"
 # Only [atenia] is configured, so dependencies on Arch packages (pacman)
 # cannot resolve; -dd skips that check, not the signature checks.
-pm "${WORK}/good.conf" good -Swdd atenia-capd atenia-common atenia-keyring
+pm "${WORK}/good.conf" good -Swdd atenia-capd atenia-common atenia-keyring atenia-toolhost atenia-toolhost-testkit
 assert_eq 0 "${RUN_STATUS}" "pacman -Sw (${RUN_OUT} ${RUN_ERR})"
 assert_contains "${RUN_OUT}" "checking package integrity" "pacman -Sw"
 
@@ -244,6 +244,19 @@ pkginfo="$(bsdtar -xOf "${REPO}/${taskd_pkg}" .PKGINFO)"
 for dep in atenia-common glibc libgcc; do
     assert_contains "${pkginfo}" "depend = ${dep}" ".PKGINFO of ${taskd_pkg}"
 done
+
+t "atenia-toolhost ships the tool host, the launcher and the egress proxy, and needs bubblewrap"
+toolhost_pkg="$(printf '%s\n' "${PACKAGES[@]}" | grep '^atenia-toolhost-[0-9]')"
+assert_eq "usr/lib/atenia/atenia-egress usr/lib/atenia/atenia-sandbox-exec usr/lib/atenia/atenia-toolhost usr/share/doc/atenia/toolhost.md" \
+    "$(bsdtar -tf "${REPO}/${toolhost_pkg}" | grep -vE '^\.(PKGINFO|BUILDINFO|MTREE)$' | grep -v '/$' | sort | paste -sd' ')" \
+    "files of ${toolhost_pkg}"
+assert_contains "$(bsdtar -xOf "${REPO}/${toolhost_pkg}" .PKGINFO)" "depend = bubblewrap" ".PKGINFO of ${toolhost_pkg}"
+
+t "atenia-toolhost-testkit ships only test programs and test manifests, outside the tool directories"
+testkit_pkg="$(printf '%s\n' "${PACKAGES[@]}" | grep '^atenia-toolhost-testkit-')"
+assert_eq "usr/lib/atenia/test/atenia-test-drive usr/lib/atenia/test/atenia-test-probe usr/share/atenia/test/toolhost/toolhost-a.json usr/share/atenia/test/toolhost/toolhost-b.json usr/share/atenia/test/toolhost/toolhost-c.json usr/share/atenia/test/toolhost/toolhost-d.json usr/share/atenia/test/tools/probe-net.toml usr/share/atenia/test/tools/probe.toml" \
+    "$(bsdtar -tf "${REPO}/${testkit_pkg}" | grep -vE '^\.(PKGINFO|BUILDINFO|MTREE)$' | grep -v '/$' | sort | paste -sd' ')" \
+    "files of ${testkit_pkg}"
 
 t "the key is a development key, and no private key material is in the output"
 packets="$(gpg --batch --list-packets "${KEYS}/atenia.gpg" 2>&1)"

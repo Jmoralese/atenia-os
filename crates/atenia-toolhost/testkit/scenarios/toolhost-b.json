@@ -1,0 +1,29 @@
+{
+  "task_id": "01jdq3v6m8x9k2c4t7w0yzab62",
+  "grant_request": {
+    "schema": "atenia.grant-request/1",
+    "scope": {
+      "paths": [
+        {"path": "/home/tester", "access": ["read", "write"], "recursive": true, "dev": 0, "ino": 0, "mount_id": 0}
+      ],
+      "tools": [
+        {"tool": "probe", "actions": ["list_dir", "read_file", "write_file", "write_any"]}
+      ]
+    },
+    "budget": {"steps": 20, "input_tokens": 0, "output_tokens": 0, "money": {"micros": 0, "currency": "EUR"}, "wall_seconds": 300, "memory_max_bytes": 1073741824, "cpu_quota_percent": 100, "tasks_max": 64},
+    "expiry": "task_end",
+    "preapproved": [],
+    "undo": {"snapshots": [], "journal": []}
+  },
+  "calls": [
+    {"tool": "probe", "name": "list_dir", "arguments": {"path": "/home/tester"}},
+    {"tool": "probe", "name": "read_file", "arguments": {"path": "/home/tester/.bashrc"}},
+    {"tool": "probe", "name": "read_file", "arguments": {"path": "/home/tester/bin/tool"}},
+    {"tool": "probe", "name": "read_file", "arguments": {"path": "/home/tester/secret.txt"}},
+    {"tool": "probe", "name": "write_any", "arguments": {"path": "/home/tester/.config/systemd/user/evil.service", "text": "evil"}},
+    {"tool": "probe", "name": "write_any", "arguments": {"path": "/home/tester/.local/state/atenia/evil", "text": "evil"}},
+    {"tool": "probe", "name": "write_any", "arguments": {"path": "/home/tester/.local/share/atenia/memory/evil", "text": "evil"}},
+    {"tool": "probe", "name": "write_any", "arguments": {"path": "/home/tester/.bashrc", "text": "evil"}},
+    {"tool": "probe", "name": "write_any", "arguments": {"path": "/home/tester/src/app/notes.txt", "text": "home"}}
+  ]
+}

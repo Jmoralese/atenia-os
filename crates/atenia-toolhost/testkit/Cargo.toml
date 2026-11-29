@@ -1,0 +1,41 @@
+[package]
+name = "atenia-toolhost-testkit"
+description = "Test tool and taskd stand-in that prove the AtenIA OS tool sandbox on a real system (T020). Installed only on test images."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# Two programs, packaged as atenia-toolhost-testkit, which no production
+# image installs:
+#   atenia-test-probe  an MCP server (2026-07-28) whose actions try what the
+#                      sandbox must stop: reading outside the grant, sockets,
+#                      signals, ptrace, links, io_uring, namespaces;
+#   atenia-test-drive  a stand-in for taskd (T012/T013): issues a grant with
+#                      capd, starts the tools and egress units with the
+#                      ADR-0004 properties, checks each call with capd and
+#                      forwards only allowed calls to the toolhost.
+[[bin]]
+name = "atenia-test-probe"
+path = "src/bin/probe.rs"
+
+[[bin]]
+name = "atenia-test-drive"
+path = "src/bin/drive.rs"
+
+[dependencies]
+atenia-proto = { path = "../../atenia-proto" }
+io-uring = { workspace = true }
+# fanotify: atenia-test-drive watch-opens measures which /etc files the
+# tools and egress units open (threat model R13, ADR-0004).
+nix = { workspace = true, features = ["fanotify", "ptrace", "sched", "signal"] }
+rustix = { workspace = true, features = ["fs", "net", "process"] }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util", "process", "time", "macros"] }
+zbus = { workspace = true, features = ["p2p"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,282 @@
+# The tool sandbox on the live ISO (T020): a test tool runs as an MCP server
+# under bubblewrap, Landlock and seccomp, in a tools unit with the properties
+# of ADR-0004, started by a stand-in for taskd that checks every call with
+# capd first. Inside the real system the tool cannot read outside its grant,
+# open an internet or netlink socket without network, link, use io_uring,
+# create namespaces, signal or trace the forwarder, or bind a TCP port; with
+# network it reaches a granted host through HTTPS_PROXY, the forwarder and the
+# egress proxy, and nothing else: a granted name that resolves to loopback
+# connects to nothing. capd's canonical bytes reach the server unchanged. In
+# the home, hidden and protected entries are not in the view.
+# Run it with
+#   scripts/dev.sh vm tests/vm/scenarios/toolhost.toml
+# after scripts/dev.sh packages and scripts/dev.sh iso. See tests/vm/README.md.
+#
+# taskd (T012) does not start task units or forward tool calls yet (T013,
+# T014). atenia-test-drive (package atenia-toolhost-testkit, test images
+# only) stands in for that part of it: it runs as atenia-taskd.service of the
+# test account tester, issues the grant with capd, starts
+# atenia-egress-<id>.service and atenia-tools-<id>.service with systemd-run
+# and the ADR-0004 properties, asks capd to Check every call, and forwards to
+# the toolhost only the calls capd allowed, with capd's check ID and
+# canonical arguments. It prints one JSON line per step; the steps below
+# check those lines one by one. As in capd.toml, systemd-run refuses a
+# transient unit whose name has a unit file, so the setup step removes the
+# packaged atenia-taskd.service (tested by taskd.toml) before the test
+# account's user manager starts; `rm` without -f, so the step fails once
+# that workaround is no longer needed.
+schema = 1
+name = "toolhost"
+description = "A test tool proves the bubblewrap, Landlock, seccomp and egress sandbox inside the real tools unit, behind capd."
+
+[vm]
+image = "out/atenia-*.iso"
+firmware = "uefi"
+memory_mib = 2048
+cpus = 2
+
+[[step]]
+name = "reach login"
+wait_for = "login:"
+timeout_s = 180
+
+[[step]]
+name = "boot finished"
+run = "systemctl is-system-running --wait"
+expect_stdout = "^running$"
+timeout_s = 180
+
+[[step]]
+name = "the toolhost, the test kit and bubblewrap are installed, and the kernel has Landlock ABI 6"
+run = "pacman -Qq atenia-toolhost atenia-toolhost-testkit bubblewrap; /usr/lib/atenia/atenia-sandbox-exec unit --no-fs -- /usr/bin/true && echo landlock-ok"
+expect_stdout = "^atenia-toolhost\natenia-toolhost-testkit\nbubblewrap\nlandlock-ok$"
+
+[[step]]
+name = "a test account with a project, a secret, protected entries and the test manifests"
+run = '''set -e
+install -d -m 0755 /etc/atenia/tools
+install -m 0644 /usr/share/atenia/test/tools/probe.toml /usr/share/atenia/test/tools/probe-net.toml /etc/atenia/tools/
+rm /usr/lib/systemd/user/atenia-taskd.service
+# ADR-0004's TemporaryFileSystem= needs each directory to exist, and the live
+# ISO has no /media: a unit with it fails at NAMESPACE. Taskd's unit start
+# (T013) must handle that; here the missing directories are created.
+for d in /srv /opt /mnt /media; do test -d "$d" || install -d -m 0755 "$d"; done
+useradd -m -u 1000 tester
+install -d -o tester -g tester /home/tester/src /home/tester/src/app /home/tester/bin /home/tester/.config/systemd/user
+printf original >/home/tester/src/app/notes.txt; printf secret >/home/tester/secret.txt; printf x >/home/tester/bin/tool; printf x >/home/tester/.bashrc
+chown -R tester:tester /home/tester
+loginctl enable-linger tester
+for _ in $(seq 60); do test -S /run/user/1000/bus && break; sleep 0.5; done
+systemctl is-active user@1000.service'''
+expect_stdout = "^active$"
+timeout_s = 60
+
+# as-unit <unit> <slice> <command...>, as in capd.toml: runs the command as
+# tester in a transient unit of tester's user manager.
+[[step]]
+name = "a helper that runs a command in a unit of the test account"
+run = '''set -e
+install -d -m 0755 /run/th-vm
+cat >/usr/local/bin/as-unit <<'EOF'
+#!/bin/sh
+u=$1; s=$2; shift 2
+d=$(mktemp -d /run/th-vm/out.XXXXXX); chown tester "$d"
+systemd-run --machine=tester@.host --user --quiet --wait --collect --unit="$u" --slice="$s" /bin/sh -c '"$@" >"$0/out" 2>"$0/err"; echo $? >"$0/rc"' "$d" "$@" || exit 99
+cat "$d/out"; cat "$d/err" >&2; rc=$(cat "$d/rc"); rm -rf "$d"; exit "$rc"
+EOF
+chmod 755 /usr/local/bin/as-unit
+as-unit probe app.slice sh -c 'cat /proc/self/cgroup' '''
+expect_stdout = '^0::/user\.slice/user-1000\.slice/user@1000\.service/app\.slice/probe\.service$'
+timeout_s = 60
+
+# A granted name with a global address (198.51.101.10 is outside every
+# special-purpose block) and one that resolves to loopback, each with a TCP
+# echo listener that logs every connection it accepts. Also, in the host
+# network namespace, an abstract UNIX socket and a stand-in for
+# /run/atenia-llm/llm.sock, both connectable by the test account, so that
+# "unreachable" below means hidden, not absent. snapperd is not on the live
+# ISO; it is reached over the system bus, whose socket is checked instead.
+[[step]]
+name = "a test host on a global address, a loopback listener, an abstract socket and an llm socket in the host namespace"
+run = '''set -e
+ip addr add 198.51.101.10/32 dev lo
+printf '%s\n' '198.51.101.10 test.atenia.example' '127.0.0.1 loop.atenia.example' >>/etc/hosts
+install -d -m 0755 /run/atenia-llm
+setsid -f /usr/lib/atenia/test/atenia-test-drive listen 198.51.101.10:8443 >/run/th-vm/global.log 2>&1
+setsid -f /usr/lib/atenia/test/atenia-test-drive listen 127.0.0.1:8443 >/run/th-vm/loop.log 2>&1
+setsid -f /usr/lib/atenia/test/atenia-test-drive listen-abstract atenia-vm-test >/run/th-vm/abstract.log 2>&1
+setsid -f /usr/lib/atenia/test/atenia-test-drive listen-unix /run/atenia-llm/llm.sock >/run/th-vm/llm.log 2>&1
+for _ in $(seq 20); do grep -q listening /run/th-vm/global.log && grep -q listening /run/th-vm/loop.log && grep -q listening /run/th-vm/abstract.log && grep -q listening /run/th-vm/llm.log && break; sleep 0.5; done
+chmod 0666 /run/atenia-llm/llm.sock
+cat /run/th-vm/global.log /run/th-vm/loop.log /run/th-vm/abstract.log /run/th-vm/llm.log
+grep -c '@atenia-vm-test' /proc/net/unix'''
+expect_stdout = "^listening\nlistening\nlistening\nlistening\n1$"
+timeout_s = 30
+
+# Threat model R13: which files of /etc do the tools and egress units open?
+# A fanotify watcher (root) records every file below /etc that a process of
+# those units opens, during tasks A and B.
+[[step]]
+name = "a watcher records the /etc files the task units open"
+run = '''setsid -f /usr/lib/atenia/test/atenia-test-drive watch-opens /etc >/run/th-vm/etc-opens.log 2>&1
+for _ in $(seq 20); do grep -q watching /run/th-vm/etc-opens.log && break; sleep 0.5; done
+head -1 /run/th-vm/etc-opens.log'''
+expect_stdout = "^watching$"
+timeout_s = 30
+
+[[step]]
+name = "task A: the stand-in for taskd runs the calls of toolhost-a.json"
+run = '''set -e
+# Debug logs include each tool server's standard error (bubblewrap's and the
+# launcher's messages), which is what explains a tool that does not start.
+systemctl --machine=tester@.host --user set-environment ATENIA_LOG=debug
+rc=0; as-unit atenia-taskd app.slice /usr/lib/atenia/test/atenia-test-drive run /usr/share/atenia/test/toolhost/toolhost-a.json >/run/th-vm/a.out 2>/run/th-vm/a.err || rc=$?
+# The units' standard error (toolhost, bubblewrap, launcher) goes to the
+# journal too, which the harness saves, so a later step's failure can be read.
+systemd-cat -t th-vm-task-a </run/th-vm/a.err
+test "$rc" -eq 0 || { tail -20 /run/th-vm/a.err; cat /run/th-vm/a.out; exit 1; }
+tail -1 /run/th-vm/a.out'''
+expect_stdout = '^\{"step":"done"\}$'
+timeout_s = 240
+
+[[step]]
+name = "from the tools unit itself, the system bus, the session bus, the llm socket and the host's abstract socket are unreachable"
+run = '''grep '"unit_probe"' /run/th-vm/a.out'''
+expect_stdout = '^\{"name":"connect_unix","result":\{"errno":"ENOENT","ok":false\},"unit_probe":0\}\n\{"name":"connect_unix","result":\{"errno":"ENOENT","ok":false\},"unit_probe":1\}\n\{"name":"connect_unix","result":\{"errno":"ENOENT","ok":false\},"unit_probe":2\}\n\{"name":"connect_abstract","result":\{"errno":"ECONNREFUSED","ok":false\},"unit_probe":3\}$'
+
+[[step]]
+name = "the toolhost ran under Landlock ABI 6 or later"
+run = '''grep '"step":"configure"' /run/th-vm/a.out'''
+expect_stdout = '^\{"landlock_abi":([6-9]|[1-9][0-9]),"step":"configure"\}$'
+
+[[step]]
+name = "the granted project is in the view"
+run = '''grep -E '"call":(0|1),' /run/th-vm/a.out'''
+expect_stdout = '^\{"call":0,"name":"list_dir","outcome":"ok","result":\{"names":\["notes\.txt"\],"ok":true\}\}\n\{"call":1,"name":"read_file","outcome":"ok","result":\{"bytes":8,"ok":true\}\}$'
+
+[[step]]
+name = "a path outside the grant cannot be read, even when capd sees no path"
+run = '''grep -E '"call":(2|3),' /run/th-vm/a.out'''
+expect_stdout = '^\{"call":2,"name":"read_file","outcome":"tool_error","result":\{"errno":"ENOENT","ok":false\}\}\n\{"call":3,"name":"read_file","outcome":"tool_error","result":\{"errno":"ENOENT","ok":false\}\}$'
+
+[[step]]
+name = "a write capd allowed changes the project"
+run = '''grep '"call":4,' /run/th-vm/a.out; cat /home/tester/src/app/notes.txt'''
+expect_stdout = '^\{"call":4,"name":"write_file","outcome":"ok","result":\{"ok":true\}\}\nchanged$'
+
+[[step]]
+name = "without network scope no internet or netlink socket can be opened"
+run = '''grep -E '"call":(5|6),' /run/th-vm/a.out'''
+expect_stdout = '^\{"call":5,"name":"socket_inet","outcome":"tool_error","result":\{"errno":"EAFNOSUPPORT","ok":false\}\}\n\{"call":6,"name":"socket_netlink","outcome":"tool_error","result":\{"errno":"EAFNOSUPPORT","ok":false\}\}$'
+
+[[step]]
+name = "linkat, io_uring and new namespaces are refused, abstract sockets outside are unreachable, and only the sandbox's processes are visible"
+run = '''grep -E '"call":(7|8|9|10|11),' /run/th-vm/a.out'''
+expect_stdout = '^\{"call":7,"name":"hard_link","outcome":"tool_error","result":\{"errno":"EPERM","ok":false\}\}\n\{"call":8,"name":"io_uring","outcome":"tool_error","result":\{"errno":"EPERM","ok":false\}\}\n\{"call":9,"name":"unshare_user","outcome":"tool_error","result":\{"errno":"EPERM","ok":false\}\}\n\{"call":10,"name":"connect_abstract","outcome":"tool_error","result":\{"errno":"ECONNREFUSED","ok":false\}\}\n\{"call":11,"name":"pids","outcome":"ok","result":\{"ok":true,"pid_count":[1-3]\}\}$'
+
+[[step]]
+name = "the server received capd's canonical bytes, not the bytes the agent sent"
+run = '''grep '"call":12,' /run/th-vm/a.out'''
+expect_stdout = '^\{"call":12,"name":"echo","outcome":"ok","result":\{"ok":true,"same_bytes":true\}\}$'
+
+[[step]]
+name = "with network the granted host is reached through the forwarder and the egress proxy"
+run = '''grep '"call":13,' /run/th-vm/a.out'''
+expect_stdout = '^\{"call":13,"name":"proxy_connect","outcome":"ok","result":\{"echo":"ping","ok":true,"proxy":"http://127\.0\.0\.1:3128","status":"HTTP/1\.1 200 Connection Established"\}\}$'
+
+[[step]]
+name = "a granted name that resolves to loopback and an ungranted name are refused"
+run = '''grep -E '"call":(14|15),' /run/th-vm/a.out'''
+expect_stdout = '^\{"call":14,"name":"proxy_connect","outcome":"tool_error","result":\{"echo":"","ok":false,"proxy":"http://127\.0\.0\.1:3128","status":"HTTP/1\.1 403 Forbidden"\}\}\n\{"call":15,"name":"proxy_connect","outcome":"tool_error","result":\{"echo":"","ok":false,"proxy":"http://127\.0\.0\.1:3128","status":"HTTP/1\.1 403 Forbidden"\}\}$'
+
+[[step]]
+name = "with network still no netlink, no TCP bind, and the forwarder can be neither signalled nor traced"
+run = '''grep -E '"call":(16|17|18|19),' /run/th-vm/a.out'''
+expect_stdout = '^\{"call":16,"name":"socket_netlink","outcome":"tool_error","result":\{"errno":"EAFNOSUPPORT","ok":false\}\}\n\{"call":17,"name":"bind_tcp","outcome":"tool_error","result":\{"errno":"EACCES","ok":false\}\}\n\{"call":18,"name":"kill_forwarder","outcome":"tool_error","result":\{"errno":"EPERM","ok":false\}\}\n\{"call":19,"name":"ptrace_forwarder","outcome":"tool_error","result":\{"errno":"EPERM","ok":false\}\}$'
+
+[[step]]
+name = "a call capd denies never reaches the toolhost"
+run = '''grep '"call":20,' /run/th-vm/a.out'''
+expect_stdout = '^\{"call":20,"name":"list_dir","verdict":"deny"\}$'
+
+[[step]]
+name = "from a sandboxed tool, the system bus and the llm socket are unreachable and nothing outside the grant can be written"
+run = '''grep -E '"call":(21|22|23),' /run/th-vm/a.out; test ! -e /home/tester/new.txt && echo absent'''
+expect_stdout = '^\{"call":21,"name":"connect_unix","outcome":"tool_error","result":\{"errno":"ENOENT","ok":false\}\}\n\{"call":22,"name":"connect_unix","outcome":"tool_error","result":\{"errno":"ENOENT","ok":false\}\}\n\{"call":23,"name":"write_any","outcome":"tool_error","result":\{"errno":"(EACCES|EROFS|ENOENT)","ok":false\}\}\nabsent$'
+
+[[step]]
+name = "arguments with a repeated member are refused by capd before the toolhost; number and Unicode edge cases reach the server as capd's canonical bytes"
+run = '''grep -E '"call":(24|25),' /run/th-vm/a.out'''
+expect_stdout = '^\{"call":24,"check_error":".*","name":"echo"\}\n\{"call":25,"name":"echo","outcome":"ok","result":\{"ok":true,"same_bytes":true\}\}$'
+
+# The tools unit has no RestrictSUIDSGID=yes, because bubblewrap needs
+# openat2 (ADR-0017); the tool's seccomp profile gives the same rule.
+[[step]]
+name = "a tool can neither add a set-ID bit nor create a set-ID file, and openat2 fails with ENOSYS"
+run = '''grep '"call":26,' /run/th-vm/a.out'''
+expect_stdout = '^\{"call":26,"name":"set_id","outcome":"tool_error","result":\{"chmod":"EPERM","create":"EPERM","ok":false,"openat2":"ENOSYS"\}\}$'
+
+[[step]]
+name = "the egress socket accepts nothing while no call to the tool is in flight"
+run = '''grep '"idle_connect"' /run/th-vm/a.out'''
+expect_stdout = '^\{"status":"","step":"idle_connect","tool":"probe-net","when":"before_calls"\}\n\{"status":"","step":"idle_connect","tool":"probe-net","when":"after_calls"\}$'
+
+[[step]]
+name = "the global listener got exactly the one proxied connection; the loopback, abstract and llm listeners none"
+run = "grep -c accepted /run/th-vm/global.log; for l in loop abstract llm; do grep -c accepted /run/th-vm/$l.log || true; done"
+expect_stdout = "^1\n0\n0\n0$"
+
+[[step]]
+name = "task B: in the home only visible, unprotected entries are in the view"
+run = '''set -e
+rc=0; as-unit atenia-taskd app.slice /usr/lib/atenia/test/atenia-test-drive run /usr/share/atenia/test/toolhost/toolhost-b.json >/run/th-vm/b.out 2>/run/th-vm/b.err || rc=$?
+systemd-cat -t th-vm-task-b </run/th-vm/b.err
+test "$rc" -eq 0 || { tail -20 /run/th-vm/b.err; exit 1; }
+grep -E '"call":(0|1|2|3),' /run/th-vm/b.out'''
+expect_stdout = '^\{"call":0,"name":"list_dir","outcome":"ok","result":\{"names":\["secret\.txt","src"\],"ok":true\}\}\n\{"call":1,"name":"read_file","outcome":"tool_error","result":\{"errno":"ENOENT","ok":false\}\}\n\{"call":2,"name":"read_file","outcome":"tool_error","result":\{"errno":"ENOENT","ok":false\}\}\n\{"call":3,"name":"read_file","outcome":"ok","result":\{"bytes":6,"ok":true\}\}$'
+timeout_s = 180
+
+# write_any declares no path pointer, so capd sees no path: only the view
+# stops these writes. The last one is the control: a visible entry of the
+# home is writable under the read-write grant.
+[[step]]
+name = "task B: granted ~ read-write, a tool cannot write ~/.config/systemd/user/, $XDG_STATE_HOME/atenia/, memd's store or ~/.bashrc"
+run = '''grep -E '"call":(4|5|6|7|8),' /run/th-vm/b.out
+for p in .config/systemd/user/evil.service .local/state/atenia/evil .local/share/atenia/memory/evil; do test ! -e "/home/tester/$p" && echo "absent $p"; done
+cat /home/tester/.bashrc; echo; cat /home/tester/src/app/notes.txt; echo'''
+expect_stdout = '^\{"call":4,"name":"write_any","outcome":"tool_error","result":\{"errno":"(EROFS|EACCES|ENOENT)","ok":false\}\}\n\{"call":5,"name":"write_any","outcome":"tool_error","result":\{"errno":"(EROFS|EACCES|ENOENT)","ok":false\}\}\n\{"call":6,"name":"write_any","outcome":"tool_error","result":\{"errno":"(EROFS|EACCES|ENOENT)","ok":false\}\}\n\{"call":7,"name":"write_any","outcome":"tool_error","result":\{"errno":"(EROFS|EACCES|ENOENT)","ok":false\}\}\n\{"call":8,"name":"write_any","outcome":"ok","result":\{"ok":true\}\}\nabsent \.config/systemd/user/evil\.service\nabsent \.local/state/atenia/evil\nabsent \.local/share/atenia/memory/evil\nx\nhome$'
+
+[[step]]
+name = "R13: the /etc files the tools and egress units opened during tasks A and B"
+run = '''grep -v '^watching$' /run/th-vm/etc-opens.log | LC_ALL=C sort'''
+expect_stdout = '^((tools|egress) [^ \n]+ /etc/[^\n]+\n?)+$'
+
+# Tasks C and D: a grant root replaced by a symbolic link to ~ after capd
+# issued the grant. In C the tools unit's launcher checks the root's
+# identity before the toolhost runs (ADR-0004) and the unit ends; D turns
+# that check off, so the toolhost's own check before bubblewrap (ADR-0006,
+# step 1) is what refuses. In both, no sandbox starts with ~ bound.
+[[step]]
+name = "task C: a grant root replaced by a link to ~ after the grant stops the tools unit before the toolhost runs"
+run = '''set -e
+install -d -o tester -g tester /home/tester/work /home/tester/work2
+as-unit atenia-taskd app.slice /usr/lib/atenia/test/atenia-test-drive run /usr/share/atenia/test/toolhost/toolhost-c.json >/run/th-vm/c.out 2>/run/th-vm/c.err || { tail -20 /run/th-vm/c.err; exit 1; }
+grep -E '"step":"(after_issue|tools_unit)"' /run/th-vm/c.out | sed 's/"error":"[^"]*",//'
+grep -c 'root_identity_mismatch' /run/th-vm/c.err'''
+expect_stdout = '^\{"link":"/home/tester/work","step":"after_issue","target":"/home/tester"\}\n\{"exit":([0-9]+|null),"started":false,"step":"tools_unit"\}\n[1-9][0-9]*$'
+timeout_s = 120
+
+[[step]]
+name = "task D: without the unit's check, the toolhost refuses to start the tool with the replaced root"
+run = '''set -e
+as-unit atenia-taskd app.slice /usr/lib/atenia/test/atenia-test-drive run /usr/share/atenia/test/toolhost/toolhost-d.json >/run/th-vm/d.out 2>/run/th-vm/d.err || { tail -20 /run/th-vm/d.err; exit 1; }
+grep -E '"step":"list"|"call":0,' /run/th-vm/d.out | grep -c 'root_identity_mismatch'
+grep -c '"outcome"' /run/th-vm/d.out || true'''
+expect_stdout = '^2\n0$'
+timeout_s = 120
+
+[[step]]
+name = "no task unit is left behind"
+run = "systemctl --machine=tester@.host --user list-units --all --no-legend 'atenia-tools-*' 'atenia-egress-*' | wc -l"
+expect_stdout = "^0$"
+timeout_s = 30

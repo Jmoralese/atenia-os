@@ -3,6 +3,8 @@ atenia-capd
 atenia-common
 atenia-keyring
 atenia-taskd
+atenia-toolhost
+atenia-toolhost-testkit
 base
 intel-ucode
 linux
