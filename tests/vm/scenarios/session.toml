@@ -1,7 +1,8 @@
 # The graphical session (T028, ADR-0008). Part 1 is the live medium: greetd
 # starts the AtenIA OS session for the unprivileged `live` account once per
 # boot; labwc runs with the AtenIA configuration, atenia-session.target pulls
-# in the background, PipeWire and the portals, and labwc's key binding opens a
+# in the background, PipeWire, the portals and atenia-taskd (ADR-0003,
+# ADR-0008), and labwc's key binding opens a
 # terminal that runs what is typed into it (screenshot "desktop"). Before each
 # screenshot, the kernel's DRM state shows which compositor's framebuffer is
 # on the screen. Leaving labwc stops the target before greetd closes the
@@ -14,8 +15,8 @@
 # automatically (ADR-0014 point 3, issue #30); a wrong password is refused
 # (screenshot "installed-login-failed"); a person with a password logs
 # in through ReGreet with the keyboard, where AtenIA OS is the only session
-# offered, and reaches the same session (screenshots "installed-greeter" and
-# "installed-desktop").
+# offered, and reaches the same session, atenia-taskd included (screenshots
+# "installed-greeter" and "installed-desktop").
 #
 #   scripts/dev.sh vm tests/vm/scenarios/session.toml
 #
@@ -81,6 +82,21 @@ expect_stdout = '^labwc --merge-config\nXDG_CONFIG_DIRS=(.*:)?/usr/share/atenia/
 name = "atenia-session.target pulled in the background, PipeWire and the portals"
 run = "systemctl --machine=live@.host --user is-active graphical-session.target atenia-session.target atenia-background.service pipewire.service wireplumber.service pipewire-pulse.service xdg-desktop-portal.service"
 expect_stdout = '^active(\nactive){6}$'
+
+# ADR-0003 and ADR-0008: the target also pulls in the AtenIA user services.
+# Nothing in the session calls org.atenia.Tasks1 or Decisions1, so taskd is
+# running because the target wants it, not because D-Bus activated it. Its
+# Type=notify start may finish just after the target's, hence the wait.
+# atenia-routerd is not on the medium, and the Wants= on it is ignored.
+[[step]]
+name = "atenia-session.target pulled in atenia-taskd, before any D-Bus call to it"
+run = '''timeout 30 bash -c 'until systemctl --machine=live@.host --user -q is-active atenia-taskd.service; do sleep 1; done'
+systemctl --machine=live@.host --user is-active atenia-taskd.service
+systemctl --machine=live@.host --user show -P WantedBy atenia-taskd.service
+systemctl --machine=live@.host --user show -P ControlGroup atenia-taskd.service
+systemctl --machine=live@.host --user show -P LoadState atenia-routerd.service'''
+expect_stdout = '^active\natenia-session\.target\n/user\.slice/user-1100\.slice/user@1100\.service/app\.slice/atenia-taskd\.service\nnot-found$'
+timeout_s = 60
 
 [[step]]
 name = "autostart gave the user manager the Wayland environment"
@@ -328,6 +344,16 @@ tr '\0' '\n' <"/proc/$pid/environ" | grep -E '^XDG_(CONFIG_DIRS|CURRENT_DESKTOP|
 systemctl --machine=person@.host --user is-active graphical-session.target atenia-session.target atenia-background.service pipewire.service wireplumber.service pipewire-pulse.service xdg-desktop-portal.service | sort | uniq -c | sed 's/^ *//'
 systemctl --machine=person@.host --user show-environment | grep -E '^(WAYLAND_DISPLAY|XDG_CURRENT_DESKTOP)=' | LC_ALL=C sort'''
 expect_stdout = '^XDG_CONFIG_DIRS=(.*:)?/usr/share/atenia/xdg\nXDG_CURRENT_DESKTOP=labwc:wlroots\nXDG_SESSION_DESKTOP=atenia\nXDG_SESSION_TYPE=wayland\n7 active\nWAYLAND_DISPLAY=wayland-0\nXDG_CURRENT_DESKTOP=labwc:wlroots$'
+timeout_s = 60
+
+# As in live's session: the target, not a D-Bus call, started taskd.
+[[step]]
+name = "person's atenia-session.target pulled in atenia-taskd, before any D-Bus call to it"
+run = '''timeout 30 bash -c 'until systemctl --machine=person@.host --user -q is-active atenia-taskd.service; do sleep 1; done'
+systemctl --machine=person@.host --user is-active atenia-taskd.service
+systemctl --machine=person@.host --user show -P WantedBy atenia-taskd.service
+systemctl --machine=person@.host --user show -P ControlGroup atenia-taskd.service'''
+expect_stdout = '^active\natenia-session\.target\n/user\.slice/user-1000\.slice/user@1000\.service/app\.slice/atenia-taskd\.service$'
 timeout_s = 60
 
 [[step]]

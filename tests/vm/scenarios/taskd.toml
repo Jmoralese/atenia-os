@@ -94,9 +94,11 @@ name = "Delete removes the task and scrubs its text from the store files"
 run = "export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus; path=$(busctl --user call org.atenia.Tasks1 /org/atenia/Tasks1 org.atenia.Tasks1 List assu 0 '' 0 | grep -o '/org/atenia/Tasks1/task/[0-9a-z]*' | head -1); busctl --user call org.atenia.Tasks1 \"$path\" org.atenia.Task1 Delete; busctl --user call org.atenia.Tasks1 /org/atenia/Tasks1 org.atenia.Tasks1 List assu 0 '' 0; if cat /root/.local/state/atenia/tasks.sqlite* | grep -aq 'Hello from the VM'; then echo found; else echo clean; fi; stat -c %s /root/.local/state/atenia/tasks.sqlite-wal 2>/dev/null || echo 0"
 expect_stdout = "^a\\(sosstt\\)s 0 \"\"\nclean\n0$"
 
+# Root's taskd only: the live account's graphical session starts a taskd of
+# its own (atenia-session.target pulls it in, T028), which also logs a start.
 [[step]]
 name = "taskd logs to the journal: two starts, one of them after the kill"
-run = "journalctl -q --no-pager -o cat SYSLOG_IDENTIFIER=atenia-taskd | grep -c 'atenia-taskd serving'"
+run = "journalctl -q --no-pager -o cat SYSLOG_IDENTIFIER=atenia-taskd _UID=0 | grep -c 'atenia-taskd serving'"
 expect_stdout = "^2$"
 
 [[step]]

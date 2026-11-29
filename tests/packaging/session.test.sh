@@ -181,8 +181,15 @@ target="${DATA}/systemd/user/atenia-session.target"
 assert_line "${target}" "BindsTo=graphical-session.target"
 assert_line "${target}" "After=graphical-session-pre.target"
 wants="$(sed -n 's/^Wants=//p' "${target}" | tr ' ' '\n' | sort | paste -sd' ')"
-assert_eq "atenia-background.service graphical-session-pre.target pipewire-pulse.service pipewire.service wireplumber.service xdg-desktop-portal.service" \
+assert_eq "atenia-background.service atenia-routerd.service atenia-taskd.service graphical-session-pre.target pipewire-pulse.service pipewire.service wireplumber.service xdg-desktop-portal.service" \
     "${wants}" "Wants="
+# The AtenIA services it wants are the user units of the repository (ADR-0003,
+# ADR-0008), so a misspelt name, which systemd would ignore, fails here.
+for unit in ${wants}; do
+    [[ "${unit}" == atenia-* ]] || continue
+    [[ -f "${DATA}/systemd/user/${unit}" || -f "${REPO_ROOT}/data/systemd/user/${unit}" ]] ||
+        fail "atenia-session.target wants ${unit}, which is not a user unit of the repository"
+done
 assert_eq "/usr/lib/systemd/user/atenia-session.target" \
     "$(installed data/session/systemd/user/atenia-session.target)" "target path"
 

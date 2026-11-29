@@ -435,6 +435,21 @@ live_hash="$(root_file etc/shadow | awk -F: '$1 == "live" {print $2}')"
 assert_eq "" "$(root_file etc/group | awk -F: '$4 ~ /(^|,)live(,|$)/' || true)" \
     "groups that list live as a member"
 
+# The greeter starts a session for any account PAM accepts, and Arch's
+# pam_unix accepts an empty password (nullok); so on the live medium, after a
+# logout, nobody can log in from it only if no account has a usable password
+# (docs/user/desktop-session.md). An "x" in /etc/passwd sends pam_unix to
+# /etc/shadow, where "!" or "*" first locks the account.
+t "every account of the live system has a locked password, none an empty one"
+assert_eq "" "$(root_file etc/passwd | awk -F: '$2 != "x" { print $1 ": " $2 }')" \
+    "passwd entries whose password is not in /etc/shadow"
+shadow="$(root_file etc/shadow)"
+while IFS=: read -r name _; do
+    hash="$(awk -F: -v u="${name}" '$1 == u { print $2; found = 1 } END { if (!found) print "(no entry)" }' <<<"${shadow}")"
+    [[ "${hash}" == "!"* || "${hash}" == "*"* ]] ||
+        fail "${name}'s password field in /etc/shadow is '${hash}', not locked"
+done < <(root_file etc/passwd)
+
 t "every enabled unit on the live system exists (no dangling .wants link)"
 while read -r link target; do
     [[ "${target}" == /* ]] || target="$(dirname "${link}")/${target}"

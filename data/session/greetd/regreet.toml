@@ -2,8 +2,11 @@
 # /usr/share/atenia/greetd/regreet.toml; greetd's default session runs
 # `regreet --config` with this file (/usr/share/atenia/greetd/config.toml).
 # ReGreet lists the sessions in /usr/share/wayland-sessions/, the AtenIA OS
-# session (atenia.desktop) among them. It refuses to start a session for an
-# account that has no password.
+# session (atenia.desktop) among them. It starts a session for any account
+# that PAM accepts, and Arch's PAM configuration (pam_unix with nullok)
+# accepts an empty password, so an account with an empty password can be
+# logged in from the greeter by anyone at the machine; see
+# docs/user/desktop-session.md.
 
 [GTK]
 # The installed theme, icons and fonts (adwaita-icon-theme, noto-fonts);

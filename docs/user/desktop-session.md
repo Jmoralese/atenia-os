@@ -22,11 +22,18 @@ configuration and services, and the greeter hides it (it runs with
 `wayland-sessions/labwc.desktop` takes its place; nothing else reads that
 directory).
 
-Nobody is ever logged in automatically, on any console
+Nobody is logged in automatically
 ([ADR-0014](../adr/0014-serial-autologin-test-images.md) point 3): the
 package's greetd configuration, `/usr/share/atenia/greetd/config.toml`, has
-no `[initial_session]`, and ReGreet refuses to start a session for an
-account that PAM lets in without a password.
+no `[initial_session]`, so greetd only ever shows the login screen.
+
+**An account with an empty password can be logged in by anyone.** ReGreet
+starts a session for any account that PAM accepts, and Arch's PAM
+configuration (`pam_unix` with `nullok`, in `/etc/pam.d/system-auth`)
+accepts an empty password: whoever sits at the machine chooses the account,
+presses **Login** and is in. Give every account a password (`passwd`), or
+lock the ones that must not log in (`passwd -l`). AtenIA OS does not refuse
+such accounts itself yet.
 
 When you log out, the login screen comes back.
 
@@ -42,8 +49,9 @@ differently:
   it again until the next boot, not after a logout and not when greetd
   restarts.
 * The password of `live` is locked. After you log out, the ReGreet login
-  screen appears, and nobody can log in from it: `live` has no password, and
-  no other account has one. Reboot to get a new live session.
+  screen appears, and nobody can log in from it: the password of every
+  account on the medium is locked, none is empty. Reboot to get a new live
+  session.
 * There is no root shell on the screen. Root is logged in automatically on
   the first serial port only (`ttyS0`), for the VM tests; in QEMU's window
   it is under *View → serial0*. Root's password is locked too.
@@ -65,15 +73,23 @@ ISO has (see [iso/README.md](../../iso/README.md)).
 | Fonts and icons | Noto (`noto-fonts`) and the Adwaita icon and cursor themes. |
 | foot | A terminal: Super+Return or Ctrl+Alt+T. |
 
-An AtenIA user service that must run for the whole session joins it through
-the target: its unit has `WantedBy=atenia-session.target` and
-`PartOf=atenia-session.target`, and its package ships the link
-`/usr/lib/systemd/user/atenia-session.target.wants/<unit>`. No package ships
-one yet. `atenia-taskd` is not pulled in by the target: D-Bus starts it the
-first time a program calls `org.atenia.Tasks1` or `org.atenia.Decisions1`.
+The target also pulls in the AtenIA user services
+([ADR-0003](../adr/0003-ipc-dbus.md), [ADR-0008](../adr/0008-desktop.md)), so
+they run from the start of the session rather than only when a program first
+calls them over D-Bus (which also starts them):
+
+| Service | State |
+|---|---|
+| `atenia-taskd.service` | Tasks and decisions (`org.atenia.Tasks1`, `org.atenia.Decisions1`). Installed by the `atenia-taskd` package; on the live medium. |
+| `atenia-routerd.service` | The model router (`org.atenia.Router1`). Not packaged yet; the target's `Wants=` on it does nothing until its package is installed. |
+
+The memory service and atenia-shell join the list when they exist.
 
 When labwc exits, its shutdown script stops `graphical-session.target`, which
-stops `atenia-session.target` and everything that is part of it.
+stops `atenia-session.target` and the units that are part of one of the two
+targets (`PartOf=`), such as the background and `atenia-routerd`.
+`atenia-taskd` is not part of either, so it keeps running until the user
+manager of the account stops.
 
 ## Changing the configuration
 

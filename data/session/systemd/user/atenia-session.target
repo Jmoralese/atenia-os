@@ -4,15 +4,17 @@
 # stops graphical-session.target, which stops this target too (BindsTo=).
 #
 # What it pulls in:
-#   * the desktop parts the atenia-session package depends on, listed below:
-#     the background, PipeWire with WirePlumber and its PulseAudio server,
-#     and the portal frontend (its backends are D-Bus activated);
-#   * AtenIA user services that must run for the whole session: such a unit
-#     has WantedBy=atenia-session.target and PartOf=atenia-session.target, and
-#     its package ships the link
-#     /usr/lib/systemd/user/atenia-session.target.wants/<unit>, so it is part
-#     of the session as soon as its package is installed. None does yet;
-#     atenia-taskd is D-Bus activated instead (data/systemd/user/).
+#   * the desktop parts the atenia-session package depends on: the
+#     background, PipeWire with WirePlumber and its PulseAudio server, and
+#     the portal frontend (its backends are D-Bus activated);
+#   * the AtenIA user services, as ADR-0003 and ADR-0008 decide: they are
+#     D-Bus activated on first use and also pulled in here, so they run from
+#     the start of the session. atenia-taskd (package atenia-taskd) and
+#     atenia-routerd (its unit is data/systemd/user/atenia-routerd.service,
+#     not packaged yet). Each comes with its own package, which
+#     atenia-session does not depend on: systemd ignores a Wants= on a unit
+#     that is not installed. memd and the shell join this list when their
+#     units exist.
 # See docs/user/desktop-session.md.
 
 [Unit]
@@ -22,3 +24,4 @@ BindsTo=graphical-session.target
 Wants=graphical-session-pre.target
 After=graphical-session-pre.target
 Wants=atenia-background.service pipewire.service wireplumber.service pipewire-pulse.service xdg-desktop-portal.service
+Wants=atenia-taskd.service atenia-routerd.service
