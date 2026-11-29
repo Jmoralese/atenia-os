@@ -11,7 +11,7 @@
 # of the history scan, so a change that breaks either is caught before the
 # merge.
 #
-# The repository is private and Actions minutes are limited, so:
+# To keep runs short and spare Actions minutes:
 #   * a newer run on main cancels an older one still running: after a burst
 #     of merges only the latest commit is built;
 #   * the dev container image comes from the same Actions cache entry ci.yml

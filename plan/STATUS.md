@@ -1,13 +1,14 @@
 # Status
 
 Target: **0.1.0** — installable ISO, agent layer working end to end in a VM.
-Repository private until Javier says "launch".
+Repository public since 2026-11-29 (Javier's decision). There is no release
+yet: publishing one, and announcing the project, are Javier's calls.
 
 ## Now
 
 - Phase: F1 core services.
 - Wave: 7 (T017 resumed, T021 built-in tools, T023 taint and irreversibility, T026 memd). T024 waits for T017.
-- GitHub Actions jobs do not start (account spending limit, since 2026-11-29). Until Javier settles it, the local gates and VM scenarios on the final head are the CI, and each merge records them on its PR.
+- GitHub Actions stopped starting jobs on 2026-11-29 (the private repository had used its minutes). Javier made the repository public the same day, which lifts the limit; merges made in between rely on the local gates recorded on each PR.
 
 ## How the loop works
 
