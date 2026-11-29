@@ -479,9 +479,15 @@ impl HostPattern {
     /// Whether `host` matches: equal to an exact pattern, or a proper
     /// subdomain of a `*.` pattern's name. `host` must be in the same form as
     /// patterns are: a lower-case name, or an address in its canonical form
-    /// without brackets.
+    /// without brackets. A `host` that the pattern syntax could not contain
+    /// as an exact host (an empty label, a trailing dot, a character outside
+    /// `a-z`, `0-9` and `-`, a non-canonical address, a `*.` prefix) matches
+    /// nothing (follow-up #47).
     #[must_use]
     pub fn matches(&self, host: &str) -> bool {
+        if host.starts_with("*.") || Self::check(host).is_err() {
+            return false;
+        }
         match self.0.strip_prefix("*.") {
             Some(base) => host
                 .strip_suffix(base)
@@ -1384,6 +1390,36 @@ mod tests {
         ] {
             assert!(HostPattern::parse(bad).is_err(), "{bad:?}");
         }
+    }
+
+    #[test]
+    fn matches_refuses_hosts_the_pattern_syntax_cannot_contain() {
+        let wild = HostPattern::parse("*.example.org").unwrap();
+        let exact = HostPattern::parse("example.org").unwrap();
+        for good in ["a.example.org", "a.b.example.org", "x-1.example.org"] {
+            assert!(wild.matches(good), "{good}");
+        }
+        assert!(exact.matches("example.org"));
+        for bad in [
+            "..example.org",
+            "a/.example.org",
+            "a..example.org",
+            ".example.org",
+            "a.example.org.",
+            "A.example.org",
+            "a b.example.org",
+            "*.a.example.org",
+            "-a.example.org",
+            "",
+        ] {
+            assert!(!wild.matches(bad), "{bad:?}");
+        }
+        assert!(!exact.matches("example.org."));
+        assert!(!exact.matches("*.example.org"));
+        assert!(!wild.matches("example.org"));
+        let addr = HostPattern::parse("2001:db8::1").unwrap();
+        assert!(addr.matches("2001:db8::1"));
+        assert!(!addr.matches("2001:db8:0:0:0:0:0:1"));
     }
 
     #[test]

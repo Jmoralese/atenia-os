@@ -76,7 +76,7 @@ done
 for file in atenia.db atenia.db.sig atenia.files atenia.files.sig; do
     [[ -f "${REPO}/${file}" && ! -L "${REPO}/${file}" ]] || fail "${file} is missing or a link"
 done
-assert_eq "atenia-agent atenia-agent-testkit atenia-capd atenia-common atenia-keyring atenia-llama-server atenia-llama-server-vulkan atenia-llm atenia-session atenia-taskd" \
+assert_eq "atenia-agent atenia-agent-testkit atenia-capd atenia-common atenia-keyring atenia-llama-server atenia-llama-server-vulkan atenia-llm atenia-session atenia-taskd atenia-toolhost atenia-toolhost-testkit" \
     "$(bsdtar -tf "${REPO}/atenia.db" | sed -n 's|-[^-]*-[^-]*/desc$||p' | sort | paste -sd' ')" \
     "packages in the database"
 
@@ -100,7 +100,7 @@ assert_eq 0 "${RUN_STATUS}" "pacman -Sy (${RUN_OUT} ${RUN_ERR})"
 # Only [atenia] is configured, so dependencies on Arch packages (pacman)
 # cannot resolve; -dd skips that check, not the signature checks.
 pm "${WORK}/good.conf" good -Swdd atenia-capd atenia-common atenia-keyring atenia-llm atenia-llama-server atenia-llama-server-vulkan atenia-session atenia-taskd \
-    atenia-agent atenia-agent-testkit
+    atenia-toolhost atenia-toolhost-testkit atenia-agent atenia-agent-testkit
 assert_eq 0 "${RUN_STATUS}" "pacman -Sw (${RUN_OUT} ${RUN_ERR})"
 assert_contains "${RUN_OUT}" "checking package integrity" "pacman -Sw"
 
@@ -257,6 +257,19 @@ agent_testkit_pkg="$(printf '%s\n' "${PACKAGES[@]}" | grep '^atenia-agent-testki
 assert_eq "usr/lib/atenia/test/atenia-agent-drive usr/share/atenia/test/agent/agent-a.json usr/share/atenia/test/agent/agent-b.json" \
     "$(bsdtar -tf "${REPO}/${agent_testkit_pkg}" | grep -vE '^\.(PKGINFO|BUILDINFO|MTREE)$' | grep -v '/$' | LC_ALL=C sort | paste -sd' ')" \
     "files of ${agent_testkit_pkg}"
+
+t "atenia-toolhost ships the tool host, the launcher and the egress proxy, and needs bubblewrap"
+toolhost_pkg="$(printf '%s\n' "${PACKAGES[@]}" | grep '^atenia-toolhost-[0-9]')"
+assert_eq "usr/lib/atenia/atenia-egress usr/lib/atenia/atenia-sandbox-exec usr/lib/atenia/atenia-toolhost usr/share/doc/atenia/toolhost.md" \
+    "$(bsdtar -tf "${REPO}/${toolhost_pkg}" | grep -vE '^\.(PKGINFO|BUILDINFO|MTREE)$' | grep -v '/$' | sort | paste -sd' ')" \
+    "files of ${toolhost_pkg}"
+assert_contains "$(bsdtar -xOf "${REPO}/${toolhost_pkg}" .PKGINFO)" "depend = bubblewrap" ".PKGINFO of ${toolhost_pkg}"
+
+t "atenia-toolhost-testkit ships only test programs and test manifests, outside the tool directories"
+testkit_pkg="$(printf '%s\n' "${PACKAGES[@]}" | grep '^atenia-toolhost-testkit-')"
+assert_eq "usr/lib/atenia/test/atenia-test-drive usr/lib/atenia/test/atenia-test-probe usr/share/atenia/test/toolhost/toolhost-a.json usr/share/atenia/test/toolhost/toolhost-b.json usr/share/atenia/test/toolhost/toolhost-c.json usr/share/atenia/test/toolhost/toolhost-d.json usr/share/atenia/test/tools/probe-net.toml usr/share/atenia/test/tools/probe.toml" \
+    "$(bsdtar -tf "${REPO}/${testkit_pkg}" | grep -vE '^\.(PKGINFO|BUILDINFO|MTREE)$' | grep -v '/$' | sort | paste -sd' ')" \
+    "files of ${testkit_pkg}"
 
 t "atenia-session ships the session, greetd and labwc files, executable where they are scripts"
 session_pkg="$(printf '%s\n' "${PACKAGES[@]}" | grep '^atenia-session-')"

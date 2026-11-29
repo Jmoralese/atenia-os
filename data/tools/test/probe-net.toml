@@ -1,0 +1,41 @@
+# Manifest of the sandbox test tool with network (T020): the same program as
+# probe.toml, with network = "proxy", so that it reaches the egress proxy
+# through the forwarder. Shipped by atenia-toolhost-testkit in
+# /usr/share/atenia/test/tools/ and copied into /etc/atenia/tools/ only by the
+# VM scenario tests/vm/scenarios/toolhost.toml.
+schema = 1
+id = "probe-net"
+name = "Sandbox probe with network (test)"
+exec = "/usr/lib/atenia/test/atenia-test-probe"
+protocol = ["2026-07-28"]
+
+[sandbox]
+network = "proxy"
+
+[[action]]
+name = "proxy_connect"
+effect = "egress"
+
+[[action]]
+name = "socket_inet"
+effect = "egress"
+
+[[action]]
+name = "socket_netlink"
+effect = "egress"
+
+[[action]]
+name = "bind_tcp"
+effect = "egress"
+
+[[action]]
+name = "kill_forwarder"
+effect = "egress"
+
+[[action]]
+name = "ptrace_forwarder"
+effect = "egress"
+
+[[action]]
+name = "read_file"
+effect = "egress"
