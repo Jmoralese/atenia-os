@@ -523,6 +523,270 @@ fn an_unknown_entity_a_foreign_database_and_a_link_are_refused() {
     ));
 }
 
+// ------------------------------------------------------------------
+// Added by the tester (T026): boundaries of the scrub that the cases above
+// do not reach.
+
+/// Every file of the store that holds any of `needles`: text needles (valid
+/// UTF-8) whole, vector needles also when a page header cuts them
+/// (`contains_split`; for text, half a marker would match other markers).
+fn holders(f: &Fixture, needles: &[&[u8]]) -> Vec<(PathBuf, usize)> {
+    let mut found = Vec::new();
+    for path in store_files(&f.path) {
+        let Ok(bytes) = fs::read(&path) else { continue };
+        for (i, n) in needles.iter().enumerate() {
+            let hit = if std::str::from_utf8(n).is_ok() {
+                atenia_memd_testkit::contains(&bytes, n)
+            } else {
+                atenia_memd_testkit::contains_split(&bytes, n)
+            };
+            if hit {
+                found.push((path.clone(), i));
+            }
+        }
+    }
+    found
+}
+
+/// A long fact spans overflow pages: the words in its middle and at its end
+/// are in pages other than the one that holds its start, so a scan for the
+/// start alone could miss what an overflow page keeps.
+#[test]
+fn the_whole_text_of_a_long_fact_is_scrubbed_not_only_its_start() {
+    let f = Fixture::new();
+    let mut store = f.open();
+    let text = format!(
+        "HEADMARK-1f0a {} MIDMARK-1f0a {} TAILMARK-1f0a",
+        "filler ".repeat(1100),
+        "padding ".repeat(1000)
+    );
+    assert!(text.len() < 16 * 1024);
+    let id = f.fact(&mut store, &text, &[]);
+    let kept = f.fact(&mut store, "kept KEPTMARK-1f0a", &[]);
+    let needles: [&[u8]; 3] = [b"HEADMARK-1f0a", b"MIDMARK-1f0a", b"TAILMARK-1f0a"];
+    let before = holders(&f, &needles);
+    for i in 0..needles.len() {
+        assert!(
+            before.iter().any(|(_, n)| *n == i),
+            "control: needle {i} not found before Forget: {before:?}"
+        );
+    }
+    store.forget(std::slice::from_ref(&id)).unwrap();
+    assert_eq!(holders(&f, &needles), Vec::new());
+    assert_eq!(f.wal_bytes(), 0);
+    assert_ne!(
+        holders(&f, &[b"KEPTMARK-1f0a"]).len(),
+        0,
+        "control: the kept fact"
+    );
+    assert_eq!(store.get_fact(&kept).unwrap().text, "kept KEPTMARK-1f0a");
+}
+
+/// The index is rebuilt when the model changes (`DROP TABLE` of the vec0
+/// table, then a new one): the vector of the old model, and an earlier
+/// vector of the new model that a re-index replaced, must not survive the
+/// fact's Forget either.
+#[test]
+fn vectors_replaced_by_a_new_model_or_a_re_index_are_gone_after_forget() {
+    let f = Fixture::new();
+    let mut store = f.open();
+    let text = "REINDEX-7c3d the fact";
+    let id = f.fact(&mut store, text, &[]);
+    let old = embedding_bytes(&embed(text, DIMS));
+    // Another model, other dimensions: the index is rebuilt.
+    let first = Embedding {
+        model: "second-model".to_owned(),
+        values: embed("REINDEX-7c3d first vector of the second model", 48),
+    };
+    assert_eq!(store.set_vector(&id, &first).unwrap(), Indexed::Reset);
+    // The same model again, another vector: the row's vector is replaced.
+    let second = Embedding {
+        model: "second-model".to_owned(),
+        values: embed("REINDEX-7c3d replacement vector", 48),
+    };
+    assert_eq!(store.set_vector(&id, &second).unwrap(), Indexed::Stored);
+    let needles: [&[u8]; 4] = [b"REINDEX-7c3d", &old, &first.to_bytes(), &second.to_bytes()];
+    let before = holders(&f, &needles);
+    assert!(
+        before.iter().any(|(_, n)| *n == 3),
+        "control: the current vector is not found: {before:?}"
+    );
+    store.forget(std::slice::from_ref(&id)).unwrap();
+    assert_eq!(holders(&f, &needles), Vec::new());
+    assert_eq!(f.wal_bytes(), 0);
+    assert_eq!(count(&store, "SELECT count(*) FROM fact_vectors"), 0);
+}
+
+/// A fact the local model never embedded (memd `degraded`): there is no
+/// vector table at all, and Forget still deletes and scrubs.
+#[test]
+fn a_fact_without_any_vector_index_is_forgotten_and_scrubbed() {
+    let f = Fixture::new();
+    let mut store = f.open();
+    let id = f.ids.fact_id().unwrap();
+    store
+        .remember(&NewFact {
+            id: &id,
+            text: "NOINDEX-55e1 never embedded",
+            kind: "note",
+            source: "NOINDEX-SOURCE-55e1",
+            labels: Label::USER_PRIVATE,
+            task_id: None,
+            entity_ids: &[],
+            created_at: Fixture::now(),
+        })
+        .unwrap();
+    assert_eq!(store.index().unwrap(), None);
+    assert_eq!(
+        count(
+            &store,
+            "SELECT count(*) FROM sqlite_master WHERE name = 'fact_vectors'"
+        ),
+        0
+    );
+    let before = holders(&f, &[b"NOINDEX-55e1", b"NOINDEX-SOURCE-55e1"]);
+    assert!(before.iter().any(|(_, n)| *n == 0) && before.iter().any(|(_, n)| *n == 1));
+    assert_eq!(store.forget(std::slice::from_ref(&id)).unwrap(), 1);
+    assert_eq!(
+        holders(&f, &[b"NOINDEX-55e1", b"NOINDEX-SOURCE-55e1"]),
+        Vec::new()
+    );
+    assert_eq!(f.wal_bytes(), 0);
+    assert!(!store.scrub_pending());
+}
+
+/// An empty Forget, a Forget of unknown IDs only and a Forget that names
+/// one fact twice: nothing else is deleted and nothing is left pending.
+#[test]
+fn empty_unknown_and_repeated_ids_forget_exactly_what_they_name() {
+    let f = Fixture::new();
+    let mut store = f.open();
+    let a = f.fact(&mut store, "REPEAT-A-2b6f", &[]);
+    let b = f.fact(&mut store, "REPEAT-B-2b6f", &[]);
+    assert_eq!(store.forget(&[]).unwrap(), 0);
+    assert!(!store.scrub_pending());
+    let ghost = f.ids.fact_id().unwrap();
+    assert_eq!(store.forget(std::slice::from_ref(&ghost)).unwrap(), 0);
+    assert!(!store.scrub_pending());
+    assert_eq!(store.fact_count().unwrap(), 2);
+    assert_eq!(store.forget(&[a.clone(), a.clone(), ghost]).unwrap(), 1);
+    assert_eq!(f.traces("REPEAT-A-2b6f"), Vec::new());
+    assert_eq!(store.get_fact(&b).unwrap().text, "REPEAT-B-2b6f");
+    assert_eq!(store.fact_count().unwrap(), 1);
+    assert_eq!(f.wal_bytes(), 0);
+}
+
+/// A checkpoint still blocked when memd stops: at the next open, while the
+/// same reader still holds its transaction, the store says the scrub is
+/// pending (and the fact's frames really are still in the `-wal`), and the
+/// scrub completes once the reader is gone.
+#[test]
+fn a_scrub_blocked_across_a_restart_is_pending_at_open_and_completes_later() {
+    let f = Fixture::new();
+    let mut store = f.open();
+    let marker = "RESTART-BLOCKED-e902 the fact";
+    let id = f.fact(&mut store, marker, &[]);
+    let reader = Connection::open(&f.path).unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    let _: i64 = reader
+        .query_row("SELECT count(*) FROM facts", [], |r| r.get(0))
+        .unwrap();
+    assert!(matches!(
+        store.forget(std::slice::from_ref(&id)),
+        Err(StoreError::ScrubIncomplete { .. })
+    ));
+    drop(store);
+    let mut store = f.open();
+    assert!(store.scrub_pending(), "the blocked scrub was lost at open");
+    let wal = companion(&f.path, "-wal");
+    assert!(
+        f.traces(marker).iter().any(|h| h.path == wal),
+        "control: the pending scrub has nothing left to remove"
+    );
+    assert!(matches!(
+        store.get_fact(&id),
+        Err(StoreError::FactNotFound(_))
+    ));
+    reader.execute_batch("COMMIT").unwrap();
+    drop(reader);
+    store.scrub().unwrap();
+    assert!(!store.scrub_pending());
+    assert_eq!(f.traces(marker), Vec::new());
+    assert_eq!(f.wal_bytes(), 0);
+}
+
+/// Provenance is stored, not computed: it reads back identical after the
+/// store is closed and opened again, for the person's facts and a task's.
+#[test]
+fn provenance_reads_back_identical_after_reopening() {
+    let f = Fixture::new();
+    let mut store = f.open();
+    let person = f.entity(&mut store, EntityKind::Person, "provenance person");
+    let own = f.fact(&mut store, "own fact", std::slice::from_ref(&person));
+    let task: TaskId = "01jd0000000000000000000001".parse().unwrap();
+    let from_task = f.ids.fact_id().unwrap();
+    store
+        .remember(&NewFact {
+            id: &from_task,
+            text: "task fact",
+            kind: "tool.files",
+            source: "tool:files /path/in/grant",
+            labels: Label::new(Integrity::Untrusted, Confidentiality::Private),
+            task_id: Some(&task),
+            entity_ids: std::slice::from_ref(&person),
+            created_at: Timestamp::from_micros(1_234_567).unwrap(),
+        })
+        .unwrap();
+    let before = [
+        store.get_fact(&own).unwrap(),
+        store.get_fact(&from_task).unwrap(),
+    ];
+    drop(store);
+    let store = f.open();
+    let after = [
+        store.get_fact(&own).unwrap(),
+        store.get_fact(&from_task).unwrap(),
+    ];
+    assert_eq!(before, after);
+    assert_eq!(after[1].metadata.task_id, Some(task));
+    assert_eq!(
+        after[1].metadata.labels,
+        Label::new(Integrity::Untrusted, Confidentiality::Private)
+    );
+    assert_eq!(after[1].metadata.created_at.as_micros(), 1_234_567);
+    assert_eq!(after[0].metadata.source, "person");
+}
+
+/// A forgotten fact is not found by its own exact embedding, the strongest
+/// semantic query there is.
+#[test]
+fn a_forgotten_fact_is_not_found_by_its_own_embedding() {
+    let f = Fixture::new();
+    let mut store = f.open();
+    let text = "SEMANTIC-FORGET-4a8b holiday plans";
+    let id = f.fact(&mut store, text, &[]);
+    f.fact(&mut store, "unrelated weather", &[]);
+    let q = embedding(text);
+    let query = |store: &Store| {
+        store
+            .search(&Query {
+                terms: &[],
+                embedding: Some(&q),
+                kinds: &[],
+                entity: None,
+                min_score: 0.0,
+                limit: 100,
+            })
+            .unwrap()
+            .into_iter()
+            .map(|s| s.fact.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(query(&store).first(), Some(&id), "control");
+    store.forget(std::slice::from_ref(&id)).unwrap();
+    assert!(!query(&store).contains(&id));
+}
+
 #[test]
 fn the_database_and_its_companions_are_private() {
     use std::os::unix::fs::PermissionsExt as _;
