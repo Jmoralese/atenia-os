@@ -111,8 +111,10 @@ package_atenia-taskd() {
     pkgdesc="AtenIA OS task service: task store, lifecycle, task units, Tasks1 and Decisions1 on the session bus (pre-alpha)"
     # The user manager that runs the unit is systemd, which every Arch system
     # has (base); a dependency on it would only make namcap ask for it in
-    # makedepends. atenia-common carries the NOTICE the binary ships under.
-    depends=(atenia-common glibc libgcc)
+    # makedepends. atenia-common carries the NOTICE the binary ships under;
+    # atenia-toolhost has atenia-sandbox-exec, which every task unit starts
+    # under (ADR-0004).
+    depends=(atenia-common atenia-toolhost glibc libgcc)
     cd atenia-workspace
     install -Dm755 "${srcdir}/target/release/atenia-taskd" "${pkgdir}/usr/bin/atenia-taskd"
     install -Dm644 data/systemd/user/atenia-taskd.service \
