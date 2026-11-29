@@ -315,6 +315,7 @@ impl TaskRuntime1Service for Drive {
 
     async fn tool_call(
         &self,
+        call_id: String,
         tool: ToolId,
         action: ActionName,
         arguments: Arguments,
@@ -327,6 +328,7 @@ impl TaskRuntime1Service for Drive {
             .any(|t| t.tool == tool && t.name == action);
         out(&json!({
             "step": "tool_call",
+            "call_id": call_id,
             "tool": tool.to_string(),
             "action": action.to_string(),
             "arguments": arguments.as_str(),

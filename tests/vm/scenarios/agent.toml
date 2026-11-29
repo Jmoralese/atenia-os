@@ -100,9 +100,9 @@ run = "sed -n 's/.*\"step\":\"\\([a-z_]*\\)\".*/\\1/p' /run/agent-vm/a.jsonl | p
 expect_stdout = "^task unit tool_call finish exit task_end mock_calls$"
 
 [[step]]
-name = "the tool call carries the action and the model's arguments, unchanged"
-run = "grep '\"step\":\"tool_call\"' /run/agent-vm/a.jsonl | grep -o '\"action\":\"read\"\\|\"arguments\":\"[^,]*\"\\|\"tool\":\"atenia.test\"'"
-expect_stdout = '^"action":"read"\n"arguments":"\{\\"path\\":\\"/home/tester/src/notes\.txt\\"\}"\n"tool":"atenia\.test"$'
+name = "the tool call carries the model's call ID, the action and the model's arguments, unchanged"
+run = "grep '\"step\":\"tool_call\"' /run/agent-vm/a.jsonl | grep -o '\"action\":\"read\"\\|\"arguments\":\"[^,]*\"\\|\"call_id\":\"[^\"]*\"\\|\"tool\":\"atenia.test\"'"
+expect_stdout = '^"action":"read"\n"arguments":"\{\\"path\\":\\"/home/tester/src/notes\.txt\\"\}"\n"call_id":"call-1"\n"tool":"atenia\.test"$'
 
 [[step]]
 name = "the agent finished done with the model's final answer, exited 0, and the task is done"

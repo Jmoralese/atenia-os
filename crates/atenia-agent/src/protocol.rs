@@ -15,10 +15,15 @@
 //!
 //! What the agent sends is untrusted to taskd (it is derived from model
 //! output): the server refuses anything malformed with
-//! `org.atenia.Error.InvalidArgument`, and the service never learns a label
-//! or an identity from the agent (ADR-0012). What taskd sends is trusted
-//! by the agent, except the content it relays (model output, tool results),
-//! which the agent only ever passes back to the model.
+//! `org.atenia.Error.InvalidArgument`. A model request that sets one of the
+//! fields only taskd sets (`grant_id`, `privacy_mode`,
+//! `escalation_decision`) is refused too, and every message label the agent
+//! sent is replaced with the fail-closed `(untrusted, private)` before the
+//! service runs, so the service never learns a label, a grant, a privacy
+//! mode or a decision from the agent (ADR-0012, `Router1.md`). What taskd
+//! sends is trusted by the agent, except the content it relays (model
+//! output, tool results), which the agent only ever passes back to the
+//! model.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -32,7 +37,8 @@ use atenia_proto::dbus::tasks::{budget_to_wire, usage_to_wire};
 use atenia_proto::decision::DecisionState;
 use atenia_proto::document::Document;
 use atenia_proto::id::{CallId, DecisionId, TaskId};
-use atenia_proto::model::ModelRequest;
+use atenia_proto::label::Label;
+use atenia_proto::model::{MAX_CALL_ID, ModelRequest};
 use atenia_proto::task::{Plan, TaskClass};
 use atenia_proto::time::{duration_from_wire, duration_to_wire};
 use atenia_proto::tool::ToolOutcome;
@@ -49,6 +55,26 @@ pub const INTERFACE: &str = "org.atenia.TaskRuntime1";
 /// The protocol revision this agent speaks; `Hello` fails with
 /// `protocol_mismatch` when taskd speaks another.
 pub const PROTOCOL: u32 = 1;
+
+/// Whether `id` is a model call ID a request can carry: 1 to
+/// [`MAX_CALL_ID`] bytes without control characters, the rule of
+/// `ModelRequest::validate`.
+#[must_use]
+pub fn valid_call_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= MAX_CALL_ID && !id.chars().any(char::is_control)
+}
+
+/// The fields of `request` that only taskd sets and the agent set anyway.
+fn taskd_fields(request: &ModelRequest) -> Vec<&'static str> {
+    [
+        ("grant_id", request.grant_id.is_some()),
+        ("privacy_mode", request.privacy_mode.is_some()),
+        ("escalation_decision", request.escalation_decision.is_some()),
+    ]
+    .into_iter()
+    .filter_map(|(name, set)| set.then_some(name))
+    .collect()
+}
 
 /// What `Hello` returns: the task the agent runs.
 #[derive(Debug, Clone, PartialEq)]
@@ -417,11 +443,27 @@ pub trait TaskRuntime1Service: Send + Sync + 'static {
     fn hello(&self, protocol: u32) -> impl Future<Output = Result<TaskInfo, Error>> + Send;
 
     /// `GetContext`: writes the stored context to `fd` as JSON Lines, one
-    /// [`atenia_proto::model::Message`] per line, and closes it.
+    /// [`atenia_proto::model::Message`] per line, and closes it. The layout
+    /// is the one `internal.md` gives under `GetContext`: the messages of
+    /// the latest `ModelCall` request; then, if that call ended with
+    /// `tool_use`, its answer as one assistant message (the text, then
+    /// every `tool_call` event in stream order); then, once a call of that
+    /// answer has returned, one user message with a
+    /// [`atenia_proto::model::ContentBlock::ToolResult`] for each call that
+    /// returned, under the `call_id` of its `ToolCall`.
     fn get_context(&self, fd: OwnedFd) -> impl Future<Output = Result<(), Error>> + Send;
 
-    /// `ModelCall`: forwards `request` to the router and relays its stream
-    /// to `stream` as JSON Lines of [`atenia_proto::model::ModelEvent`].
+    /// `ModelCall`: relays `request` to the router and its stream to
+    /// `stream` as JSON Lines of [`atenia_proto::model::ModelEvent`].
+    ///
+    /// `request` never carries a value the agent chose for a field only
+    /// taskd sets: the server refuses a request with `grant_id`,
+    /// `privacy_mode` or `escalation_decision`, and every message label is
+    /// `(untrusted, private)`. Before forwarding, taskd sets `grant_id` from
+    /// the task's grant, `privacy_mode` from the task (`Tasks1.Create`),
+    /// `escalation_decision` only from an `escalation` decision the person
+    /// approved through `Decisions1` for this task, and replaces every
+    /// label with the one it computed (ADR-0012).
     fn model_call(
         &self,
         request: ModelRequest,
@@ -429,8 +471,12 @@ pub trait TaskRuntime1Service: Send + Sync + 'static {
     ) -> impl Future<Output = Result<CallId, Error>> + Send;
 
     /// `ToolCall`: checks the call with capd and forwards it if allowed.
+    /// `call_id` is the model's ID of the call (a `tool_call` block of the
+    /// latest answer, checked with [`valid_call_id`]); taskd stores the
+    /// call's result in the context under it.
     fn tool_call(
         &self,
+        call_id: String,
         tool: ToolId,
         action: ActionName,
         arguments: Arguments,
@@ -491,9 +537,25 @@ impl<S: TaskRuntime1Service> TaskRuntime1Server<S> {
         request_json: String,
         stream: zbus::OwnedFd,
     ) -> Result<String, Error> {
-        let request = ModelRequest::from_json(&request_json)
+        let mut request = ModelRequest::from_json(&request_json)
             .map_err(|e| Error::invalid(format!("request_json: {e}")))?;
         request.validate().map_err(Error::invalid)?;
+        let set = taskd_fields(&request);
+        if !set.is_empty() {
+            // Router1.md: these never come from the agent. An agent that
+            // could set `escalation_decision` would send private content to
+            // a remote provider without the person's decision; one that
+            // could set `grant_id` would spend another grant.
+            return Err(Error::invalid(format!(
+                "request_json: {} {} taskd's to set",
+                set.join(", "),
+                if set.len() == 1 { "is" } else { "are" }
+            )));
+        }
+        for message in &mut request.messages {
+            // Fail closed (ADR-0012): taskd computes every label itself.
+            message.label = Label::default();
+        }
         let id = self.service.model_call(request, stream.into()).await?;
         Ok(id.into())
     }
@@ -501,17 +563,23 @@ impl<S: TaskRuntime1Service> TaskRuntime1Server<S> {
     #[zbus(out_args("outcome", "result_json", "decision_id"))]
     async fn tool_call(
         &self,
+        call_id: String,
         tool: String,
         name: String,
         arguments_json: String,
     ) -> Result<(String, String, String), Error> {
+        if !valid_call_id(&call_id) {
+            return Err(Error::invalid(format!(
+                "call_id is 1 to {MAX_CALL_ID} bytes without control characters"
+            )));
+        }
         let tool: ToolId = parsed("tool", &tool)?;
         let action: ActionName = parsed("name", &name)?;
         let arguments = Arguments::from_json(&arguments_json)
             .map_err(|e| Error::invalid(format!("arguments_json: {e}")))?;
         Ok(self
             .service
-            .tool_call(tool, action, arguments)
+            .tool_call(call_id, tool, action, arguments)
             .await?
             .to_wire())
     }
@@ -560,10 +628,11 @@ pub trait TaskRuntime1 {
     /// `ModelCall(in s request_json, in h stream, out s call_id)`.
     fn model_call(&self, request_json: &str, stream: zbus::Fd<'_>) -> Result<String, Error>;
 
-    /// `ToolCall(in s tool, in s name, in s arguments_json, out s outcome,
-    /// out s result_json, out s decision_id)`.
+    /// `ToolCall(in s call_id, in s tool, in s name, in s arguments_json,
+    /// out s outcome, out s result_json, out s decision_id)`.
     fn tool_call(
         &self,
+        call_id: &str,
         tool: &str,
         name: &str,
         arguments_json: &str,

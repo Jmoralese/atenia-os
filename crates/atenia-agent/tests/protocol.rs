@@ -12,13 +12,35 @@ use atenia_agent::protocol::{
     FinishOutcome, PROTOCOL, TaskInfo, TaskRuntime1Proxy, ToolReply, budget_from_dict,
     usage_from_dict,
 };
+use atenia_proto::Document;
 use atenia_proto::capability::Usage;
 use atenia_proto::catalog::{Code, Error};
 use atenia_proto::dbus::Dict;
 use atenia_proto::dbus::tasks::budget_to_wire;
-use common::{FakeTaskd, budget, decision_id, task_info};
+use atenia_proto::id::GrantId;
+use atenia_proto::label::Label;
+use atenia_proto::model::{Limits, MAX_CALL_ID, ModelRequest, Role};
+use atenia_proto::routing::PrivacyMode;
+use atenia_proto::task::TaskClass;
+use common::{FakeTaskd, ModelStep, budget, decision_id, raw, task_info};
 use serde_json::json;
 use zbus::connection::Builder;
+
+/// A valid request as the agent sends it: nothing of taskd's set.
+fn request() -> ModelRequest {
+    ModelRequest {
+        class: TaskClass::ToolUse,
+        messages: vec![atenia_agent::context::request_message("x", None)],
+        tools: Vec::new(),
+        response_schema: None,
+        limits: Limits {
+            max_output_tokens: 1,
+        },
+        grant_id: None,
+        privacy_mode: None,
+        escalation_decision: None,
+    }
+}
 
 async fn proxy(fake: &FakeTaskd) -> (TaskRuntime1Proxy<'static>, zbus::Connection) {
     let (taskd_end, agent_end) = UnixStream::pair().unwrap();
@@ -96,19 +118,32 @@ async fn the_agent_cannot_write_taskd_events_or_malformed_requests() {
         .await
         .unwrap();
 
-    let call = |tool: &'static str, name: &'static str, args: &'static str| {
+    let call = |id: String, tool: &'static str, name: &'static str, args: &'static str| {
         let proxy = proxy.clone();
-        async move { proxy.tool_call(tool, name, args).await.map(drop) }
+        async move { proxy.tool_call(&id, tool, name, args).await.map(drop) }
     };
-    invalid(call("atenia.test", "read", "[1]").await);
-    invalid(call("atenia.test", "read", "{").await);
-    invalid(call("Not A Tool", "read", "{}").await);
-    invalid(call("atenia.test", "a b", "{}").await);
+    let c1 = || "c1".to_owned();
+    invalid(call(c1(), "atenia.test", "read", "[1]").await);
+    invalid(call(c1(), "atenia.test", "read", "{").await);
+    invalid(call(c1(), "Not A Tool", "read", "{}").await);
+    invalid(call(c1(), "atenia.test", "a b", "{}").await);
+    // The call ID is what taskd stores the result under (GetContext).
+    for id in [
+        String::new(),
+        "c\n1".to_owned(),
+        "c".repeat(MAX_CALL_ID + 1),
+    ] {
+        invalid(call(id, "atenia.test", "read", "{}").await);
+    }
     assert_eq!(
         fake.calls().len(),
         0,
         "nothing malformed reached the service"
     );
+    call("c".repeat(MAX_CALL_ID), "atenia.test", "read", "{}")
+        .await
+        .unwrap();
+    assert_eq!(fake.calls()[0].call_id, "c".repeat(MAX_CALL_ID));
 
     let (r, w) = std::io::pipe().unwrap();
     drop(r);
@@ -122,11 +157,57 @@ async fn the_agent_cannot_write_taskd_events_or_malformed_requests() {
             .await
             .map(drop),
     );
+    // The fields only taskd sets (Router1.md, C51): an agent that could set
+    // `escalation_decision` would send private content remote without the
+    // person's decision, and one that could set `grant_id` would spend
+    // another grant.
+    let mut with_grant = request();
+    with_grant.grant_id = Some(GrantId::parse("01jdq3v6m8x9k2c4t7w0yzab70").unwrap());
+    let mut with_mode = request();
+    with_mode.privacy_mode = Some(PrivacyMode::PreferRemote);
+    let mut with_decision = request();
+    with_decision.escalation_decision = Some(decision_id());
+    for r in [with_grant, with_mode, with_decision] {
+        invalid(
+            proxy
+                .model_call(&r.to_json().unwrap(), zbus::Fd::from(&w))
+                .await
+                .map(drop),
+        );
+    }
     assert_eq!(fake.requests().len(), 0);
+    assert_eq!(fake.received().len(), 0);
 
     invalid(proxy.finish("succeeded", "{}").await);
     invalid(proxy.wait_decision("not-an-id", 0).await.map(drop));
     assert!(fake.finished().is_none());
+}
+
+#[tokio::test]
+async fn the_service_never_sees_a_label_the_agent_sent() {
+    let fake = FakeTaskd::new(task_info());
+    fake.model(ModelStep::Raw(raw(&[
+        json!({"type": "done", "stop_reason": "end_turn"}),
+    ])));
+    let (proxy, _server) = proxy(&fake).await;
+    let mut r = request();
+    r.messages[0].label = Label::SYSTEM;
+    r.messages.push(atenia_agent::context::message(
+        Role::Assistant,
+        vec![atenia_agent::context::text("y")],
+    ));
+    r.messages[1].label = Label::USER_PRIVATE;
+    let (_read, w) = std::io::pipe().unwrap();
+    proxy
+        .model_call(&r.to_json().unwrap(), zbus::Fd::from(&w))
+        .await
+        .unwrap();
+    let received = fake.received();
+    assert_eq!(received.len(), 1);
+    assert_eq!(received[0].messages.len(), 2);
+    for m in &received[0].messages {
+        assert_eq!(m.label, Label::UNTRUSTED_PRIVATE, "fail closed (ADR-0012)");
+    }
 }
 
 #[test]

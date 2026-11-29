@@ -26,10 +26,13 @@ and output, on which it speaks the peer-to-peer D-Bus interface
 * **Model calls** go to taskd, which sends them to the model router. The agent
   does not choose the model, cannot mark text as trusted (every message it
   sends is labelled untrusted and private; taskd sets the real labels), and
-  cannot widen its budget.
+  cannot widen its budget. A request that names a grant, a privacy mode or
+  an escalation decision is refused: taskd sets those from the task and from
+  the person's decisions.
 * **Tool calls** go to taskd, which asks capd to check each one against the
   person's grant and only then hands it to the tool host. The agent names the
-  tool, the action and the arguments; it never reaches a tool itself.
+  model's ID of the call, the tool, the action and the arguments; it never
+  reaches a tool itself.
 * **Trace notes**: the agent may add notes to the task's trace, and nothing
   else. Model calls, tool calls, their results and state changes are recorded
   by taskd, so a compromised agent cannot write them.
@@ -64,8 +67,14 @@ and output, on which it speaks the peer-to-peer D-Bus interface
    and the task is done.
 
 When taskd restarts an agent for a task that waited (a decision), the agent
-reads the stored conversation and makes the calls the model had asked for
-that were not answered yet.
+reads the stored conversation and checks the model's last answer as in
+step 3. taskd stores the result of every call that reached a tool, so the
+agent makes, in their order, only the valid calls of that answer that have no
+stored result: a call that already ran, such as a write, does not run a
+second time. The next model call carries one result for each call. A stored
+conversation that does not have the layout taskd stores (a result for a call
+the answer does not have, or two results for one call) ends the task with
+`internal`, without any call.
 
 ## The budget
 

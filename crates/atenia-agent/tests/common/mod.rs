@@ -169,6 +169,8 @@ pub struct Recorded {
 /// One tool call that reached the double, with the exact bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeenCall {
+    /// The model's ID of the call.
+    pub call_id: String,
     pub tool: String,
     pub action: String,
     pub arguments: String,
@@ -180,6 +182,7 @@ struct State {
     tools: VecDeque<Result<ToolReply, Code>>,
     decisions: VecDeque<DecisionState>,
     requests: Vec<ModelRequest>,
+    received: Vec<ModelRequest>,
     calls: Vec<SeenCall>,
     waited: Vec<(DecisionId, Duration)>,
     trace: Vec<Recorded>,
@@ -331,6 +334,12 @@ impl FakeTaskd {
         self.state.lock().unwrap().requests.clone()
     }
 
+    /// The requests as the service received them from the server, before
+    /// the double relabels them.
+    pub fn received(&self) -> Vec<ModelRequest> {
+        self.state.lock().unwrap().received.clone()
+    }
+
     /// The requests as the mock model received them, after the router.
     pub fn model_saw(&self) -> Vec<ModelRequest> {
         self.mock.calls().into_iter().map(|c| c.request).collect()
@@ -424,6 +433,7 @@ impl TaskRuntime1Service for FakeTaskd {
     }
 
     async fn model_call(&self, request: ModelRequest, stream: OwnedFd) -> Result<CallId, Error> {
+        self.state.lock().unwrap().received.push(request.clone());
         let request = relabel(request);
         let step = {
             let mut s = self.state.lock().unwrap();
@@ -480,6 +490,7 @@ impl TaskRuntime1Service for FakeTaskd {
 
     async fn tool_call(
         &self,
+        call_id: String,
         tool: ToolId,
         action: ActionName,
         arguments: Arguments,
@@ -488,6 +499,7 @@ impl TaskRuntime1Service for FakeTaskd {
         let reply = {
             let mut s = self.state.lock().unwrap();
             s.calls.push(SeenCall {
+                call_id,
                 tool: tool.to_string(),
                 action: action.to_string(),
                 arguments: arguments.as_str().to_owned(),

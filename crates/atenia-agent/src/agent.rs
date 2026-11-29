@@ -28,8 +28,13 @@
 //!
 //! **Decisions.** A call that needs the person's decision waits with
 //! `WaitDecision`; taskd may stop the agent's unit meanwhile and start it
-//! again with `resume_seq` set, and the agent then repeats the calls of the
-//! last answer that have no result in the stored context.
+//! again with `resume_seq` set. The agent then reads the stored context
+//! (`GetContext`, in the layout `internal.md` gives there), checks the
+//! calls of the latest answer as it checks a fresh answer, and makes, in
+//! their order, only the calls that have no `tool_result` in a later stored
+//! message: taskd stores a result for every call that reached the tool, so
+//! no call runs twice. Their results join the stored ones in the same
+//! message, so the next request carries one result for each call.
 
 use std::collections::HashSet;
 use std::time::Duration;
@@ -40,7 +45,7 @@ use atenia_proto::decision::DecisionState;
 use atenia_proto::document::{Document, MAX_DOCUMENT_BYTES};
 use atenia_proto::id::DecisionId;
 use atenia_proto::model::{
-    ContentBlock, Limits as RequestLimits, MAX_CALL_ID, Message, ModelRequest, Role, StopReason,
+    ContentBlock, Limits as RequestLimits, Message, ModelRequest, Role, StopReason,
 };
 use atenia_proto::task::TaskClass;
 use serde_json::Value;
@@ -48,7 +53,7 @@ use tokio::time::Instant;
 
 use crate::budget::{Next, Tracker};
 use crate::context::{self, message, text};
-use crate::protocol::{FinishOutcome, TaskInfo, ToolReply};
+use crate::protocol::{FinishOutcome, TaskInfo, ToolReply, valid_call_id};
 use crate::session::{End, ModelReply, RawToolCall, Session, SessionError};
 use crate::tools::{Toolbox, show};
 
@@ -196,22 +201,42 @@ struct Call {
     arguments: Value,
 }
 
+impl Call {
+    /// The call as a block of the assistant message.
+    fn block(&self) -> ContentBlock {
+        ContentBlock::ToolCall {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            arguments: self.arguments.clone(),
+        }
+    }
+}
+
 /// The calls of an answer still to make, and what to tell the model about
 /// the calls of that answer that were rejected.
 #[derive(Debug, Default)]
 struct Pending {
     calls: Vec<Call>,
     explain: Option<String>,
+    /// The results go into the last message, which already holds the
+    /// stored results of the same answer (resuming), not into a new one.
+    into_last: bool,
+}
+
+/// What the model is told about the calls of its answer that were not made.
+fn not_made(rejected: &[String]) -> Option<String> {
+    (!rejected.is_empty()).then(|| {
+        format!(
+            "These tool calls were not made: {}. Use only the tools offered, each call \
+             with its own ID and a JSON object as arguments.",
+            rejected.join("; ")
+        )
+    })
 }
 
 /// Runs `f` for at most `left`: `None` when the time ran out first.
 async fn within<T>(left: Duration, f: impl Future<Output = T>) -> Option<T> {
     tokio::time::timeout(left, f).await.ok()
-}
-
-/// Whether a call ID can travel back to the router (`ModelRequest::validate`).
-fn valid_call_id(id: &str) -> bool {
-    !id.is_empty() && id.len() <= MAX_CALL_ID && !id.chars().any(char::is_control)
 }
 
 /// A result block for a call that did not run.
@@ -258,36 +283,140 @@ impl Agent<'_> {
             return Ok(Pending::default());
         }
         self.messages = stored;
-        let mut pending = Pending::default();
-        if let Some(last) = self.messages.last()
-            && last.role == Role::Assistant
-        {
-            for block in &last.content {
-                if let ContentBlock::ToolCall {
-                    id,
-                    name,
-                    arguments,
-                } = block
-                {
-                    let capability = self.toolbox.resolve(name).cloned().ok_or_else(|| {
-                        tracing::error!("the stored context names a tool that is not offered");
-                        Stop::failed(Code::Internal)
-                    })?;
-                    pending.calls.push(Call {
-                        id: id.clone(),
-                        name: name.clone(),
-                        capability,
-                        arguments: arguments.clone(),
-                    });
-                }
-            }
-        }
+        let pending = self.resume().await?;
         tracing::info!(
             messages = self.messages.len(),
             repeated = pending.calls.len(),
             "resumed from the stored context"
         );
         Ok(pending)
+    }
+
+    /// The calls of the stored latest answer that still need a result
+    /// (`internal.md`, `GetContext`). The latest answer is the last
+    /// assistant message: every earlier answer's calls have their results
+    /// in the request that followed it, which the agent itself sent. Its
+    /// calls are checked as a fresh answer's are, and the message keeps,
+    /// as on the fresh path, its text and only the calls that are made.
+    /// A call is pending when no later stored message has a `tool_result`
+    /// for its ID; taskd stores one for every call that reached the tool,
+    /// so a pending call never ran.
+    async fn resume(&mut self) -> Result<Pending, Stop> {
+        let Some(k) = self
+            .messages
+            .iter()
+            .rposition(|m| m.role == Role::Assistant)
+        else {
+            return Ok(Pending::default());
+        };
+        let raw: Vec<RawToolCall> = self.messages[k]
+            .content
+            .iter()
+            .filter_map(|b| match b {
+                ContentBlock::ToolCall {
+                    id,
+                    name,
+                    arguments,
+                } => Some(RawToolCall {
+                    id: id.clone(),
+                    name: name.clone(),
+                    arguments: arguments.clone(),
+                }),
+                _ => None,
+            })
+            .collect();
+        if raw.is_empty() {
+            return Ok(Pending::default());
+        }
+        let (calls, rejected) = self.check(&raw);
+        let answered = self.stored_results(k, &calls)?;
+        let explain = not_made(&rejected);
+        let mut content: Vec<ContentBlock> = self.messages[k]
+            .content
+            .iter()
+            .filter(|b| !matches!(b, ContentBlock::ToolCall { .. }))
+            .cloned()
+            .collect();
+        content.extend(calls.iter().map(Call::block));
+        if calls.is_empty() {
+            // As a fresh answer with no usable call: the model is told.
+            if content.is_empty() {
+                self.messages.remove(k);
+            } else {
+                self.messages[k].content = content;
+            }
+            self.unusable("resumed answer: no usable tool call".to_owned(), explain)
+                .await?;
+            return Ok(Pending::default());
+        }
+        self.messages[k].content = content;
+        let into_last = k + 1 < self.messages.len();
+        let calls: Vec<Call> = calls
+            .into_iter()
+            .filter(|c| !answered.contains(c.id.as_str()))
+            .collect();
+        if calls.is_empty() {
+            // Every call has its result; the explanation joins them.
+            if let (Some(e), Some(last)) = (explain, self.messages.last_mut()) {
+                last.content.push(text(e));
+            }
+            return Ok(Pending::default());
+        }
+        Ok(Pending {
+            calls,
+            explain,
+            into_last,
+        })
+    }
+
+    /// The IDs of the stored results that follow the answer at `k`: every
+    /// message after it is a user message, and its `tool_result` blocks
+    /// answer each of some of `calls` once (the layout of `GetContext`).
+    /// A stored context of another
+    /// shape cannot be continued safely: taskd's store is broken, and the
+    /// task fails rather than guess which calls ran.
+    fn stored_results(&self, k: usize, calls: &[Call]) -> Result<HashSet<String>, Stop> {
+        let broken = |why: &str| {
+            tracing::error!(
+                why,
+                "the stored context does not have the GetContext layout"
+            );
+            Stop::failed(Code::Internal)
+        };
+        let ids: HashSet<&str> = calls.iter().map(|c| c.id.as_str()).collect();
+        let mut answered = HashSet::new();
+        for m in &self.messages[k + 1..] {
+            if m.role != Role::User {
+                return Err(broken(
+                    "a message after the latest answer is not the person's",
+                ));
+            }
+            for block in &m.content {
+                // Text is the agent's own: when the latest answer is part of
+                // the latest request, its results may carry the explanation
+                // of the calls that were not made.
+                let ContentBlock::ToolResult { call_id, .. } = block else {
+                    continue;
+                };
+                if !ids.contains(call_id.as_str()) {
+                    return Err(broken(
+                        "a stored result answers no call of the latest answer",
+                    ));
+                }
+                if !answered.insert(call_id.clone()) {
+                    return Err(broken("a call has two stored results"));
+                }
+            }
+        }
+        Ok(answered)
+    }
+
+    /// Adds the result blocks of an answer's calls to the context.
+    fn add_results(&mut self, results: Vec<ContentBlock>, into_last: bool) {
+        match self.messages.last_mut() {
+            Some(last) if into_last && last.role == Role::User => last.content.extend(results),
+            _ => self.messages.push(message(Role::User, results)),
+        }
     }
 
     /// The stop for a call to taskd that failed; `next` is the kind of call
@@ -340,7 +469,7 @@ impl Agent<'_> {
                 if let Some(e) = pending.explain.take() {
                     results.push(text(e));
                 }
-                self.messages.push(message(Role::User, results));
+                self.add_results(results, pending.into_last);
             }
             pending = Pending::default();
             if let Some(code) = self.tracker.exhausted_before(Next::Model, Instant::now()) {
@@ -504,13 +633,7 @@ impl Agent<'_> {
             rejected.len()
         ))
         .await;
-        let explain = (!rejected.is_empty()).then(|| {
-            format!(
-                "These tool calls were not made: {}. Use only the tools offered, each call \
-                 with its own ID and a JSON object as arguments.",
-                rejected.join("; ")
-            )
-        });
+        let explain = not_made(&rejected);
         let mut content = Vec::new();
         if !reply.text.is_empty() {
             content.push(text(reply.text));
@@ -524,13 +647,13 @@ impl Agent<'_> {
             return Ok(Pending::default());
         }
         self.unusable = 0;
-        content.extend(calls.iter().map(|c| ContentBlock::ToolCall {
-            id: c.id.clone(),
-            name: c.name.clone(),
-            arguments: c.arguments.clone(),
-        }));
+        content.extend(calls.iter().map(Call::block));
         self.messages.push(message(Role::Assistant, content));
-        Ok(Pending { calls, explain })
+        Ok(Pending {
+            calls,
+            explain,
+            into_last: false,
+        })
     }
 
     /// Splits an answer's calls into those to make and the reasons the
@@ -646,9 +769,13 @@ impl Agent<'_> {
     async fn call_once(&self, call: &Call) -> Result<ToolReply, Stop> {
         let left = self.tracker.wall_left(Instant::now());
         let arguments = call.arguments.to_string();
-        let reply = within(left, self.session.tool_call(&call.capability, &arguments))
-            .await
-            .ok_or(Stop::failed(Code::WallTimeExceeded))?;
+        let reply = within(
+            left,
+            self.session
+                .tool_call(&call.id, &call.capability, &arguments),
+        )
+        .await
+        .ok_or(Stop::failed(Code::WallTimeExceeded))?;
         match reply {
             Ok(reply) => Ok(reply),
             Err(SessionError::Bus(e))

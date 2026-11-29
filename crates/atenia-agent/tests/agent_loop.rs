@@ -19,7 +19,7 @@ use common::{
     FakeTaskd, ModelStep, budget, decision_id, mcp_text, mock_call, mock_text, model_name, raw,
     run_agent, run_agent_with, surface_text, task_info,
 };
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// The tool results of the last user message of a request.
 fn results(request: &atenia_proto::model::ModelRequest) -> Vec<(String, String, bool)> {
@@ -153,7 +153,7 @@ async fn a_tool_error_goes_back_to_the_model_which_can_recover() {
             "content": [{"type": "text", "text": "no such file"}], "isError": true
         })))
         // taskd refused to forward the call (path_unresolvable).
-        .tool_reply(ToolReply::ToolError(serde_json::Value::Null))
+        .tool_reply(ToolReply::ToolError(Value::Null))
         .tool_reply(ToolReply::Denied(Code::OutOfScope));
 
     let ending = run_agent(&fake).await;
@@ -655,6 +655,211 @@ async fn a_resumed_agent_repeats_the_pending_calls_of_the_stored_context() {
         results(&r[0]),
         [("c9".to_owned(), "deleted".to_owned(), false)]
     );
+}
+
+/// A stored context in the layout of `GetContext`: the request, then an
+/// answer with `calls`, then (when `results` is not empty) one user
+/// message with the stored results.
+fn stored_answer(
+    calls: &[(&str, &str, Value)],
+    results: &[(&str, &str)],
+) -> Vec<atenia_proto::model::Message> {
+    let info = task_info();
+    let mut stored = vec![
+        atenia_agent::context::system_message(
+            &budget(),
+            &atenia_agent::tools::Toolbox::new(&info.tools),
+        ),
+        atenia_agent::context::request_message(&info.request, None),
+        atenia_agent::context::message(
+            Role::Assistant,
+            calls
+                .iter()
+                .map(|(id, name, arguments)| ContentBlock::ToolCall {
+                    id: (*id).into(),
+                    name: (*name).into(),
+                    arguments: arguments.clone(),
+                })
+                .collect(),
+        ),
+    ];
+    if !results.is_empty() {
+        stored.push(atenia_agent::context::message(
+            Role::User,
+            results
+                .iter()
+                .map(|(id, content)| ContentBlock::ToolResult {
+                    call_id: (*id).into(),
+                    content: (*content).into(),
+                    is_error: false,
+                })
+                .collect(),
+        ));
+    }
+    stored
+}
+
+fn resumed_with(stored: Vec<atenia_proto::model::Message>) -> FakeTaskd {
+    let mut info = task_info();
+    info.resume_seq = 7;
+    FakeTaskd::new(info).with_context(stored)
+}
+
+/// Every result block of `request`, wherever it is.
+fn every_result(request: &atenia_proto::model::ModelRequest) -> Vec<String> {
+    request
+        .messages
+        .iter()
+        .flat_map(|m| m.content.iter())
+        .filter_map(|b| match b {
+            ContentBlock::ToolResult { call_id, .. } => Some(call_id.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_resumed_agent_makes_only_the_calls_without_a_stored_result() {
+    // ADR-0004: c1 ran and taskd stored its result; c2 waited for a decision,
+    // taskd stopped the unit, and the person approved. Only c2 runs again,
+    // so a call with a side effect never runs twice, and the next request
+    // carries exactly one result for each call.
+    let stored = stored_answer(
+        &[
+            ("c1", &model_name("read"), json!({"path": "/a"})),
+            ("c2", &model_name("delete"), json!({"path": "/x"})),
+        ],
+        &[("c1", "contents of a")],
+    );
+    let fake = resumed_with(stored);
+    fake.model(ModelStep::Mock(mock_text("Deleted after approval.")))
+        .tool_reply(ToolReply::Ok(mcp_text("deleted")));
+
+    let ending = run_agent(&fake).await;
+
+    assert_eq!(ending.outcome, FinishOutcome::Done);
+    let calls = fake.calls();
+    assert_eq!(calls.len(), 1, "c1 is not repeated");
+    assert_eq!(
+        (
+            calls[0].call_id.as_str(),
+            calls[0].action.as_str(),
+            calls[0].arguments.as_str()
+        ),
+        ("c2", "delete", r#"{"path":"/x"}"#)
+    );
+    let r = fake.requests();
+    assert_eq!(r.len(), 1);
+    assert_eq!(r[0].messages.len(), 4, "the results share one message");
+    assert_eq!(
+        results(&r[0]),
+        [
+            ("c1".to_owned(), "contents of a".to_owned(), false),
+            ("c2".to_owned(), "deleted".to_owned(), false),
+        ]
+    );
+    assert_eq!(every_result(&r[0]), ["c1", "c2"]);
+}
+
+#[tokio::test]
+async fn a_resumed_agent_with_every_result_stored_repeats_nothing() {
+    let stored = stored_answer(
+        &[
+            ("c1", &model_name("read"), json!({"path": "/a"})),
+            ("c2", &model_name("delete"), json!({"path": "/x"})),
+        ],
+        &[("c1", "contents of a"), ("c2", "deleted")],
+    );
+    let fake = resumed_with(stored);
+    fake.model(ModelStep::Mock(mock_text("Done.")));
+    assert_eq!(run_agent(&fake).await.outcome, FinishOutcome::Done);
+    assert_eq!(fake.calls().len(), 0);
+    assert_eq!(every_result(&fake.requests()[0]), ["c1", "c2"]);
+}
+
+#[tokio::test]
+async fn a_resumed_agent_whose_latest_answer_is_in_the_request_repeats_nothing() {
+    // The latest model call waited for an escalation decision, so taskd
+    // stored only its request: the last answer there already has its
+    // results, sent with the agent's explanation of a skipped call.
+    let mut stored = stored_answer(
+        &[("c1", &model_name("read"), json!({"path": "/a"}))],
+        &[("c1", "contents of a")],
+    );
+    stored.last_mut().unwrap().content.push(ContentBlock::Text {
+        text: "These tool calls were not made: call 2: ...".into(),
+    });
+    let fake = resumed_with(stored);
+    fake.model(ModelStep::Mock(mock_text("Done.")));
+    assert_eq!(run_agent(&fake).await.outcome, FinishOutcome::Done);
+    assert_eq!(fake.calls().len(), 0);
+    let r = &fake.requests()[0];
+    assert_eq!(r.messages.len(), 4);
+    assert_eq!(every_result(r), ["c1"]);
+}
+
+#[tokio::test]
+async fn a_resumed_answer_is_checked_like_a_fresh_one() {
+    // taskd stores the answer as the model gave it; a call the agent
+    // rejects is not made, is dropped from the answer and is explained.
+    let stored = stored_answer(
+        &[
+            ("c1", &model_name("read"), json!({"path": "/a"})),
+            ("c2", "shell__exec", json!({"cmd": "rm"})),
+        ],
+        &[],
+    );
+    let fake = resumed_with(stored);
+    fake.model(ModelStep::Mock(mock_text("Done.")))
+        .tool_reply(ToolReply::Ok(mcp_text("contents of a")));
+    assert_eq!(run_agent(&fake).await.outcome, FinishOutcome::Done);
+    let calls = fake.calls();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].call_id, "c1");
+    let r = &fake.requests()[0];
+    let answer = &r.messages[2];
+    assert_eq!(answer.role, Role::Assistant);
+    assert_eq!(
+        answer.content,
+        [ContentBlock::ToolCall {
+            id: "c1".into(),
+            name: model_name("read"),
+            arguments: json!({"path": "/a"}),
+        }]
+    );
+    assert_eq!(every_result(r), ["c1"]);
+    let last = r.messages.last().unwrap();
+    assert!(
+        last.content.iter().any(|b| matches!(
+            b,
+            ContentBlock::Text { text } if text.contains("call 2: no tool of that name is offered")
+        )),
+        "{last:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_stored_context_of_another_layout_is_not_continued() {
+    // A stored result for a call the answer does not have, or two results
+    // for one call: the agent cannot tell which calls ran, so none is made.
+    for results in [
+        vec![("c7", "?")],
+        vec![("c1", "contents of a"), ("c1", "contents of a")],
+    ] {
+        let stored = stored_answer(
+            &[
+                ("c1", &model_name("read"), json!({"path": "/a"})),
+                ("c2", &model_name("delete"), json!({"path": "/x"})),
+            ],
+            &results,
+        );
+        let fake = resumed_with(stored);
+        let ending = run_agent(&fake).await;
+        assert_eq!(ending.outcome, FinishOutcome::Failed(Code::Internal));
+        assert!(ending.finished);
+        assert_eq!(fake.calls().len(), 0);
+        assert_eq!(fake.requests().len(), 0);
+    }
 }
 
 #[tokio::test]

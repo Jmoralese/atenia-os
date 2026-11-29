@@ -413,19 +413,22 @@ impl Session {
         Ok(reply?)
     }
 
-    /// `ToolCall` for `capability` with the arguments as JSON text.
+    /// `ToolCall` for the model's call `call_id` of `capability`, with the
+    /// arguments as JSON text.
     ///
     /// # Errors
     ///
     /// taskd's error.
     pub async fn tool_call(
         &self,
+        call_id: &str,
         capability: &Capability,
         arguments_json: &str,
     ) -> Result<ToolReply, SessionError> {
         let (outcome, result, decision) = self
             .proxy
             .tool_call(
+                call_id,
                 capability.tool.as_str(),
                 capability.action.as_str(),
                 arguments_json,

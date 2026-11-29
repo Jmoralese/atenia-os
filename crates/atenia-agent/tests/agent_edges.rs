@@ -661,12 +661,36 @@ async fn a_resumed_agent_with_its_steps_used_up_repeats_no_call() {
 
 #[tokio::test]
 async fn a_stored_context_naming_a_tool_not_offered_makes_no_call() {
+    // taskd stores the answer as the model gave it (GetContext), so a call
+    // of a tool that is not offered is the model's mistake, handled as on
+    // the fresh path: never made, dropped from the answer, explained, and
+    // counted as an unusable answer.
     let fake = resumed(stored_with_pending("shell__exec"), Usage::default());
+    fake.model(ModelStep::Mock(mock_text("Done.")));
     let ending = run_agent(&fake).await;
-    assert_eq!(ending.outcome, FinishOutcome::Failed(Code::Internal));
-    assert!(ending.finished);
+    assert_eq!(ending.outcome, FinishOutcome::Done);
     assert_eq!(fake.calls().len(), 0);
-    assert_eq!(fake.requests().len(), 0);
+    let r = fake.requests();
+    assert_eq!(r.len(), 1);
+    assert!(
+        r[0].messages
+            .iter()
+            .all(|m| m.content.iter().all(|b| !matches!(
+                b,
+                ContentBlock::ToolCall { .. } | ContentBlock::ToolResult { .. }
+            ))),
+        "no trace of the rejected call is left: {:?}",
+        r[0].messages
+    );
+    assert_eq!(r[0].messages.len(), 3);
+    assert!(all_text(&r[0]).contains("call 1: no tool of that name is offered"));
+    assert!(
+        fake.notes()
+            .iter()
+            .any(|n| n.contains("resumed answer: no usable tool call; unusable answer 1 of 3")),
+        "{:?}",
+        fake.notes()
+    );
 }
 
 #[tokio::test]
