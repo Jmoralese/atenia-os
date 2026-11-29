@@ -156,6 +156,14 @@ assert_line "${desktop}" "TryExec=${launcher}"
 assert_line "${desktop}" "Type=Application"
 # labwc's portal configuration is chosen by this name (labwc-portals.conf).
 assert_line "${desktop}" "DesktopNames=labwc;wlroots"
+# A hidden session file is skipped by the greeter, which would leave nothing
+# to log in to (the greeter's own directory hides the plain labwc session).
+assert_no_line "${desktop}" "Hidden=true"
+assert_no_line "${desktop}" "NoDisplay=true"
+assert_eq "atenia.desktop" "$(basename "$(installed data/session/atenia.desktop)")" "session file name"
+assert_ne "$(basename "$(installed data/session/atenia.desktop)")" \
+    "$(basename "$(installed data/session/greetd/wayland-sessions/labwc.desktop)")" \
+    "name of the hiding file (it must never shadow the AtenIA OS session)"
 if command -v desktop-file-validate >/dev/null 2>&1; then
     run desktop-file-validate "${desktop}" "${DATA}/greetd/wayland-sessions/labwc.desktop"
     # DesktopNames is the session-file key display managers read (labwc's own
@@ -208,6 +216,19 @@ fi
 assert_contains "$(cat "${DATA}/labwc/rc.xml")" "<default />" "rc.xml"
 assert_contains "$(cat "${DATA}/labwc/rc.xml")" '<action name="Execute" command="foot" />' "rc.xml"
 
+t "Ctrl+Alt+T and Super+Return open the terminal (the VM scenarios press Ctrl+Alt+T)"
+if command -v xmllint >/dev/null 2>&1; then
+    for key in C-A-t W-Return; do
+        run xmllint --xpath "string(/labwc_config/keyboard/keybind[@key='${key}']/action[@name='Execute']/@command)" \
+            "${DATA}/labwc/rc.xml"
+        assert_eq "foot" "${RUN_OUT}" "command bound to ${key}"
+        run xmllint --xpath "count(/labwc_config/keyboard/keybind[@key='${key}'])" "${DATA}/labwc/rc.xml"
+        assert_eq "1" "${RUN_OUT}" "bindings of ${key}"
+    done
+else
+    skip "xmllint is not installed (it is in the dev container)"
+fi
+
 # A fake bin directory whose programs log their arguments (and, for labwc,
 # the environment the launcher gives it) to ${WORK}/calls.
 FAKE="${WORK}/bin"
@@ -249,6 +270,39 @@ assert_contains "$(cat "${WORK}/calls")" "XDG_SESSION_DESKTOP=other" "XDG_SESSIO
 t "the session is Wayland even when greetd calls it a tty session (initial session)"
 launch XDG_SESSION_TYPE=tty
 assert_contains "$(cat "${WORK}/calls")" "XDG_SESSION_TYPE=wayland" "XDG_SESSION_TYPE"
+
+t "an empty XDG_CONFIG_DIRS means the XDG default, /etc/xdg, before the vendor directory"
+# The XDG Base Directory specification treats empty like unset; without the
+# default, labwc would skip the administrator's /etc/xdg.
+launch XDG_CONFIG_DIRS=
+assert_contains "$(cat "${WORK}/calls")" "XDG_CONFIG_DIRS=/etc/xdg:/usr/share/atenia/xdg
+" "XDG_CONFIG_DIRS"
+
+t "a directory that only starts with the vendor path does not count as the vendor directory"
+launch XDG_CONFIG_DIRS=/etc/xdg:/usr/share/atenia/xdg-old
+assert_contains "$(cat "${WORK}/calls")" "XDG_CONFIG_DIRS=/etc/xdg:/usr/share/atenia/xdg-old:/usr/share/atenia/xdg
+" "XDG_CONFIG_DIRS"
+launch XDG_CONFIG_DIRS=/usr/share/atenia/xdg/sub:/etc/xdg
+assert_contains "$(cat "${WORK}/calls")" "XDG_CONFIG_DIRS=/usr/share/atenia/xdg/sub:/etc/xdg:/usr/share/atenia/xdg
+" "XDG_CONFIG_DIRS"
+
+t "the launcher becomes labwc, so greetd's session lasts exactly as long as the compositor"
+# greetd ends the session when the process it started exits; with exec, that
+# process is labwc itself and labwc's exit status is the session's.
+EXEC_FAKE="${WORK}/exec-bin"
+mkdir -p "${EXEC_FAKE}"
+printf '#!/bin/sh\necho "labwc=$$"\nexit 7\n' >"${EXEC_FAKE}/labwc"
+chmod +x "${EXEC_FAKE}/labwc"
+run env -i PATH="${EXEC_FAKE}:/usr/bin:/bin" bash -c 'echo "launcher=$$"; exec bash "$1"' _ "${DATA}/atenia-session"
+assert_eq 7 "${RUN_STATUS}" "exit status (labwc's)"
+launcher_pid="$(sed -n 's/^launcher=//p' <<<"${RUN_OUT}")"
+assert_ne "" "${launcher_pid}" "launcher PID (${RUN_OUT})"
+assert_eq "labwc=${launcher_pid}" "$(grep '^labwc=' <<<"${RUN_OUT}")" "PID labwc ran with"
+
+t "the launcher fails when labwc is missing"
+# A missing compositor is an error greetd sees, not a silent empty session.
+run env -i PATH="${WORK}/empty-path" /bin/bash "${DATA}/atenia-session"
+assert_ne 0 "${RUN_STATUS}" "exit status without labwc on PATH"
 
 t "autostart imports the Wayland environment, then starts atenia-session.target without waiting"
 : >"${WORK}/calls"
