@@ -1,0 +1,165 @@
+# The agent loop on the live ISO (T014): atenia-agent runs in its own
+# transient unit with the agent properties of ADR-0004, talks to a stand-in
+# for taskd over peer-to-peer D-Bus on its standard input and output, gets
+# its answers from routerd's mock model, completes a task end to end, and
+# the task's trace is then served by the packaged taskd through
+# Task1.GetTrace. A second task runs out of its step budget and ends
+# budget_exhausted with the agent's exit status 36.
+# Run it with
+#   scripts/dev.sh vm tests/vm/scenarios/agent.toml
+# after scripts/dev.sh packages and scripts/dev.sh iso. See tests/vm/README.md.
+#
+# taskd (T012) does not start agent units or serve TaskRuntime1 yet (T013).
+# atenia-agent-drive (package atenia-agent-testkit, test images only) stands
+# in for that part of it: it runs taskd's own service code from the taskd
+# library on the test account's session bus, with the account's store, so
+# the task and every trace event land where the packaged taskd reads them;
+# it starts atenia-agent-<id>.service with systemd-run and the ADR-0004
+# agent properties; it routes the agent's model calls through routerd's
+# router with the mock local model; and it answers tool calls from its spec
+# in place of capd's Check and the toolhost's Call (T019, T020). It prints
+# one JSON line per step; the steps below check those lines, then ask the
+# packaged taskd, which D-Bus activation starts once the stand-in has
+# released the names. The agent unit has no Landlock layer here:
+# atenia-sandbox-exec is T020's.
+schema = 1
+name = "agent"
+description = "The agent loop completes a task in its confined unit with the mock model, and taskd serves the trace."
+
+[vm]
+image = "out/atenia-*.iso"
+firmware = "uefi"
+memory_mib = 2048
+cpus = 2
+
+[[step]]
+name = "reach login"
+wait_for = "login:"
+timeout_s = 180
+
+[[step]]
+name = "boot finished"
+run = "systemctl is-system-running --wait"
+expect_stdout = "^running$"
+timeout_s = 180
+
+[[step]]
+name = "the agent and its test stand-in are installed"
+run = "pacman -Qq atenia-agent atenia-agent-testkit; test -x /usr/lib/atenia/atenia-agent && echo executable"
+expect_stdout = "^atenia-agent\natenia-agent-testkit\nexecutable$"
+
+# ADR-0004's TemporaryFileSystem= needs each directory to exist, and the live
+# ISO has no /media: a unit with it fails at NAMESPACE. taskd's unit start
+# (T013) must handle that; here the missing directories are created.
+[[step]]
+name = "a test account with a user manager and a session bus"
+run = '''set -e
+for d in /srv /opt /mnt /media; do test -d "$d" || install -d -m 0755 "$d"; done
+useradd -m -u 1000 tester
+loginctl enable-linger tester
+for _ in $(seq 60); do test -S /run/user/1000/bus && break; sleep 0.5; done
+systemctl is-active user@1000.service'''
+expect_stdout = "^active$"
+timeout_s = 60
+
+# as-tester <unit> <command...>: runs the command as tester in a transient
+# unit of tester's user manager, prints its output and exits with its status.
+[[step]]
+name = "a helper that runs a command in a unit of the test account"
+run = '''set -e
+install -d -m 0755 /run/agent-vm
+cat >/usr/local/bin/as-tester <<'EOF'
+#!/bin/sh
+u=$1; shift
+d=$(mktemp -d /run/agent-vm/out.XXXXXX); chown tester "$d"
+systemd-run --machine=tester@.host --user --quiet --wait --collect --unit="$u" \
+    -E XDG_RUNTIME_DIR=/run/user/1000 -E DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus \
+    /bin/sh -c '"$@" >"$0/out" 2>"$0/err"; echo $? >"$0/rc"' "$d" "$@" || exit 99
+cat "$d/out"; cat "$d/err" >&2; rc=$(cat "$d/rc"); rm -rf "$d"; exit "$rc"
+EOF
+chmod 755 /usr/local/bin/as-tester
+as-tester probe sh -c 'cat /proc/self/cgroup' '''
+expect_stdout = '^0::/user\.slice/user-1000\.slice/user@1000\.service/app\.slice/probe\.service$'
+timeout_s = 60
+
+[[step]]
+name = "the test account's taskd is not running, so the stand-in can take its names"
+run = "systemctl --machine=tester@.host --user is-active atenia-taskd.service"
+expect_exit = 3
+expect_stdout = "^inactive$"
+
+[[step]]
+name = "a task runs end to end: the stand-in exits 0"
+run = "as-tester atenia-agent-drive /usr/lib/atenia/test/atenia-agent-drive run /usr/share/atenia/test/agent/agent-a.json >/run/agent-vm/a.jsonl; echo \"rc=$?\""
+expect_stdout = "^rc=0$"
+timeout_s = 180
+
+[[step]]
+name = "the stand-in saw the task, the unit, one tool call and Finish, in that order"
+run = "sed -n 's/.*\"step\":\"\\([a-z_]*\\)\".*/\\1/p' /run/agent-vm/a.jsonl | paste -sd' '"
+expect_stdout = "^task unit tool_call finish exit task_end mock_calls$"
+
+[[step]]
+name = "the tool call carries the action and the model's arguments, unchanged"
+run = "grep '\"step\":\"tool_call\"' /run/agent-vm/a.jsonl | grep -o '\"action\":\"read\"\\|\"arguments\":\"[^,]*\"\\|\"tool\":\"atenia.test\"'"
+expect_stdout = '^"action":"read"\n"arguments":"\{\\"path\\":\\"/home/tester/src/notes\.txt\\"\}"\n"tool":"atenia\.test"$'
+
+[[step]]
+name = "the agent finished done with the model's final answer, exited 0, and the task is done"
+run = "grep -o '\"outcome\":\"[a-z_]*\"\\|The notes list three errands\\.\\|\"status\":[0-9]*\\|\"state\":\"[a-z_]*\"\\|\"count\":[0-9]*' /run/agent-vm/a.jsonl"
+expect_stdout = '^"outcome":"done"\nThe notes list three errands\.\n"status":0\n"state":"done"\n"count":2$'
+
+# Read from outside while the agent's Hello was open (threat model C01):
+# what systemd applied, and what the kernel shows for the running process.
+# RestrictAddressFamilies shows an empty value: an empty allow list, what
+# `none` means in a unit file (a unit without the property shows `~`). The
+# stand-in sets it as AF_UNIX then ~AF_UNIX because the user manager refuses
+# `none` as a transient property.
+[[step]]
+name = "the agent unit has no network, no socket families, no namespaces of its own to make, and the budget's limits"
+run = "grep '\"step\":\"unit\"' /run/agent-vm/a.jsonl | grep -o '\"\\(PrivateNetwork\\|RestrictAddressFamilies\\|RestrictNamespaces\\|MemoryDenyWriteExecute\\|NoNewPrivileges\\|ProtectHome\\|ProtectSystem\\|PrivatePIDs\\|MemoryMax\\|TasksMax\\|RuntimeMaxUSec\\)\":\"[^\"]*\"' | sort | paste -sd' '"
+expect_stdout = '^"MemoryDenyWriteExecute":"yes" "MemoryMax":"268435456" "NoNewPrivileges":"yes" "PrivateNetwork":"yes" "PrivatePIDs":"yes" "ProtectHome":"tmpfs" "ProtectSystem":"strict" "RestrictAddressFamilies":"" "RestrictNamespaces":"yes" "RuntimeMaxUSec":"2min" "TasksMax":"32"$'
+
+[[step]]
+name = "the running agent has no new privileges, a seccomp filter, PID 1 of its own PID namespace, its own network, mount and IPC namespaces, an empty home and an empty /run"
+run = "grep '\"step\":\"unit\"' /run/agent-vm/a.jsonl | grep -o '\"main_pid_found\":[a-z]*\\|\"no_new_privs\":\"[0-9]*\"\\|\"seccomp\":\"[0-9]*\"\\|\"ns_pid\":\"[0-9]* [0-9]*\"\\|\"\\(ipc\\|mnt\\|net\\|pid\\)\":[a-z]*\\|\"home\":\\[[^]]*\\]\\|\"run\":\\[[^]]*\\]' | sed 's/\"ns_pid\":\"[0-9]* /\"ns_pid\":\"* /' | paste -sd' '"
+expect_stdout = '^"home":\[\] "main_pid_found":true "no_new_privs":"1" "ns_pid":"\* 1" "ipc":true "mnt":true "net":true "pid":true "run":\[\] "seccomp":"2"$'
+
+[[step]]
+name = "the packaged taskd, activated by the call, serves the trace: taskd's events for every model and tool call, the agent's notes, in order"
+run = "id=$(sed -n 's/.*\"task_id\":\"\\([0-9a-z]*\\)\".*/\\1/p' /run/agent-vm/a.jsonl); busctl --machine=tester@.host --user call org.atenia.Tasks1 /org/atenia/Tasks1/task/$id org.atenia.Task1 GetTrace tu 0 100 | grep -oE '\"(plan|model_call|routing|tool_call|tool_result|check|decision|state|note)\" [0-9]+ \"(taskd|agent)\"' | sed 's/\"\\([a-z_]*\\)\" [0-9]* \"\\([a-z]*\\)\"/\\1:\\2/' | paste -sd' ' | sed 's/^\\(state:taskd \\)*/STATES /'"
+expect_stdout = "^STATES model_call:taskd routing:taskd note:agent tool_call:taskd tool_result:taskd note:agent model_call:taskd routing:taskd note:agent state:taskd$"
+timeout_s = 60
+
+[[step]]
+name = "the trace holds the agent's own account of each step"
+run = "id=$(sed -n 's/.*\"task_id\":\"\\([0-9a-z]*\\)\".*/\\1/p' /run/agent-vm/a.jsonl); busctl --machine=tester@.host --user call org.atenia.Tasks1 /org/atenia/Tasks1/task/$id org.atenia.Task1 GetTrace tu 0 100 | grep -o 'model call 1: 1 tool call(s), 0 rejected\\|tool call atenia.test.read: ok\\|model call 2: final answer'"
+expect_stdout = '^model call 1: 1 tool call\(s\), 0 rejected\ntool call atenia\.test\.read: ok\nmodel call 2: final answer$'
+
+[[step]]
+name = "the packaged taskd has the task done and the agent unit's end recorded"
+run = "id=$(sed -n 's/.*\"task_id\":\"\\([0-9a-z]*\\)\".*/\\1/p' /run/agent-vm/a.jsonl); systemctl --machine=tester@.host --user is-active atenia-taskd.service; busctl --machine=tester@.host --user get-property org.atenia.Tasks1 /org/atenia/Tasks1/task/$id org.atenia.Task1 State Units"
+expect_stdout = '^active\ns "done"\na\{ss\} 0$'
+
+# The packaged taskd holds the names now; the second run needs them.
+[[step]]
+name = "stop the packaged taskd again"
+run = "systemctl --machine=tester@.host --user stop atenia-taskd.service; systemctl --machine=tester@.host --user is-active atenia-taskd.service"
+expect_exit = 3
+expect_stdout = "^inactive$"
+timeout_s = 60
+
+[[step]]
+name = "a task whose model keeps calling tools stops at its step budget: two calls made, exit status 36, budget_exhausted"
+run = "as-tester atenia-agent-drive /usr/lib/atenia/test/atenia-agent-drive run /usr/share/atenia/test/agent/agent-b.json >/run/agent-vm/b.jsonl; echo \"rc=$?\"; grep -c '\"step\":\"tool_call\"' /run/agent-vm/b.jsonl; grep -o '\"outcome\":\"[a-z_]*\"\\|\"status\":[0-9]*\\|\"state\":\"[a-z_]*\"\\|\"count\":[0-9]*' /run/agent-vm/b.jsonl"
+expect_stdout = '^rc=0\n2\n"outcome":"steps_exhausted"\n"status":36\n"state":"budget_exhausted"\n"count":2$'
+timeout_s = 180
+
+[[step]]
+name = "no agent unit is left behind"
+run = "systemctl --machine=tester@.host --user list-units --all --no-legend 'atenia-agent-*' | wc -l"
+expect_stdout = "^0$"
+
+[[step]]
+name = "power off"
+poweroff = true

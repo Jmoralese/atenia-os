@@ -12,12 +12,14 @@
 # library that the daemons link statically, so its package carries what they
 # share at run time rather than code: the NOTICE that Apache-2.0 asks to ship
 # with the binaries and the configuration reference. Each daemon gets its own
-# package_<name>() as its crate appears: atenia-capd, the capability broker,
-# atenia-taskd, and atenia-llm, the local model (its helper is the binary of
-# the atenia-models crate).
+# package_<name>() as its crate appears: atenia-capd, the capability broker;
+# atenia-taskd, the task service; atenia-llm, the local model (its helper is
+# the binary of the atenia-models crate); atenia-agent, the agent loop that
+# taskd runs in each task's agent unit. atenia-agent-testkit holds a stand-in
+# for taskd's agent side for the VM scenarios; only test images install it.
 
 pkgbase=atenia
-pkgname=(atenia-common atenia-capd atenia-taskd atenia-llm)
+pkgname=(atenia-common atenia-capd atenia-taskd atenia-llm atenia-agent atenia-agent-testkit)
 # The workspace version in /Cargo.toml; tests/packaging/build.test.sh checks
 # that the two agree.
 pkgver=0.0.0
@@ -51,19 +53,22 @@ prepare() {
 # The product crates only: atenia-vmtest (tests/vm/harness) is a workspace
 # member so that it goes through the gates (ADR-0013), but it is a developer
 # tool that no package ships, so the package build neither builds nor tests
-# it. tests/packaging/build.test.sh checks that every member outside crates/
-# is excluded here.
+# it. atenia-agent-testkit (crates/atenia-agent/testkit) is built on its own
+# below, for its test-only package. tests/packaging/build.test.sh checks that
+# every member outside crates/* is excluded from the workspace commands.
 build() {
     cd atenia-workspace
     # In makepkg's build directory, whatever CARGO_TARGET_DIR the caller has.
     export CARGO_TARGET_DIR="${srcdir}/target"
-    cargo build --frozen --release --workspace --exclude atenia-vmtest
+    cargo build --frozen --release --workspace --exclude atenia-vmtest --exclude atenia-agent-testkit
+    # The test program: a package of its own that only test images install.
+    cargo build --frozen --release -p atenia-agent-testkit
 }
 
 check() {
     cd atenia-workspace
     export CARGO_TARGET_DIR="${srcdir}/target"
-    cargo test --frozen --release --workspace --exclude atenia-vmtest
+    cargo test --frozen --release --workspace --exclude atenia-vmtest --exclude atenia-agent-testkit
 }
 
 package_atenia-common() {
@@ -155,4 +160,27 @@ package_atenia-llm() {
     install -Dm644 data/models/catalog.toml "${pkgdir}/usr/share/atenia/models/catalog.toml"
     install -Dm644 data/config/llm.toml "${pkgdir}/usr/share/atenia/llm.toml"
     install -Dm644 docs/reference/llm.md "${pkgdir}/usr/share/doc/atenia/llm.md"
+}
+
+package_atenia-agent() {
+    pkgdesc="AtenIA OS agent loop, run by taskd in each task's agent unit (pre-alpha)"
+    # taskd starts the program in a transient unit, so it has no unit file of
+    # its own. atenia-common carries the NOTICE the binary ships under.
+    depends=(atenia-common glibc libgcc)
+    cd atenia-workspace
+    install -Dm755 "${srcdir}/target/release/atenia-agent" "${pkgdir}/usr/lib/atenia/atenia-agent"
+    install -Dm644 docs/reference/agent.md "${pkgdir}/usr/share/doc/atenia/agent.md"
+}
+
+package_atenia-agent-testkit() {
+    pkgdesc="AtenIA OS stand-in for taskd's agent side, for test images only (pre-alpha)"
+    depends=(atenia-agent glibc libgcc systemd)
+    cd atenia-workspace
+    install -Dm755 "${srcdir}/target/release/atenia-agent-drive" "${pkgdir}/usr/lib/atenia/test/atenia-agent-drive"
+    # Listed one by one, so that tests/packaging/build.test.sh can check
+    # that each exists.
+    install -Dm644 crates/atenia-agent/testkit/scenarios/agent-a.json \
+        "${pkgdir}/usr/share/atenia/test/agent/agent-a.json"
+    install -Dm644 crates/atenia-agent/testkit/scenarios/agent-b.json \
+        "${pkgdir}/usr/share/atenia/test/agent/agent-b.json"
 }

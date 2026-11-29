@@ -33,10 +33,18 @@ confirms it with `GetUnitByPIDFD` (ADR-0004).
 Hello(in u protocol, out a{sv} task)
 ```
 
-First call. Returns `task_id` `s`, `class` `s`, `request` `s`, `plan_json` `s`,
-`budget` `a{sv}`, `resume_seq` `t` (non-zero when resuming after a decision or an
-interruption), `tools_json` `s` (tool schemas the grant allows, from
-`ToolHost1.ListTools`). Fails if `protocol` differs from taskd's.
+First call. Returns `task_id` `s`, `class` `s`, `request` `s`, `plan_json` `s`
+(empty without a plan), `budget` `a{sv}`, `usage` `a{sv}`, `resume_seq` `t`
+(non-zero when resuming after a decision or an interruption), `tools_json` `s`
+(tool schemas the grant allows, from `ToolHost1.ListTools`). `budget` and
+`usage` have the keys and types of `Task1.Budget` and `Task1.Usage`
+(Tasks1.md); `budget` is empty before the grant, and the agent does not run
+without one. `usage` is what the task's earlier active periods used, so that
+the agent's own count of the budget starts there (T014). The agent refuses a
+dictionary with a missing or unknown key, a wrong type, or a `usage` currency
+other than the budget's. Fails with `org.atenia.Error.InvalidArgument`, its
+message starting with `protocol_mismatch`, if `protocol` differs from taskd's;
+the agent then exits with `protocol_mismatch` without calling `Finish`.
 
 ```
 GetContext(in h fd)
@@ -90,7 +98,8 @@ The agent asks for a tool call. taskd:
 
 * `outcome` `ok` or `tool_error`: `result_json` holds the MCP result (with
   `isError` for tool errors, which the model may use to correct itself);
-* `denied`: `result_json` holds the catalog reason; the model sees a refusal;
+* `denied`: `result_json` holds the catalog reason as a JSON string (for
+  example `"out_of_scope"`); the model sees a refusal;
 * `needs_decision`: taskd has raised a decision for capd's `check_id`,
   `decision_id` names it, and the agent calls `WaitDecision`.
 
@@ -98,27 +107,34 @@ The agent asks for a tool call. taskd:
 WaitDecision(in s decision_id, in t timeout_us, out s outcome)
 ```
 
-Blocks until the decision is answered or the timeout passes. taskd may stop the
-task's units while it waits (ADR-0004); the agent then resumes from `Hello` with
-`resume_seq` set and repeats the call, which capd now allows once.
+Blocks until the decision is answered or the timeout passes. `outcome` is the
+decision's state (`pending` when the timeout passed, `approved`, `denied`,
+`expired`, `withdrawn`). taskd may stop the task's units while it waits
+(ADR-0004); the agent then resumes from `Hello` with `resume_seq` set and
+repeats the call, which capd now allows once. On `approved` without a restart
+the agent repeats the call itself, with the same arguments.
 
 ```
 Note(in s kind, in s payload_json)
 ```
 
 Agent-side trace events (plan progress, short notes). They appear in the trace
-with source `agent`.
+with source `agent`. `kind` is `note` or `plan`; any other kind, and a payload
+that is not that kind's document, is refused with `InvalidArgument` before
+taskd sees it.
 
 ```
 Finish(in s outcome, in s result_surface_json)
 ```
 
-Last call: `outcome` `done` or `failed` with a catalog code; the result as a
-surface document (`atenia.surface/1`). The agent then exits with the matching
-exit code.
+Last call: `outcome` is `done` or the name of the catalog code the task failed
+with (for example `steps_exhausted`); the result as a surface document
+(`atenia.surface/1`; until T032 defines it, one `text` block). The agent then
+exits with the matching exit code: `0` for `done`, otherwise the code's number.
 
 Cancellation is not a method: taskd stops the unit, and the agent handles
-`SIGTERM` by exiting promptly.
+`SIGTERM` by exiting at once with status 143, the status of a process that
+`SIGTERM` ended, without `Finish`.
 
 ## org.atenia.ToolHost1 (served by the toolhost to taskd)
 
