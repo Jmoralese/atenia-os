@@ -251,3 +251,40 @@ async fn a_missing_service_is_status_3_with_a_hint() {
     assert_eq!(run.run(&["--json", "task", "list"]).await, 3);
     snapshot("task/unreachable.json", &run.out.text());
 }
+
+/// A service that owns its name but never answers does not make atenia-ctl
+/// wait for ever: the connection's method timeout ends the call, and the
+/// error says the service did not answer, not that it is missing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_service_that_never_answers_is_status_3_after_the_method_timeout() {
+    let bus = Bus::start();
+    let w = world();
+    w.lock().unwrap().list_never_answers = true;
+    let _s = serve(&bus, &w, true, false).await;
+    let conn = bus
+        .connect_with_timeout(std::time::Duration::from_millis(300))
+        .await;
+    let mut run = Run::new(Some(conn.clone()), Scripted::default());
+    let status = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        run.run(&["task", "list"]),
+    )
+    .await
+    .expect("atenia-ctl waited for a reply that never comes");
+    assert_eq!(status, 3);
+    let err = run.err.text();
+    assert!(
+        err.starts_with("atenia-ctl: cannot list tasks: atenia-taskd did not answer in time"),
+        "{err}"
+    );
+    assert!(
+        err.contains("journalctl --user -u atenia-taskd.service"),
+        "{err}"
+    );
+
+    let mut run = Run::new(Some(conn), Scripted::default());
+    assert_eq!(run.run(&["--json", "task", "list"]).await, 3);
+    let doc: serde_json::Value = serde_json::from_str(&run.out.text()).unwrap();
+    assert_eq!(doc["error"]["code"], "unreachable", "{doc}");
+    assert_eq!(doc["error"]["status"], 3, "{doc}");
+}

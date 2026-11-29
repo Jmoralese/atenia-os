@@ -112,13 +112,26 @@ impl Bus {
         }
     }
 
-    /// A connection to the bus.
+    /// A connection to the bus, made as atenia-ctl makes its own (with
+    /// [`atenia_ctl::METHOD_TIMEOUT`]).
     pub async fn connect(&self) -> Connection {
-        zbus::connection::Builder::address(self.address.as_str())
-            .auth_mechanism(AuthMechanism::Anonymous)
+        let conn = atenia_ctl::connect(self.builder()).await.unwrap();
+        assert_eq!(conn.method_timeout(), Some(atenia_ctl::METHOD_TIMEOUT));
+        conn
+    }
+
+    /// A connection whose method calls give up after `timeout`.
+    pub async fn connect_with_timeout(&self, timeout: Duration) -> Connection {
+        self.builder()
+            .method_timeout(timeout)
             .build()
             .await
             .unwrap()
+    }
+
+    fn builder(&self) -> zbus::connection::Builder<'_> {
+        zbus::connection::Builder::address(self.address.as_str())
+            .auth_mechanism(AuthMechanism::Anonymous)
     }
 }
 
@@ -202,6 +215,8 @@ pub struct World {
     pub decide_calls: Vec<(String, String, String)>,
     /// The result a finished task gets.
     pub result: String,
+    /// `Tasks1.List` never answers: a service that hangs.
+    pub list_never_answers: bool,
     next_task: u32,
     next_decision: u32,
     clock: u64,
@@ -216,6 +231,7 @@ impl World {
             providers: Vec::new(),
             decide_calls: Vec::new(),
             result: r#"{"schema":"atenia.surface/1","blocks":[{"type":"text","text":"Five lines of summary."}]}"#.to_owned(),
+            list_never_answers: false,
             next_task: 1,
             next_decision: 1,
             clock: 0,
@@ -483,6 +499,10 @@ impl Tasks1Service for Taskd {
         cursor: String,
         limit: u32,
     ) -> Result<Page<TaskSummary>, Error> {
+        let never = self.world.lock().unwrap().list_never_answers;
+        if never {
+            std::future::pending::<()>().await;
+        }
         let w = self.world.lock().unwrap();
         let mut all: Vec<&FakeTask> = w
             .tasks

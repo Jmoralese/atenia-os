@@ -152,7 +152,10 @@ impl DecisionView {
             .collect()
     }
 
-    /// Hosts that are not plain ASCII, in the arguments and the highlights.
+    /// Hosts that are not plain ASCII: in the arguments, the highlights, and
+    /// the text the decision shows (title, explanation, options), where
+    /// ADR-0015 section 5 counts "origins named in explanations" as
+    /// untrusted text.
     fn hosts(&self) -> Vec<String> {
         let mut hosts = serde_json::from_str::<Value>(&self.arguments)
             .map_or_else(|_| Vec::new(), |v| escape::non_ascii_hosts(&v));
@@ -161,6 +164,12 @@ impl DecisionView {
             if !h.is_ascii() && !hosts.iter().any(|x| x == h) {
                 hosts.push(h.to_owned());
             }
+        }
+        escape::push_non_ascii_hosts(&self.title, &mut hosts);
+        escape::push_non_ascii_hosts(&self.explanation, &mut hosts);
+        for (_, label, description, _) in &self.options {
+            escape::push_non_ascii_hosts(label, &mut hosts);
+            escape::push_non_ascii_hosts(description, &mut hosts);
         }
         hosts
     }

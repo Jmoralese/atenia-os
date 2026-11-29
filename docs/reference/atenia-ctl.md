@@ -57,15 +57,18 @@ error. With `--json` standard output is one JSON document, also for errors:
 `code` is the D-Bus error catalog's name (`not_found`, `binding_mismatch`,
 ...) when a service refused, or one of `unreachable`, `usage`, `refused`,
 `io`, `catalog`, `licence_not_accepted` and similar for atenia-ctl's own
-errors. Times are microseconds since the epoch (`*_us`); for people they
-are printed in UTC.
+errors. A command line that atenia-ctl cannot parse is such an error too
+(`usage`, status 2): with `--json` the parser's message is the document's
+`message` and its tips and usage line the `hint`, and standard error still
+shows the parser's text. Times are microseconds since the epoch (`*_us`);
+for people they are printed in UTC.
 
 | Exit status | Meaning |
 | --- | --- |
 | 0 | Success. For `task run`, the task finished as `done`. |
 | 1 | The operation failed, or the task ended in another state. |
 | 2 | The command line is wrong; nothing was done. |
-| 3 | A service atenia-ctl needs is not reachable (the hint names its unit). |
+| 3 | A service atenia-ctl needs is not reachable (the hint names its unit), or did not answer a call within three minutes (the service may still carry the request out). |
 | 4 | `--timeout` passed; the task goes on. |
 
 ## Decisions
@@ -137,10 +140,14 @@ JSON printed for people (arguments, plans) keeps JSON's own escapes. With
 with U+202E contains the eight characters `\u{202E}`, escaped by JSON as
 `\\u{202E}`), so a script that prints a value cannot be tricked either.
 
-Host names outside ASCII, in provider URLs and in decision arguments (URLs,
-e-mail domains, and values under keys named `host`, `hostname` or
-`domain`), are followed by their A-label: `bücher.example
-(xn--bcher-kva.example)`. The A-label is the Punycode (RFC 3492) of each
+Host names outside ASCII are followed by their A-label: `bücher.example
+(xn--bcher-kva.example)`. atenia-ctl looks for them in provider URLs, in
+trace events, and in decisions (arguments, highlights, title, explanation
+and options): the host of every URL (`scheme://host`) and the domain of
+every e-mail address, also inside a sentence, and values under keys named
+`host`, `hostname` or `domain`. Punctuation at the end of a word (`.`,
+`,`, `)`, a closing quote) is read as ending the sentence; a host written
+without a scheme or an `@` is not recognised. The A-label is the Punycode (RFC 3492) of each
 label as written, without the mapping of UTS 46, so it shows exactly what
 was sent; U+3002, U+FF0E and U+FF61 separate labels, as IDNA reads them.
 

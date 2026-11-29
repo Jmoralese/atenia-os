@@ -7,4 +7,5 @@ Trace:
    3  2026-11-29 12:35:00.000  taskd  state        planning -> awaiting_approval
    4  2026-11-29 12:35:01.000  taskd  state        awaiting_approval -> running
    5  2026-11-29 12:35:02.000  agent  note         Read 1 file from a\u{202E}txt.exe link at https://bücher.example/notes
+      host bücher.example (xn--bcher-kva.example)
    6  2026-11-29 12:35:03.000  taskd  state        running -> failed (provider_error)

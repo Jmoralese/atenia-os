@@ -149,6 +149,24 @@ impl CtlError {
     /// The error for a D-Bus failure talking to `service`.
     #[must_use]
     pub fn from_zbus(service: Service, what: &str, error: &zbus::Error) -> Self {
+        // The connection's method timeout ([`crate::METHOD_TIMEOUT`]) passed.
+        if let zbus::Error::InputOutput(e) = error
+            && e.kind() == io::ErrorKind::TimedOut
+        {
+            return Self::new(
+                Status::Unreachable,
+                "unreachable",
+                format!(
+                    "{what}: {} did not answer in time ({})",
+                    service.unit(),
+                    escape::line(&error.to_string())
+                ),
+            )
+            .with_hint(format!(
+                "The service may still carry out the request. `journalctl --user -u {}.service` says what it is doing.",
+                service.unit()
+            ));
+        }
         let name = match error {
             zbus::Error::MethodError(name, _, _) => Some(name.as_str().to_owned()),
             zbus::Error::FDO(e) => Some(fdo_name(e)),

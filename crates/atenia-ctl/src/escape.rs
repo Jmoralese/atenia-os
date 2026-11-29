@@ -311,11 +311,11 @@ pub fn json_value(value: &Value, field: Field) -> Value {
     }
 }
 
-/// The host names in a JSON value that are not plain ASCII: the host of
-/// every string that is a URL (`scheme://host...`), the domain of every
-/// string that is an e-mail address (`name@domain`), and every string under
-/// a key named `host`, `hostname` or `domain`. Each appears once, in the
-/// order found.
+/// The host names in a JSON value that are not plain ASCII: every string
+/// under a key named `host`, `hostname` or `domain`, and in every other
+/// string the hosts that [`hosts_in_text`] finds (URLs and e-mail
+/// addresses, also inside a sentence). Each appears once, in the order
+/// found.
 #[must_use]
 pub fn non_ascii_hosts(value: &Value) -> Vec<String> {
     let mut found = Vec::new();
@@ -323,18 +323,27 @@ pub fn non_ascii_hosts(value: &Value) -> Vec<String> {
     found
 }
 
+/// Adds the hosts that are not plain ASCII and that [`hosts_in_text`] finds
+/// in `text` to `found`, each once, in the order found.
+pub fn push_non_ascii_hosts(text: &str, found: &mut Vec<String>) {
+    for h in hosts_in_text(text) {
+        push_host(h, found);
+    }
+}
+
+fn push_host(h: &str, found: &mut Vec<String>) {
+    if !h.is_empty() && !h.is_ascii() && !found.iter().any(|f| f == h) {
+        found.push(h.to_owned());
+    }
+}
+
 fn collect_hosts(value: &Value, key: Option<&str>, found: &mut Vec<String>) {
     match value {
         Value::String(s) => {
-            let host = if matches!(key, Some("host" | "hostname" | "domain")) {
-                Some(s.as_str())
+            if matches!(key, Some("host" | "hostname" | "domain")) {
+                push_host(s, found);
             } else {
-                url_host(s).or_else(|| mail_domain(s))
-            };
-            if let Some(h) = host.filter(|h| !h.is_ascii() && !h.is_empty())
-                && !found.iter().any(|f| f == h)
-            {
-                found.push(h.to_owned());
+                push_non_ascii_hosts(s, found);
             }
         }
         Value::Array(items) => {
@@ -349,6 +358,59 @@ fn collect_hosts(value: &Value, key: Option<&str>, found: &mut Vec<String>) {
         }
         _ => {}
     }
+}
+
+/// The hosts named in `text`, in order, ASCII or not: the host of every URL
+/// (`scheme://host...`) and the domain of every e-mail address
+/// (`name@domain`), whether `text` is only that or a sentence that holds
+/// it. Words are separated by white space and by `<`, `>`, `"`, `'` and
+/// `` ` ``; punctuation at the end of a word (`.`, `,`, `)`, a closing
+/// quote: Unicode categories `Po`, `Pe` and `Pf`) ends a sentence, not the
+/// host, so `see https://bücher.example/offer.` names `bücher.example`. A
+/// host name written without a scheme or an `@` is not recognised.
+#[must_use]
+pub fn hosts_in_text(text: &str) -> Vec<&str> {
+    let mut hosts = Vec::new();
+    let words = text
+        .split(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\'' | '`'))
+        .map(trim_trailing_punctuation)
+        .filter(|w| !w.is_empty());
+    for word in words {
+        if word.contains("://") {
+            for (at, _) in word.match_indices("://") {
+                if let Some(h) = url_host(&word[scheme_start(&word[..at])..]) {
+                    hosts.push(h);
+                }
+            }
+        } else if let Some(d) = mail_domain(word) {
+            hosts.push(d);
+        }
+    }
+    hosts
+}
+
+fn trim_trailing_punctuation(word: &str) -> &str {
+    use GeneralCategory as G;
+    word.trim_end_matches(|c: char| {
+        matches!(
+            c.general_category(),
+            G::OtherPunctuation | G::ClosePunctuation | G::FinalPunctuation
+        )
+    })
+}
+
+/// Where the scheme that ends `before` (the text before a `://`) starts:
+/// the longest run of scheme characters (RFC 3986: a letter, then letters,
+/// digits, `+`, `-` and `.`) at its end. `before.len()` when there is none,
+/// which [`url_host`] then rejects.
+fn scheme_start(before: &str) -> usize {
+    let is_scheme = |c: char| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.');
+    let run = before.rfind(|c: char| !is_scheme(c)).map_or(0, |i| {
+        i + before[i..].chars().next().map_or(0, char::len_utf8)
+    });
+    before[run..]
+        .find(|c: char| c.is_ascii_alphabetic())
+        .map_or(before.len(), |i| run + i)
 }
 
 /// The domain of an e-mail address: the text after the last `@` of a

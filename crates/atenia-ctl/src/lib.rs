@@ -43,11 +43,32 @@ pub mod term;
 use cli::{Cli, Command};
 use error::{CtlError, Status};
 
+/// How long atenia-ctl waits for the reply to one D-Bus method call (a
+/// property read is one too) before it reports the service as not
+/// answering (exit status 3), so that a service that never replies cannot
+/// make it wait for ever. The ADRs set no such bound. Three minutes leaves a
+/// wide margin over the slowest calls atenia-ctl makes, which routerd bounds
+/// itself: `AddProvider` gives each step of storing the key (reading it from
+/// the pipe, writing it to `systemd-creds`, waiting for that) at most 30 s,
+/// and `TestProvider` takes at most 30 s.
+pub const METHOD_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// Connects to the bus `builder` describes as atenia-ctl does: with
+/// [`METHOD_TIMEOUT`]. A caller that makes the connection of
+/// [`SessionBus::Connection`] itself uses this too, or sets its own timeout.
+///
+/// # Errors
+///
+/// The error of [`zbus::connection::Builder::build`].
+pub async fn connect(builder: zbus::connection::Builder<'_>) -> zbus::Result<zbus::Connection> {
+    builder.method_timeout(METHOD_TIMEOUT).build().await
+}
+
 /// How atenia-ctl reaches the session bus.
 #[derive(Debug)]
 pub enum SessionBus {
     /// The person's session bus (`DBUS_SESSION_BUS_ADDRESS`), connected on
-    /// first use.
+    /// first use with [`connect`].
     Default,
     /// A connection the caller made (tests use a private bus).
     Connection(zbus::Connection),
@@ -147,7 +168,7 @@ impl Ctx {
         match &self.session {
             SessionBus::Connection(c) => Ok(c.clone()),
             SessionBus::Default => {
-                let c = zbus::Connection::session()
+                let c = connect(zbus::connection::Builder::session())
                     .await
                     .map_err(|e| CtlError::no_session_bus(&e))?;
                 self.session = SessionBus::Connection(c.clone());
@@ -188,17 +209,21 @@ impl Ctx {
         }
         let _ = self.note(&text);
         if self.json {
-            let doc = serde_json::json!({
-                "error": {
-                    "status": error.status.code(),
-                    "code": error.code,
-                    "message": error.message,
-                    "hint": error.hint,
-                }
-            });
-            let _ = self.print_json(&doc);
+            let _ = self.print_json(&error_document(error));
         }
     }
+}
+
+/// The JSON document of `error` (`docs/reference/atenia-ctl.md`).
+fn error_document(error: &CtlError) -> Value {
+    serde_json::json!({
+        "error": {
+            "status": error.status.code(),
+            "code": error.code,
+            "message": error.message,
+            "hint": error.hint,
+        }
+    })
 }
 
 /// Runs `cli` and returns the process's exit status.
@@ -222,26 +247,59 @@ pub async fn run(cli: Cli, ctx: &mut Ctx) -> u8 {
 
 /// Runs atenia-ctl with `args` (the first is the program name) against
 /// `ctx`: parses them as the binary does, printing help, the version or a
-/// usage error to `ctx`'s streams.
+/// usage error to `ctx`'s streams. With `--json`, a usage error is also the
+/// JSON error document on standard output, as every other error is.
 pub async fn run_args<I, T>(args: I, ctx: &mut Ctx) -> u8
 where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
     use clap::Parser as _;
-    match Cli::try_parse_from(args) {
+    let args: Vec<std::ffi::OsString> = args.into_iter().map(Into::into).collect();
+    match Cli::try_parse_from(&args) {
         Ok(cli) => run(cli, ctx).await,
         Err(e) => {
             let text = e.render().to_string();
-            let code = e.exit_code();
-            let stream = if e.use_stderr() {
-                &mut ctx.err
-            } else {
-                &mut ctx.out
-            };
-            let _ = stream.write_all(text.as_bytes());
-            let _ = stream.flush();
-            u8::try_from(code).unwrap_or(Status::Usage.code())
+            if !e.use_stderr() {
+                // Help and the version: results, not errors.
+                let _ = ctx.out.write_all(text.as_bytes());
+                let _ = ctx.out.flush();
+                return u8::try_from(e.exit_code()).unwrap_or(Status::Usage.code());
+            }
+            // People read clap's own text, with its tips and usage line.
+            let _ = ctx.err.write_all(text.as_bytes());
+            let _ = ctx.err.flush();
+            if json_requested(&args) {
+                let _ = ctx.print_json(&error_document(&usage_error(&text)));
+            }
+            Status::Usage.code()
         }
+    }
+}
+
+/// Whether `args` hold `--json` as clap reads it when parsing succeeds: a
+/// word of its own, anywhere after the program name (the flag is global)
+/// and before a `--` that ends the options. No option of atenia-ctl takes a
+/// value that starts with `--`, so such a word is always the flag.
+fn json_requested(args: &[std::ffi::OsString]) -> bool {
+    args.iter()
+        .skip(1)
+        .take_while(|a| a.as_os_str() != "--")
+        .any(|a| a.as_os_str() == "--json")
+}
+
+/// The usage error of clap's rendered `text`: its first line (without
+/// `error: `) is the message, the other lines (tips, the usage line and
+/// where to read more) the hint, both escaped as single-line fields.
+fn usage_error(text: &str) -> CtlError {
+    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
+    let first = lines.next().unwrap_or("the command line is wrong");
+    let message = first.strip_prefix("error: ").unwrap_or(first);
+    let rest: Vec<&str> = lines.collect();
+    let error = CtlError::usage(escape::line(message).into_owned());
+    if rest.is_empty() {
+        error
+    } else {
+        error.with_hint(escape::line(&rest.join("; ")).into_owned())
     }
 }

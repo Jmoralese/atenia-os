@@ -185,3 +185,43 @@ fn hosts_are_found_in_tool_arguments() {
     hosts.sort();
     assert_eq!(hosts, ["bücher.example", "correo.españa.es", "exämple.org"]);
 }
+
+/// ADR-0015 section 5: origins named in a note or an explanation are
+/// untrusted text too, and a URL is usually inside a sentence there.
+#[test]
+fn hosts_are_found_inside_sentences() {
+    assert_eq!(
+        escape::hosts_in_text(
+            "Read 1 file from a\u{202E}txt.exe link at https://bücher.example/notes"
+        ),
+        ["bücher.example"]
+    );
+    // Sentence punctuation and brackets end the word, not the host; a port
+    // stays out of it.
+    assert_eq!(
+        escape::hosts_in_text(
+            "Found on https://bücher.example. (see http://münchen.example:8080), \
+             \u{201C}https://exämple.org\u{201D} and <ftp://ä.example>."
+        ),
+        [
+            "bücher.example",
+            "münchen.example",
+            "exämple.org",
+            "ä.example"
+        ]
+    );
+    // E-mail addresses in a sentence, and a URL inside a query string.
+    assert_eq!(
+        escape::hosts_in_text(
+            "Write to ana@correo.españa.es; next=https://a.example/?u=https://bücher.example"
+        ),
+        ["correo.españa.es", "a.example", "bücher.example"]
+    );
+    // No scheme, no host; a bare "://" or an "@" alone are not addresses.
+    assert_eq!(
+        escape::hosts_in_text("bücher.example is a shop :// @ x@y"),
+        Vec::<&str>::new()
+    );
+    let note = serde_json::json!({ "text": "Offer at https://bücher.example/offer." });
+    assert_eq!(escape::non_ascii_hosts(&note), ["bücher.example"]);
+}
