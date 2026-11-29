@@ -8,7 +8,10 @@ resolver = "3"
 # crates/atenia-toolhost/testkit holds the test tool and the stand-in for
 # taskd that the toolhost's VM scenario uses (T020); it ships only in the
 # atenia-toolhost-testkit package, which only the test image installs.
-members = ["crates/*", "crates/atenia-agent/testkit", "crates/atenia-toolhost/testkit", "tests/vm/harness"]
+# crates/atenia-taskd/testkit holds the stand-in agent that the task-units VM
+# scenario uses (T013); it ships only in the atenia-taskd-testkit package,
+# which only the test image installs.
+members = ["crates/*", "crates/atenia-agent/testkit", "crates/atenia-taskd/testkit", "crates/atenia-toolhost/testkit", "tests/vm/harness"]
 
 # Metadata every member inherits with `<field>.workspace = true`.
 [workspace.package]

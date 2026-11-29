@@ -431,6 +431,39 @@ impl Store {
         Ok(t)
     }
 
+    /// The end of an active period of a task (ADR-0004, "Lifecycle"), in one
+    /// transaction: adds `wall_seconds` to the wall time it used, stores the
+    /// result document when `to` is `done`, and moves it to `to` as
+    /// [`Store::transition`] does.
+    ///
+    /// # Errors
+    ///
+    /// As [`Store::transition`]; then nothing changes.
+    pub fn end_run(
+        &mut self,
+        id: &TaskId,
+        to: TaskState,
+        reason: Option<Code>,
+        result: Option<&str>,
+        wall_seconds: u32,
+        now: Timestamp,
+    ) -> Result<Transition, StoreError> {
+        let tx = self.conn.transaction()?;
+        let mut usage = load(&tx, id)?.task.usage;
+        usage.wall_seconds = usage.wall_seconds.saturating_add(wall_seconds);
+        let usage_json =
+            serde_json::to_string(&usage).map_err(|e| StoreError::corrupt("usage", &e))?;
+        let result = result.filter(|_| to == TaskState::Done);
+        tx.execute(
+            "UPDATE tasks SET usage_json = ?2, result_json = COALESCE(?3, result_json) \
+             WHERE id = ?1",
+            params![id.as_str(), usage_json, result],
+        )?;
+        let t = transition_in(&tx, id, to, reason, now)?;
+        tx.commit()?;
+        Ok(t)
+    }
+
     /// Crash recovery, run before taskd serves anything (ADR-0004).
     ///
     /// No task unit has a live channel to a taskd that just started, so
