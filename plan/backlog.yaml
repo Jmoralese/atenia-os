@@ -290,7 +290,8 @@ tasks:
 
   - id: T013
     title: Task execution in transient systemd units
-    status: in_progress
+    status: done
+    note: "PR #123"
     phase: F1
     role: implementer
     area: [crates/atenia-taskd/src/exec]
@@ -309,7 +310,8 @@ tasks:
 
   - id: T014
     title: atenia-agent — the agent loop
-    status: in_progress
+    status: done
+    note: "PR #122"
     phase: F1
     role: implementer
     area: [crates/atenia-agent]
@@ -374,6 +376,7 @@ tasks:
   - id: T017
     title: atenia-ctl — command line
     status: in_progress
+    note: "PR #121"
     phase: F1
     role: implementer
     area: [crates/atenia-ctl]
@@ -432,8 +435,8 @@ tasks:
 
   - id: T020
     title: atenia-toolhost — MCP host and sandbox
-    status: in_progress
-    note: "PR #96; ADR-0017 under review"
+    status: done
+    note: "PR #96; ADR-0018"
     phase: F2
     role: implementer
     area: [crates/atenia-toolhost, data/tools]
@@ -453,6 +456,7 @@ tasks:
 
   - id: T021
     title: Built-in tools — fs, sys, web
+    status: in_progress
     phase: F2
     role: implementer
     area: [crates/atenia-tools]
@@ -488,6 +492,7 @@ tasks:
 
   - id: T023
     title: Taint tracking and the irreversibility policy
+    status: in_progress
     phase: F2
     role: implementer
     area: [crates/atenia-agent/src/taint, crates/atenia-capd/src/policy]
@@ -506,6 +511,7 @@ tasks:
   - id: T024
     title: Decision flow
     status: in_progress
+    note: "PR #112 waits for T017 (VM check)"
     phase: F2
     role: implementer
     area: [crates/atenia-taskd/src/decisions]
@@ -541,6 +547,7 @@ tasks:
   # ---------------------------------------------------------------- F3 memory
   - id: T026
     title: atenia-memd — personal memory
+    status: in_progress
     phase: F3
     role: implementer
     area: [crates/atenia-memd, data/systemd/user/atenia-memd.service]
