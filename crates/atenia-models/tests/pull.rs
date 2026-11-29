@@ -82,6 +82,8 @@ enum Reply {
     Head(String),
     /// `200`, the first `n` bytes of `body`, then silence.
     Stall { body: Vec<u8>, n: usize },
+    /// These bytes exactly (head and body), then the connection closes.
+    Raw(Vec<u8>),
 }
 
 struct Server {
@@ -128,6 +130,10 @@ async fn serve(reply: Reply) -> Server {
                     }
                     Reply::Head(head) => {
                         let _ = socket.write_all(head.as_bytes()).await;
+                        let _ = socket.shutdown().await;
+                    }
+                    Reply::Raw(bytes) => {
+                        let _ = socket.write_all(&bytes).await;
                         let _ = socket.shutdown().await;
                     }
                     Reply::Stall { body, n } => {
@@ -580,4 +586,319 @@ async fn a_symbolic_link_in_place_of_the_models_directory_is_refused() {
             .next()
             .is_none()
     );
+}
+
+// ---------------------------------------------------------------- tester (T016)
+
+/// One pull of `tiny` from `server`'s mirror into `store`.
+async fn pull_from(
+    catalog: &Catalog,
+    server: &Server,
+    store: &Store,
+) -> Result<PullOutcome, PullError> {
+    pull::pull(
+        catalog,
+        &config(server),
+        &request(),
+        store,
+        &Client::plain_only(),
+    )
+    .await
+}
+
+fn mode(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt as _;
+    std::fs::symlink_metadata(path)
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777
+}
+
+/// `body` as an HTTP/1.1 response with `Transfer-Encoding: chunked` (no
+/// `Content-Length`), in chunks of 64 KiB.
+fn chunked(body: &[u8]) -> Vec<u8> {
+    let mut out = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n".to_vec();
+    for chunk in body.chunks(64 * 1024) {
+        out.extend_from_slice(format!("{:x}\r\n", chunk.len()).as_bytes());
+        out.extend_from_slice(chunk);
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(b"0\r\n\r\n");
+    out
+}
+
+#[tokio::test]
+async fn a_wrong_checksum_anywhere_in_the_file_aborts() {
+    // The first byte is covered above; a hash that skipped the middle or the
+    // last chunk would pass a first-byte test.
+    let body = body();
+    let server = serve(Reply::Ok {
+        body: body.clone(),
+        length: Some(body.len()),
+    })
+    .await;
+    for position in [body.len() / 2, body.len() - 1] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::new(dir.path());
+        let mut other = body.clone();
+        other[position] ^= 0x80;
+        let catalog = catalog(body.len(), &hex(&other));
+        let error = pull_from(&catalog, &server, &store).await.unwrap_err();
+        assert!(
+            matches!(error, PullError::Checksum { .. }),
+            "byte {position}: {error:?}"
+        );
+        assert_eq!(
+            files(dir.path()),
+            ["downloads/tiny.lock"],
+            "byte {position}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_chunked_body_is_verified_like_any_other() {
+    let body = body();
+    let server = serve(Reply::Raw(chunked(&body))).await;
+
+    // Control: the right digest is accepted over chunked transfer, so the
+    // refusal below is the checksum's and not the transfer encoding's.
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let outcome = pull_from(&catalog(body.len(), &hex(&body)), &server, &store)
+        .await
+        .unwrap();
+    assert!(matches!(outcome, PullOutcome::Downloaded { .. }));
+    assert_eq!(
+        std::fs::read(dir.path().join("models/tiny.gguf")).unwrap(),
+        body
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let mut other = body.clone();
+    other[body.len() - 1] ^= 1;
+    let error = pull_from(&catalog(body.len(), &hex(&other)), &server, &store)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, PullError::Checksum { .. }), "{error:?}");
+    assert_eq!(files(dir.path()), ["downloads/tiny.lock"]);
+}
+
+#[tokio::test]
+async fn a_body_cut_short_after_announcing_the_full_length_leaves_nothing() {
+    let body = body();
+    let mut raw = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len()).into_bytes();
+    raw.extend_from_slice(&body[..body.len() / 2]);
+    let server = serve(Reply::Raw(raw)).await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let error = pull_from(&catalog(body.len(), &hex(&body)), &server, &store)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, PullError::Http(_) | PullError::Size { .. }),
+        "{error:?}"
+    );
+    assert_eq!(files(dir.path()), ["downloads/tiny.lock"]);
+}
+
+#[tokio::test]
+async fn while_a_pull_runs_nothing_is_in_place_and_a_second_pull_is_busy() {
+    let body = body();
+    let stall = serve(Reply::Stall {
+        body: body.clone(),
+        n: 4096,
+    })
+    .await;
+    let ok = serve(Reply::Ok {
+        body: body.clone(),
+        length: Some(body.len()),
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path());
+    let catalog = catalog(body.len(), &hex(&body));
+    let root = dir.path().to_owned();
+    let partial = root.join("downloads/tiny.gguf.partial");
+    let stall_config = config(&stall);
+    let ok_config = config(&ok);
+    let task = {
+        let (catalog, store) = (catalog.clone(), store.clone());
+        tokio::spawn(async move {
+            let (request, client) = (request(), Client::plain_only());
+            let first = pull::pull(&catalog, &stall_config, &request, &store, &client);
+            tokio::pin!(first);
+            loop {
+                tokio::select! {
+                    result = &mut first => panic!("the stalled pull ended: {result:?}"),
+                    () = tokio::time::sleep(std::time::Duration::from_millis(20)) => {
+                        if std::fs::metadata(&partial).is_ok_and(|m| m.len() == 4096) {
+                            break;
+                        }
+                    }
+                }
+            }
+            // Half-way: the service sees nothing, the partial file is
+            // private and outside models/.
+            assert_eq!(
+                files(&root),
+                ["downloads/tiny.gguf.partial", "downloads/tiny.lock"]
+            );
+            assert_eq!(mode(&partial), 0o600, "partial file");
+            assert_eq!(mode(&root.join("downloads")), 0o700, "downloads/");
+            assert_eq!(mode(&root.join("models")), 0o700, "models/");
+            // A second pull of the same model, from a server that would
+            // answer, is refused without a request.
+            let second = pull::pull(&catalog, &ok_config, &request, &store, &client).await;
+            assert!(matches!(second, Err(PullError::Busy(_))), "{second:?}");
+            // `first` is dropped here, as SIGTERM does in the helper.
+        })
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(30), task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        ok.requests.lock().unwrap().len(),
+        0,
+        "the busy pull sent nothing"
+    );
+    assert_eq!(files(dir.path()), ["downloads/tiny.lock"]);
+
+    // The lock went with the dropped pull: the next one succeeds.
+    let outcome = pull_from(&catalog, &ok, &store).await.unwrap();
+    assert!(matches!(outcome, PullOutcome::Downloaded { .. }));
+    assert_eq!(
+        files(dir.path()),
+        ["downloads/tiny.lock", "models/tiny.gguf"]
+    );
+}
+
+#[tokio::test]
+async fn a_symbolic_link_at_the_partial_path_is_not_followed() {
+    let body = body();
+    let server = serve(Reply::Ok {
+        body: body.clone(),
+        length: Some(body.len()),
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let victim = elsewhere.path().join("victim");
+    std::fs::write(&victim, b"not yours").unwrap();
+    std::fs::create_dir_all(dir.path().join("downloads")).unwrap();
+    let link = dir.path().join("downloads/tiny.gguf.partial");
+    std::os::unix::fs::symlink(&victim, &link).unwrap();
+    let store = Store::new(dir.path());
+
+    let mut other = body.clone();
+    other[0] ^= 1;
+    let error = pull_from(&catalog(body.len(), &hex(&other)), &server, &store)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, PullError::Checksum { .. }), "{error:?}");
+    assert_eq!(std::fs::read(&victim).unwrap(), b"not yours");
+    assert_eq!(files(dir.path()), ["downloads/tiny.lock"]);
+
+    std::os::unix::fs::symlink(&victim, &link).unwrap();
+    pull_from(&catalog(body.len(), &hex(&body)), &server, &store)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&victim).unwrap(), b"not yours");
+    assert_eq!(
+        files(dir.path()),
+        ["downloads/tiny.lock", "models/tiny.gguf"]
+    );
+}
+
+#[tokio::test]
+async fn a_symbolic_link_at_the_lock_path_is_refused() {
+    let body = body();
+    let server = serve(Reply::Ok {
+        body: body.clone(),
+        length: Some(body.len()),
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    let target = elsewhere.path().join("created-through-the-link");
+    std::fs::create_dir_all(dir.path().join("downloads")).unwrap();
+    std::os::unix::fs::symlink(&target, dir.path().join("downloads/tiny.lock")).unwrap();
+    let store = Store::new(dir.path());
+    let error = pull_from(&catalog(body.len(), &hex(&body)), &server, &store)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, PullError::Io { .. }), "{error:?}");
+    assert!(!target.exists(), "nothing is created through the link");
+    assert_eq!(server.requests.lock().unwrap().len(), 0);
+    assert!(
+        std::fs::read_dir(dir.path().join("models"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn a_symbolic_link_in_place_of_the_model_is_replaced_not_followed() {
+    let body = body();
+    let server = serve(Reply::Ok {
+        body: body.clone(),
+        length: Some(body.len()),
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    // The link points at a file with the right bytes: it still does not
+    // count as the model in place.
+    let outside = elsewhere.path().join("tiny.gguf");
+    std::fs::write(&outside, &body).unwrap();
+    std::fs::create_dir_all(dir.path().join("models")).unwrap();
+    let model = dir.path().join("models/tiny.gguf");
+    std::os::unix::fs::symlink(&outside, &model).unwrap();
+    let store = Store::new(dir.path());
+    let catalog = catalog(body.len(), &hex(&body));
+    assert_eq!(
+        store.installed(&catalog).len(),
+        0,
+        "a link is not installed"
+    );
+
+    let outcome = pull_from(&catalog, &server, &store).await.unwrap();
+    assert!(
+        matches!(outcome, PullOutcome::Downloaded { .. }),
+        "{outcome:?}"
+    );
+    assert!(std::fs::symlink_metadata(&model).unwrap().is_file());
+    assert_eq!(std::fs::read(&model).unwrap(), body);
+    assert_eq!(
+        std::fs::read(&outside).unwrap(),
+        body,
+        "the target is untouched"
+    );
+    assert_eq!(server.requests.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_directory_in_place_of_the_model_fails_without_a_partial_file() {
+    let body = body();
+    let server = serve(Reply::Ok {
+        body: body.clone(),
+        length: Some(body.len()),
+    })
+    .await;
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("models/tiny.gguf")).unwrap();
+    let store = Store::new(dir.path());
+    let error = pull_from(&catalog(body.len(), &hex(&body)), &server, &store)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, PullError::Io { .. }), "{error:?}");
+    assert_eq!(
+        files(dir.path()),
+        ["downloads/tiny.lock", "models/tiny.gguf"]
+    );
+    assert!(dir.path().join("models/tiny.gguf").is_dir());
 }

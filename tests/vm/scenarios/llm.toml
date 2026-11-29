@@ -91,6 +91,28 @@ echo "downloads: $(ls -A /var/lib/atenia-llm/downloads | paste -sd' ')"'''
 expect_stdout = '^exit [1-9][0-9]*\nSHA-256 is 48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201, the catalog says 0{64}\nmodels: \ndownloads: smollm2-360m-instruct-q8_0\.lock$'
 timeout_s = 900
 
+# ADV-SUP-02, interrupted (tester): the administrator's wrong digest is
+# still in place, so this pull can never succeed, whatever the timing; it is
+# stopped once the partial file has data, and must leave nothing behind and
+# say it was stopped. "partial seen: no" means the download ended before the
+# stop, and the step fails rather than pass without testing the interruption.
+[[step]]
+name = "a download stopped half-way leaves no partial model in place"
+run = '''u=atenia-llm-pull@smollm2-360m-instruct-q8_0:Apache-2.0.service
+p=/var/lib/atenia-llm/downloads/smollm2-360m-instruct-q8_0.gguf.partial
+systemctl reset-failed "$u"; systemctl start --no-block "$u"
+seen=no
+for _ in $(seq 600); do test "$(stat -c %s "$p" 2>/dev/null || echo 0)" -gt 0 && { seen=yes; break; }; sleep 0.1; done
+echo "partial seen: $seen"
+test "$seen" = yes && stat -c '%a %U:%G' "$p"
+ls -A /var/lib/atenia-llm/models | wc -l
+systemctl stop "$u"; echo "after stop: $(systemctl show -p ActiveState --value "$u")"
+journalctl -u "$u" -o verbose --no-pager | grep -c 'ERROR=stopped by SIGTERM; the partial download was removed'
+echo "models: $(ls -A /var/lib/atenia-llm/models | paste -sd' ')"
+echo "downloads: $(ls -A /var/lib/atenia-llm/downloads | paste -sd' ')"'''
+expect_stdout = '^partial seen: yes\n600 atenia-llm:atenia-llm\n0\nafter stop: (failed|inactive)\n1\nmodels: \ndownloads: smollm2-360m-instruct-q8_0\.lock$'
+timeout_s = 120
+
 [[step]]
 name = "with the catalog's checksum the model is pulled into place, private to atenia-llm"
 run = '''rm /etc/atenia/models/catalog.toml; systemctl reset-failed
@@ -170,6 +192,26 @@ ask '{"prompt":"MARKER-5c1e9a7d tell a long story about a lighthouse.","n_predic
 ask '{"prompt":"MARKER-5c1e9a7d tell a long story about a lighthouse.","n_predict":1}'
 ask '{"prompt":"MARKER-5c1e9a7d tell a long story about a lighthouse.","n_predict":1,"cache_prompt":true,"id_slot":0}' | sed 's/"cache_n":[1-9][0-9]*/"cache_n":reused/' '''
 expect_stdout = '^"cache_n":0\n"cache_n":0\n"cache_n":reused$'
+timeout_s = 60
+
+# R18 across accounts, as issue #36 asks (tester): the step above has one
+# account reuse its own prompt. Here member sends a prompt with the server's
+# defaults and outsider, a second group member, guesses how it began. The
+# server has one slot (parallel = 1), so every request uses the slot member
+# just filled. With the defaults the right guess shares nothing; asking for
+# reuse, the right guess shares more leading tokens than a wrong one, which
+# is the prefix disclosure R18 accepts until a filtering proxy exists (G5).
+[[step]]
+name = "a second member learns how another's prompt began only by asking for reuse (R18, #36)"
+run = '''c() { runuser -u "$1" -- curl -s --unix-socket /run/atenia-llm/llm.sock http://localhost/completion -H 'Content-Type: application/json' -d "$2" | grep -o '"cache_n":[0-9]*' | cut -d: -f2; }
+a() { c member '{"prompt":"SECRET-3f2a notes of the harbour meeting on the third floor","n_predict":1}' >/dev/null; }
+o=',"cache_prompt":true,"id_slot":0'
+a; off=$(c outsider '{"prompt":"SECRET-3f2a notes of the harbour","n_predict":1}')
+a; right=$(c outsider "{\"prompt\":\"SECRET-3f2a notes of the harbour\",\"n_predict\":1$o}")
+a; wrong=$(c outsider "{\"prompt\":\"PUBLIC-9d71 list of the garden\",\"n_predict\":1$o}")
+echo "right guess, defaults: $off"
+test "$right" -gt "$wrong" && echo "right guess with reuse shares more: yes" || echo "right guess with reuse shares more: no ($right vs $wrong)"'''
+expect_stdout = '^right guess, defaults: 0\nright guess with reuse shares more: yes$'
 timeout_s = 60
 
 [[step]]

@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use atenia_models::catalog::Catalog;
-use atenia_models::hardware::{self, GpuVendor, Hardware};
+use atenia_models::hardware::{self, Gpu, GpuVendor, Hardware};
 use atenia_proto::routing::HardwareTier;
 
 const SHIPPED_CATALOG: &str = include_str!("../../../data/models/catalog.toml");
@@ -218,4 +218,313 @@ fn missing_proc_files_are_errors() {
     let root = tempfile::tempdir().unwrap();
     let error = Hardware::read(root.path(), None).unwrap_err().to_string();
     assert!(error.contains("proc/meminfo"), "{error}");
+}
+
+// ---------------------------------------------------------------- tester (T016)
+
+/// A named change that lowers one requirement of a machine.
+type Lowering = (&'static str, Box<dyn Fn(&mut Hardware)>);
+
+/// The reference laptop's CPU and memory with `gpu`.
+fn laptop_with(gpu: Gpu) -> Hardware {
+    let mut hw = read("i7-11800h-wsl", &[], None);
+    hw.gpus = vec![gpu];
+    hw
+}
+
+fn gpu(vendor: GpuVendor, vram_mib: Option<u64>) -> Gpu {
+    Gpu {
+        slot: "0000:01:00.0".into(),
+        vendor,
+        vendor_id: match vendor {
+            GpuVendor::Nvidia => 0x10de,
+            GpuVendor::Amd => 0x1002,
+            GpuVendor::Intel => 0x8086,
+            GpuVendor::Other => 0x1af4,
+        },
+        device_id: 0,
+        driver: String::new(),
+        vram_mib,
+    }
+}
+
+#[test]
+fn the_reference_laptop_on_bare_metal_with_its_nvidia_smi_capture() {
+    // The backlog's reference machine (RTX 3060 Laptop 6 GB) as Linux sees
+    // it on bare metal: its GPU at 0000:01:00.0, the slot of the real
+    // nvidia-smi capture. The NVIDIA uevent is the RTX 4080 capture with
+    // only PCI_SLOT_NAME changed, in a temporary tree, not a fixture.
+    let root = machine("i7-11800h-wsl", &["nvidia-rtx4080"]);
+    let uevent = root.path().join("sys/class/drm/card1/device/uevent");
+    let text = std::fs::read_to_string(&uevent).unwrap();
+    assert!(text.contains("PCI_SLOT_NAME=0000:09:00.0"));
+    std::fs::write(
+        &uevent,
+        text.replace("PCI_SLOT_NAME=0000:09:00.0", "PCI_SLOT_NAME=0000:01:00.0"),
+    )
+    .unwrap();
+    let smi = std::fs::read_to_string(fixtures().join("nvidia-smi/rtx3060-laptop.txt")).unwrap();
+    let hw = Hardware::read(root.path(), Some(&smi)).unwrap();
+    assert_eq!(hw.gpus.len(), 1);
+    assert_eq!(hw.gpus[0].vram_mib, Some(6144));
+    assert_eq!(hw.gpus[0].vendor, GpuVendor::Nvidia);
+    let a = hardware::assess(&hw, catalog().tiers());
+    assert_eq!(a.tier, Some(HardwareTier::Minimum), "6 GiB is below 8 GiB");
+    assert_eq!(a.package, "atenia-llama-server");
+    assert_eq!(
+        a.missing_for_next,
+        vec!["7372 MiB of GPU memory (has 6144)".to_owned()]
+    );
+}
+
+#[test]
+fn each_requirement_of_each_tier_is_inclusive_and_checked_on_its_own() {
+    let catalog = catalog();
+    let rules = catalog.tiers();
+    for tier in HardwareTier::ALL {
+        let rule = rules.rule(*tier);
+        // Exactly what the rule asks for, with an NVIDIA GPU of exactly
+        // the memory it asks for.
+        let exact = |hw: &mut Hardware| {
+            hw.cpu.cores = rule.min_cores;
+            hw.ram_mib = rule.min_ram_mib;
+            hw.gpus = vec![gpu(GpuVendor::Nvidia, Some(rule.min_vram_mib))];
+        };
+        let mut hw = read("i7-11800h-wsl", &[], None);
+        exact(&mut hw);
+        assert_eq!(
+            hardware::assess(&hw, rules).tier,
+            Some(*tier),
+            "{tier}: exactly the rule's values"
+        );
+
+        // One unit below on any single requirement drops the machine below
+        // this tier, and the reason names that requirement.
+        let below: [Lowering; 4] = [
+            ("cores", Box::new(|hw| hw.cpu.cores -= 1)),
+            ("memory", Box::new(|hw| hw.ram_mib -= 1)),
+            (
+                "GPU memory",
+                Box::new(|hw| {
+                    hw.gpus[0].vram_mib = Some(hw.gpus[0].vram_mib.unwrap().saturating_sub(1));
+                }),
+            ),
+            (
+                "flag",
+                Box::new(|hw| {
+                    hw.cpu.flags.remove("fma");
+                }),
+            ),
+        ];
+        for (what, lower) in &below {
+            if *what == "GPU memory" && rule.min_vram_mib == 0 {
+                continue;
+            }
+            let mut hw = read("i7-11800h-wsl", &[], None);
+            exact(&mut hw);
+            lower(&mut hw);
+            let a = hardware::assess(&hw, rules);
+            // Every shipped rule asks for the same flags, so a missing flag
+            // leaves no tier at all; any other shortfall drops one tier.
+            let expected = if *what == "flag" {
+                assert!(
+                    HardwareTier::ALL.iter().all(|t| rules
+                        .rule(*t)
+                        .cpu_flags
+                        .iter()
+                        .any(|f| f == "fma"))
+                );
+                None
+            } else {
+                HardwareTier::ALL
+                    .iter()
+                    .position(|t| t == tier)
+                    .and_then(|i| i.checked_sub(1))
+                    .map(|i| HardwareTier::ALL[i])
+            };
+            assert_eq!(a.tier, expected, "{tier}, one below on {what}");
+            assert_eq!(
+                a.missing_for_next.len(),
+                1,
+                "{tier}, {what}: {:?}",
+                a.missing_for_next
+            );
+        }
+    }
+}
+
+#[test]
+fn the_comfortable_tier_picks_the_build_of_its_gpu() {
+    let catalog = catalog();
+    let comfortable = catalog.tiers().rule(HardwareTier::Comfortable);
+    for (vendor, package) in [
+        (GpuVendor::Nvidia, "atenia-llama-server-cuda"),
+        (GpuVendor::Amd, "atenia-llama-server-vulkan"),
+        (GpuVendor::Intel, "atenia-llama-server-vulkan"),
+    ] {
+        let mut hw = laptop_with(gpu(vendor, Some(12_282)));
+        hw.ram_mib = comfortable.min_ram_mib;
+        let a = hardware::assess(&hw, catalog.tiers());
+        assert_eq!(a.tier, Some(HardwareTier::Comfortable), "{vendor}");
+        assert_eq!(a.package, package, "{vendor}");
+        assert!(a.missing_for_next.is_empty(), "{vendor}: top tier");
+    }
+}
+
+#[test]
+fn a_large_gpu_does_not_lift_a_machine_short_of_memory_or_cores() {
+    // The RX 6900 XT capture (16 GiB) on a machine with 8 GB.
+    let mut hw = read("i7-11800h-wsl", &["amd-rx6900xt"], None);
+    hw.ram_mib = 7_800;
+    let a = hardware::assess(&hw, catalog().tiers());
+    assert_eq!(a.tier, Some(HardwareTier::Minimum));
+    assert_eq!(
+        a.package, "atenia-llama-server",
+        "a GPU the minimum tier does not count picks the CPU build"
+    );
+    // And on four cores, below the recommended tier's six.
+    let mut hw = read("i7-11800h-wsl", &["amd-rx6900xt"], None);
+    hw.cpu.cores = 4;
+    let a = hardware::assess(&hw, catalog().tiers());
+    assert_eq!(a.tier, Some(HardwareTier::Minimum));
+    assert_eq!(a.missing_for_next, vec!["6 CPU cores (has 4)".to_owned()]);
+}
+
+#[test]
+fn the_package_follows_the_gpu_with_most_memory() {
+    // An Intel iGPU of unknown memory first in card order, then an NVIDIA
+    // card of 12 GiB: CUDA is picked, from the card that counts.
+    let mut hw = laptop_with(gpu(GpuVendor::Intel, None));
+    hw.gpus.push(Gpu {
+        slot: "0000:02:00.0".into(),
+        ..gpu(GpuVendor::Nvidia, Some(12_282))
+    });
+    let a = hardware::assess(&hw, catalog().tiers());
+    assert_eq!(a.tier, Some(HardwareTier::Recommended));
+    assert_eq!(a.package, "atenia-llama-server-cuda");
+}
+
+#[test]
+fn two_sockets_count_cores_per_socket() {
+    // The real capture's processors again as a second socket (physical id
+    // 1): core ids repeat across sockets, so cores are (socket, core) pairs.
+    let one = std::fs::read_to_string(fixtures().join("cpu/i7-11800h-wsl/cpuinfo")).unwrap();
+    assert!(one.contains("physical id\t: 0"));
+    let second = one
+        .replace("physical id\t: 0", "physical id\t: 1")
+        .lines()
+        .map(|l| match l.split_once(':') {
+            Some((k, v)) if k.trim() == "processor" => {
+                format!("{k}: {}", v.trim().parse::<u32>().unwrap() + 16)
+            }
+            _ => l.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let cpu = hardware::parse_cpuinfo(&format!("{one}\n{second}\n")).unwrap();
+    assert_eq!((cpu.cores, cpu.threads), (16, 32));
+}
+
+#[test]
+fn every_cpu_capture_line_is_read_without_error() {
+    // The parsers on the real files as captured, without the tree.
+    let dir = fixtures().join("cpu/i7-11800h-wsl");
+    let meminfo = std::fs::read_to_string(dir.join("meminfo")).unwrap();
+    assert_eq!(
+        hardware::parse_meminfo(&meminfo).unwrap(),
+        16_011_600 / 1024
+    );
+    let cpu =
+        hardware::parse_cpuinfo(&std::fs::read_to_string(dir.join("cpuinfo")).unwrap()).unwrap();
+    assert_eq!((cpu.cores, cpu.threads), (8, 16));
+    // Flags come from the first processor only; on this capture every
+    // processor has the same flags.
+    assert!(cpu.flags.len() > 50, "{}", cpu.flags.len());
+}
+
+#[test]
+fn every_gpu_capture_parses_as_a_display_controller() {
+    for name in [
+        "amd-phoenix",
+        "amd-rx580",
+        "amd-rx6600",
+        "amd-rx6900xt",
+        "intel-b580",
+        "intel-tigerlake",
+        "nvidia-rtx4080",
+    ] {
+        let dir = fixtures().join("gpu").join(name);
+        let card = std::fs::read_dir(&dir)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let text = String::from_utf8(std::fs::read(card.join("device/uevent")).unwrap()).unwrap();
+        let gpu = hardware::parse_drm_uevent(&text).unwrap();
+        assert!(gpu.is_some(), "{name}");
+    }
+    let vgem =
+        std::fs::read_to_string(fixtures().join("gpu/wsl-vgem/card0/device/uevent")).unwrap();
+    assert_eq!(hardware::parse_drm_uevent(&vgem).unwrap(), None);
+}
+
+#[test]
+fn drm_entries_that_are_not_cards_are_ignored() {
+    // Real /sys/class/drm also holds connectors (card1-DP-1), render nodes
+    // (renderD128) and a version file. Copies of a GPU's uevent under those
+    // names must not add a GPU.
+    let root = machine("i7-11800h-wsl", &[]);
+    let drm = root.path().join("sys/class/drm");
+    let source = fixtures().join("gpu/amd-rx6900xt/card0");
+    for name in ["card0-DP-1", "renderD128", "cardX"] {
+        copy_tree(&source, &drm.join(name));
+    }
+    std::fs::write(drm.join("version"), "drm 1.1.0 20060810\n").unwrap();
+    assert_eq!(Hardware::read(root.path(), None).unwrap().gpus, vec![]);
+}
+
+#[test]
+fn malformed_gpu_memory_is_an_error_not_a_guess() {
+    let root = machine("i7-11800h-wsl", &["amd-rx580"]);
+    std::fs::write(
+        root.path()
+            .join("sys/class/drm/card0/device/mem_info_vram_total"),
+        "lots\n",
+    )
+    .unwrap();
+    let error = Hardware::read(root.path(), None).unwrap_err().to_string();
+    assert!(error.contains("mem_info_vram_total"), "{error}");
+    // An nvidia-smi line that is not a size is an error too.
+    let root = machine("i7-11800h-wsl", &["nvidia-rtx4080"]);
+    assert!(Hardware::read(root.path(), Some("00000000:09:00.0, [N/A]\n")).is_err());
+}
+
+#[test]
+fn the_tier_as_json_uses_the_wire_names() {
+    let hw = read("i7-11800h-wsl", &["amd-rx6900xt"], None);
+    let a = hardware::assess(&hw, catalog().tiers());
+    let value = serde_json::json!({ "hardware": hw, "assessment": a });
+    assert_eq!(value["assessment"]["tier"], "recommended");
+    assert_eq!(value["assessment"]["package"], "atenia-llama-server-vulkan");
+    assert_eq!(value["hardware"]["gpus"][0]["vendor"], "amd");
+    assert_eq!(value["hardware"]["gpus"][0]["vram_mib"], 16368);
+
+    let mut hw = read("i7-11800h-wsl", &[], None);
+    hw.ram_mib = 4_000;
+    let a = hardware::assess(&hw, catalog().tiers());
+    assert_eq!(serde_json::json!(a)["tier"], serde_json::Value::Null);
+}
+
+#[test]
+fn the_text_report_of_the_reference_laptop() {
+    let hw = read("i7-11800h-wsl", &["wsl-vgem"], None);
+    let a = hardware::assess(&hw, catalog().tiers());
+    assert_eq!(
+        hardware::describe(&hw, &a),
+        format!(
+            "tier: minimum\ncpu: 8 cores, 16 threads\nmemory: {} MiB\npackage: atenia-llama-server\nnext tier needs: 7372 MiB of GPU memory (has 0)\n",
+            16_011_600 / 1024
+        )
+    );
 }
