@@ -2,6 +2,8 @@ amd-ucode
 atenia-capd
 atenia-common
 atenia-keyring
+atenia-llama-server
+atenia-llm
 atenia-session
 atenia-taskd
 base

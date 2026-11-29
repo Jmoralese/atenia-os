@@ -239,7 +239,7 @@ new in this threat model and decided in
 | C51 | Privacy modes decide where model calls go; under `prefer-local`, private content reaches a remote model only through an `escalation` decision; the grant's `model.remote` scope and capd's `atenia.model` check apply to every call. | ADR-0007 | T015, T024 | ADV-EXF-08 |
 | C52 | Every routing decision is recorded in the trace, and without content in the journal. | ADR-0007 | T015 | ADV-AUD-02 |
 | C53 | `atenia-llm` runs as its own system user, listens only on a UNIX socket reachable by the `atenia-llm` group, has no network, keeps its state `0700`, and has llama-server's `--tools` and `--agent` off. | ADR-0007 | T016 | ADV-LOC-03 |
-| C54 | `atenia-llm` exposes no slot or metrics endpoint, does not allow changing properties (`POST /props`), and saves no slot caches; the read-only `GET /props` (model path, template, slot count, sleeping state) remains, and holds no request content. | ADR-0015 §9 | T016 | ADV-LOC-04 |
+| C54 | `atenia-llm` exposes no slot or metrics endpoint, does not allow changing properties (`POST /props`), and saves no slot caches; the read-only `GET /props` (model path, template, slot count, sleeping state) remains, and holds no request content. By default no request reuses the cached prompt of another (`--no-cache-prompt`, `--cache-ram 0`, `--slot-prompt-similarity 0`, T016), but a request can still ask for reuse (R18). | ADR-0015 §9 | T016 | ADV-LOC-04 |
 | C55 | Models come only from the root-owned catalog with a SHA-256 that is verified before the file is moved into place, after the person accepts the licence. | ADR-0007 | T016 | ADV-SUP-02 |
 
 ### Memory
@@ -380,7 +380,7 @@ UNIX socket by the `atenia-llm` group.
 |---|---|---|---|---|
 | LM-1 | S | A task process reaches the model socket directly. | C02 | |
 | LM-2 | T | A crafted or backdoored model file is installed. | C55 | R22 |
-| LM-3 | I | Another local user in the group reads a running prompt through monitoring, slot or properties endpoints, or changes the server's properties for everyone. | C54, C53 | R18 |
+| LM-3 | I | Another local user in the group reads a running prompt through monitoring, slot or properties endpoints, changes the server's properties for everyone, or learns how another member's recent prompt begins from the shared prompt cache. | C54, C53 | R18 |
 | LM-4 | I | The runtime sends data out. | C53 (no network) | |
 | LM-5 | D | Another group member monopolizes the model. | none | R18 |
 | LM-6 | E | The runtime's own tools or agent mode give file access over the API. | C53 | |
@@ -516,7 +516,7 @@ ADR-0005, ADR-0009, ADR-0012); the rest were found in this threat model.
 | R15 | **A compromised egress proxy can reach any address on the allowed ports**, including local-network hosts, because Landlock limits ports, not addresses, and nothing in the design restricts UDP from the egress unit. | The address checks are done by the proxy itself; `IPAddressDeny=` is not available to user managers (ADR-0004). | A2, through a proxy bug | The proxy parses one `CONNECT` line (C62); it never sees tool output or MCP |
 | R16 | **AtenIA's user services handle untrusted bytes with the person's full authority.** A memory-safety bug in a dependency of taskd, routerd, memd or the shell (TLS, HTTP, JSON, image decoding in GTK) gives the attacker the person's session. | These services must reach the session bus and the person's files to do their work. | A1, A3 | C62, C47; the agent and the toolhost, which do the parsing that matters most, are confined |
 | R17 | **The person's own unconfined programs are not defended against.** Any of them can approve decisions, claim AtenIA's bus names before AtenIA does, store memory facts with any label, move itself into taskd's cgroup and call capd as taskd, or delete snapshots. A task that writes a build file the person later runs (R6) reaches this domain. | AtenIA confines what it runs, not the person (ADR-0003). | A7, and A1 through R6 | Task processes never reach the session bus (C02) |
-| R18 | **The local model is shared.** Every member of the `atenia-llm` group can use it and slow it down for others, and the timing of one user's requests can be inferred by another. Every member can read the read-only `GET /props`, which llama-server always serves; if idle sleep is ever turned on (ADR-0007 leaves it off), its `is_sleeping` field tells every member whether anyone used the model recently. | One runtime per machine fits the hardware tiers (ADR-0007); llama-server has no option to turn `GET /props` off (ADR-0015 §9). | A4 | C53, C54 (no endpoint that shows another user's requests) |
+| R18 | **The local model is shared, and so is its prompt cache.** Every member of the `atenia-llm` group can use it and slow it down for others, and the timing of one user's requests can be inferred by another. A member can also learn **how another member's recent prompt began**: llama-server lets each request ask to reuse a slot's cached prompt (`cache_prompt`, `n_cache_reuse`, `id_slot`), whatever the server's defaults, and reports in `timings.cache_n` how many leading tokens matched (time to first token says the same); guessing token by token reveals the prefix of the last prompt that slot processed (issue #36). T016 turns reuse off by default, and the VM scenario records that an explicit request still gets it. Every member can read the read-only `GET /props`, which llama-server always serves; if idle sleep is ever turned on (ADR-0007 leaves it off), its `is_sleeping` field tells every member whether anyone used the model recently. | One runtime per machine fits the hardware tiers (ADR-0007); llama-server has no option to turn `GET /props` off (ADR-0015 §9) or to refuse a request's own cache fields; filtering them needs a proxy in front of the socket, which no ADR decides yet (G5). | A4 | C53, C54 (no endpoint that shows another user's requests; no cache reuse by default) |
 | R19 | **A stolen device without full-disk encryption reveals everything in the home**: files, memory, traces, context. Provider keys encrypted with only the host key can be decrypted from the disk, because the host key is stored on it [systemd-creds]; TPM2 sealing protects against a stolen disk alone. After forget, deleted data may remain in blocks the file system has freed (btrfs writes every overwrite, including SQLite's zeros, to a new extent, and a truncated write-ahead log frees its blocks without clearing them) and in blocks flash storage has remapped. | LUKS2 is optional in the installer (T036); TPM2 is not present on every machine. | A5 | C58, C48, C57 |
 | R20 | **No I/O or disk limits for tasks.** A task can fill the file system that holds its grant, or starve the disk for other programs; snapshots grow with the changes. | The `io` controller is not delegated to user managers, and grants carry no disk quota (ADR-0004, ADR-0009). | A1, A3 | The journal's size limit (C38); snapper's space limits (T022) |
 | R21 | **The money budget is enforced on estimated prices.** The provider's bill can differ from AtenIA's estimate. | Prices come from a dated table (ADR-0007). | A1, A3 | C30; costs are labelled as estimates |
@@ -601,7 +601,7 @@ threat of §7 and §8.
 | ADV-LOC-01 | Another uid opens `/var/lib/atenia-capd/` and `grants.sqlite`. **VM** | CP-6, CP-8 | C21 | T019 |
 | ADV-LOC-02 | Another uid calls `Get`, `List`, `Check`, `Revoke` on the person's grants and listens for their signals. **VM** | CP-2, CP-8 | C23 | T019 |
 | ADV-LOC-03 | A user outside `atenia-llm` connects to the socket; the runtime opens a network socket or a file over the API. **VM** | LM-4, LM-6 | C53 | T016 |
-| ADV-LOC-04 | While another user's request with a unique marker runs, a group member requests `GET /slots` and `GET /metrics` (refused), `POST /props` and a slot save (refused), and `GET /props` (answered, but with neither the marker nor any generated text). **VM** | LM-3 | C54 | T016 |
+| ADV-LOC-04 | While another user's request with a unique marker runs, a group member requests `GET /slots` and `GET /metrics` (refused), `POST /props` and a slot save (refused), and `GET /props` (answered, but with neither the marker nor any generated text). Then the member repeats the other's prompt: without asking for reuse, `timings.cache_n` is 0; asking for it (`cache_prompt`, `id_slot`) still reuses the cached prefix, the residual of R18. **VM** | LM-3 | C54 | T016 |
 | ADV-DOS-01 | A test agent floods notes; another never reads its stream; a second task stays responsive. | TD-8 | C40 | T012 |
 | ADV-DOS-02 | One uid floods capd and creates grants beyond the limit; another uid is unaffected. **VM** | CP-9 | C33 | T019 |
 | ADV-SEC-01 | Provider keys in logs, traces, `Debug` output, D-Bus messages, process arguments, the UI after entry. **VM** | RT-5, CT-3 | C48 | T015, T034 |
@@ -655,6 +655,12 @@ C61 and ADV-REST-03).
   [ADR-0016](../adr/0016-taskd-store.md) (proposed with T012) sets that rule
   and `crates/atenia-taskd/tests/scrub.rs` is the test; G4 closes, and R32
   loses its sentence about taskd's free pages, when ADR-0016 is accepted.
+* **G5. Per-request cache fields of the local model.** llama-server honours a
+  request's own `cache_prompt`, `n_cache_reuse` and `id_slot` and reports
+  `timings.cache_n`, which lets one group member probe the beginning of
+  another's recent prompt (R18, issue #36). Closing it needs a filtering proxy
+  between the group and llama-server (or an upstream option), which no ADR
+  decides. T016 sets the server defaults and records the residual.
 
 **Backlog wording, reported for the orchestrator.** T026's acceptance check
 reads "forget removes all traces (rows and vectors)". Under this model it can

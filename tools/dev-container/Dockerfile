@@ -40,6 +40,8 @@ LABEL org.opencontainers.image.title="atenia-dev" \
 #   gtk4, gtk4-layer-shell                atenia-shell
 #   dbus, systemd-libs, sqlite            daemons
 #   python                                helper scripts
+#   cmake, shaderc, spirv-headers,        llama.cpp packages (packaging/arch/
+#   vulkan-headers, vulkan-icd-loader     llama-cpp): CPU and Vulkan builds
 RUN set -eu; \
     test -n "${ARCHIVE_DATE}"; \
     printf 'Server = https://archive.archlinux.org/repos/%s/$repo/os/$arch\n' "${ARCHIVE_DATE}" \
@@ -49,6 +51,7 @@ RUN set -eu; \
         pacman -Syyuu --noconfirm --needed --disable-download-timeout \
             archiso \
             cargo-deny \
+            cmake \
             dbus \
             edk2-ovmf \
             git \
@@ -60,9 +63,13 @@ RUN set -eu; \
             qemu-hw-display-virtio-gpu \
             qemu-hw-display-virtio-vga \
             rustup \
+            shaderc \
             shellcheck \
+            spirv-headers \
             sqlite \
             systemd-libs \
+            vulkan-headers \
+            vulkan-icd-loader \
         && break; \
         test "${attempt}" -lt 4; \
         echo "pacman failed (attempt ${attempt}), retrying" >&2; \

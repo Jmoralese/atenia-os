@@ -17,6 +17,7 @@
 //! * [`shell`]: running commands in the guest over the console;
 //! * [`qmp`]: the QMP client;
 //! * [`qemu`]: the QEMU command line and process;
+//! * [`serve`]: files a scenario serves to its guest over HTTP;
 //! * [`runner`]: the steps.
 
 pub mod ansi;
@@ -25,6 +26,7 @@ pub mod qemu;
 pub mod qmp;
 pub mod runner;
 pub mod scenario;
+pub mod serve;
 pub mod shell;
 
 use std::fmt;
@@ -41,6 +43,11 @@ use crate::shell::Protocol;
 
 /// Lines of console output a failure report shows.
 pub const TAIL_LINES: usize = 50;
+
+/// Directory of the output directory that caches served files
+/// (`[[vm.serve]]`) by SHA-256. A scenario name cannot start with a dot, so
+/// no results directory can have this name.
+pub const SERVE_CACHE: &str = ".serve-cache";
 
 /// How a run is set up, from the command line.
 #[derive(Debug, Clone)]
@@ -227,8 +234,28 @@ fn boot_and_run(
             .push(format!("ran under TCG with timeouts x{factor}: {reason}"));
     }
 
-    let (qemu, serial) = Qemu::launch(&scenario.name, &scenario.vm, &image, &accel, results)
-        .map_err(|e| Problem::Setup(e.to_string()))?;
+    // Served files are downloaded and checked before anything boots.
+    let forward = if scenario.vm.serve.is_empty() {
+        None
+    } else {
+        let cache = options.out_dir.join(SERVE_CACHE);
+        serve::prepare(&scenario.vm.serve, &cache, progress).map_err(Problem::Setup)?;
+        let cache = cache
+            .canonicalize()
+            .map_err(setup(&format!("cannot resolve {}", cache.display())))?;
+        let program = std::env::current_exe().map_err(setup("cannot find this program"))?;
+        Some(serve::forward_command(&program, &cache, &scenario.vm.serve).map_err(Problem::Setup)?)
+    };
+
+    let (qemu, serial) = Qemu::launch(
+        &scenario.name,
+        &scenario.vm,
+        &image,
+        &accel,
+        results,
+        forward.as_deref(),
+    )
+    .map_err(|e| Problem::Setup(e.to_string()))?;
     let serial_log_path = results.join("serial.log");
     let serial_log = File::create(&serial_log_path).map_err(setup("cannot create serial.log"))?;
     let reader = serial

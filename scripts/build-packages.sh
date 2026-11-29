@@ -14,14 +14,16 @@
 #      packaging/arch/atenia-keyring packages, and packs the checkout (without
 #      Git metadata and build output) as the source of packaging/arch/atenia;
 #   3. builds every packaging/arch/*/PKGBUILD with makepkg, signed with that
-#      key, and stops if namcap reports an error on a PKGBUILD or a package;
+#      key, except the optional ones (OPTIONAL_PKGBUILDS) that --with does
+#      not name, and stops if namcap reports an error on a PKGBUILD or a
+#      package;
 #   4. creates the signed repository database with repo-add, which first
 #      verifies the signature of every package;
 #   5. replaces out/repo/ (the repository) and out/keyring/ (the public key,
 #      which scripts/build-iso.sh needs to verify the repository).
 #
 # Usage:
-#   scripts/build-packages.sh
+#   scripts/build-packages.sh [--with <optional PKGBUILD directory>]...
 #
 # Environment:
 #   SOURCE_DATE_EPOCH   timestamps in the packages (default: commit time of
@@ -34,6 +36,10 @@ set -euo pipefail
 readonly REPO_NAME="atenia"
 readonly KEY_USER_ID="AtenIA OS development signing key (DEVELOPMENT ONLY, generated for one build, not a release key) <development-signing@atenia.invalid>"
 readonly PACKAGER_ID="AtenIA OS development build <development-signing@atenia.invalid>"
+# PKGBUILD directories of packaging/arch built only when --with names them:
+# llama-cpp-cuda needs the CUDA toolkit, which the dev container does not
+# have (packaging/README.md).
+readonly OPTIONAL_PKGBUILDS=(llama-cpp-cuda)
 
 die() {
     printf 'build-packages.sh: %s\n' "$*" >&2
@@ -47,10 +53,15 @@ warn() {
 usage() {
     cat <<'EOF'
 Usage:
-  scripts/build-packages.sh    build out/repo/ (the signed [atenia] repository)
+  scripts/build-packages.sh [--with <dir>]...
+                               build out/repo/ (the signed [atenia] repository)
                                and out/keyring/ (its public key), in the dev
                                container as a normal user: use
                                scripts/dev.sh packages
+
+Options:
+  --with <dir>                 also build the optional PKGBUILD in
+                               packaging/arch/<dir> (llama-cpp-cuda)
 EOF
 }
 
@@ -81,11 +92,31 @@ source_date_epoch() {
     date +%s
 }
 
-# The PKGBUILD directories, one per line, in a fixed order.
+# is_optional <dir name>: whether it is one of OPTIONAL_PKGBUILDS.
+is_optional() {
+    local name
+    for name in "${OPTIONAL_PKGBUILDS[@]}"; do
+        [[ "$1" != "${name}" ]] || return 0
+    done
+    return 1
+}
+
+# pkgbuild_dirs <root> [optional dir name...]: the PKGBUILD directories to
+# build, one per line, in a fixed order: every one but the optional ones not
+# named.
 pkgbuild_dirs() {
-    local root="$1" file
+    local root="$1" file dir name wanted
+    shift
     while IFS= read -r -d '' file; do
-        printf '%s\n' "${file%/PKGBUILD}"
+        dir="${file%/PKGBUILD}"
+        if is_optional "${dir##*/}"; then
+            wanted=0
+            for name in "$@"; do
+                [[ "${name}" != "${dir##*/}" ]] || wanted=1
+            done
+            ((wanted == 1)) || continue
+        fi
+        printf '%s\n' "${dir}"
     done < <(find "${root}/packaging/arch" -mindepth 2 -maxdepth 2 -name PKGBUILD -print0 | sort -z)
 }
 
@@ -192,9 +223,11 @@ build_one() {
     ) || die "makepkg failed for ${dir##*/}"
 }
 
+# build <root> [optional dir name...]
 build() {
     local root="$1" out tmp gnupg fpr epoch dir pkg
     local -a dirs packages
+    shift
     [[ "${ATENIA_DEV_CONTAINER:-}" == "1" ]] ||
         die "run this through 'scripts/dev.sh packages', inside the dev container"
     # id(1) rather than $EUID, so the tests can pretend to be root.
@@ -204,7 +237,11 @@ build() {
     done
 
     out="${root}/out"
-    mapfile -t dirs < <(pkgbuild_dirs "${root}")
+    for dir in "$@"; do
+        is_optional "${dir}" && [[ -f "${root}/packaging/arch/${dir}/PKGBUILD" ]] ||
+            die "--with ${dir}: not an optional PKGBUILD of packaging/arch (${OPTIONAL_PKGBUILDS[*]})"
+    done
+    mapfile -t dirs < <(pkgbuild_dirs "${root}" "$@")
     ((${#dirs[@]} > 0)) || die "no PKGBUILD in packaging/arch/"
     epoch="$(source_date_epoch "${root}")"
 
@@ -252,18 +289,28 @@ build() {
 }
 
 main() {
-    case "${1:-}" in
-        "")
-            build "$(repo_root)"
-            ;;
-        -h | --help)
-            usage
-            ;;
-        *)
-            usage >&2
-            exit 2
-            ;;
-    esac
+    local -a with=()
+    while (($# > 0)); do
+        case "$1" in
+            --with)
+                (($# >= 2)) || {
+                    usage >&2
+                    exit 2
+                }
+                with+=("$2")
+                shift 2
+                ;;
+            -h | --help)
+                usage
+                return 0
+                ;;
+            *)
+                usage >&2
+                exit 2
+                ;;
+        esac
+    done
+    build "$(repo_root)" "${with[@]}"
 }
 
 # Tests source this file to call its functions one by one.

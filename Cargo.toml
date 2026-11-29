@@ -36,6 +36,9 @@ nix = { version = "0.32.0", default-features = false, features = ["user"] }
 # Property tests (atenia-capd); without the fork and timeout features, which
 # pull in process-spawning helpers the tests do not need.
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
+# Test only (atenia-models): a CA and server certificates made when a test
+# runs, so no key is ever in the repository; with ring, like rustls.
+rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "ring"] }
 regex = { version = "1.13.2", default-features = false, features = ["std", "perf", "unicode"] }
 # Grants in /var/lib/atenia-capd/grants.sqlite (ADR-0002, ADR-0005), with the
 # SQLite the crate bundles, so the database code does not depend on the
