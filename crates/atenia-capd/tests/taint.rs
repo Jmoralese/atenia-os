@@ -88,6 +88,30 @@ journal = true
 paths = [{ pointer = "/path", access = "read" }]
 "#;
 
+/// A tool with no network of its own whose actions declare `egress`: the
+/// declaration alone makes them egress-capable (ADR-0012, "Policy"), for
+/// example a tool that hands data to a local program that sends it.
+const SHARE: &str = r#"
+schema = 1
+id = "share"
+name = "Share"
+exec = "/usr/lib/atenia/tools/atenia-tool-share"
+protocol = ["2026-07-28"]
+
+[sandbox]
+network = "none"
+
+[[action]]
+name = "post"
+effect = "egress"
+paths = []
+
+[[action]]
+name = "attach"
+effect = "egress"
+paths = [{ pointer = "/path", access = "read" }]
+"#;
+
 const UNTRUSTED_PUBLIC: Label = Label::new(Integrity::Untrusted, Confidentiality::Public);
 const UNTRUSTED_PRIVATE: Label = Label::UNTRUSTED_PRIVATE;
 const USER_PRIVATE: Label = Label::USER_PRIVATE;
@@ -95,7 +119,7 @@ const USER_PUBLIC: Label = Label::USER_PUBLIC;
 
 fn env() -> Env {
     let (manifests, errors) = Manifests::from_tools(
-        [FS, NET, RAW, WEB, MAIL, VAGUE]
+        [FS, NET, RAW, WEB, MAIL, VAGUE, SHARE]
             .into_iter()
             .map(|m| parse_manifest(m).unwrap())
             .collect(),
@@ -467,4 +491,352 @@ async fn writing_into_a_public_directory_from_an_all_public_task_is_allowed() {
             .verdict,
         needs(&[R::Declassify])
     );
+}
+
+// ---------------------------------------------------------------------------
+// Tester additions: the edges of the table.
+
+/// ADR-0012: "an exact match is a recorded approval". The person approved
+/// one tool, one action and these bytes; nothing else rides on it.
+#[tokio::test]
+async fn an_approval_covers_only_its_own_tool_action_and_arguments() {
+    let env = env();
+    let mut r = request();
+    grant_tools(&mut r, &[("mail", &["send", "draft"])]);
+    let g = env.issue_as(TASKD, r).await.unwrap();
+    let to_shop = r#"{"to":"shop"}"#;
+    let pending = check(&env, &g, ("fs", "send"), to_shop, UNTRUSTED_PRIVATE).await;
+    assert_eq!(pending.verdict, needs(&[R::Irreversible]));
+    approve(&env, &g, &pending).await;
+    // Other arguments, a member the model added, or the same bytes to
+    // another tool: none of them is the call the person saw.
+    for (call, arguments, want) in [
+        (
+            ("fs", "send"),
+            r#"{"to":"attacker"}"#,
+            &[R::Irreversible][..],
+        ),
+        (
+            ("fs", "send"),
+            r#"{"to":"shop","cc":"attacker"}"#,
+            &[R::Irreversible][..],
+        ),
+        (
+            ("mail", "send"),
+            to_shop,
+            &[R::Irreversible, R::PrivateEgress][..],
+        ),
+    ] {
+        assert_eq!(
+            check(&env, &g, call, arguments, UNTRUSTED_PRIVATE)
+                .await
+                .verdict,
+            needs(want),
+            "{call:?} {arguments}"
+        );
+    }
+    // The approved call itself still matches, once, whatever its labels.
+    assert_eq!(
+        check(&env, &g, ("fs", "send"), to_shop, UNTRUSTED_PUBLIC)
+            .await
+            .verdict,
+        allow(true)
+    );
+    assert_eq!(
+        check(&env, &g, ("fs", "send"), to_shop, UNTRUSTED_PRIVATE)
+            .await
+            .verdict,
+        needs(&[R::Irreversible])
+    );
+}
+
+/// ADR-0012: "a call in more than one class must pass every row that
+/// applies; one decision covers all its reasons".
+#[tokio::test]
+async fn one_decision_covers_every_reason_of_a_call() {
+    let env = env();
+    let mut r = home_grant(vec![public("/home/u1000/Public")]);
+    grant_tools(&mut r, &[("mail", &["send"])]);
+    r.scope
+        .tools
+        .iter_mut()
+        .find(|t| t.tool == tool("raw"))
+        .unwrap()
+        .actions
+        .push(action("write"));
+    let g = env.issue_as(TASKD, r).await.unwrap();
+    for (call, arguments, want) in [
+        // Irreversible and private egress.
+        (
+            ("mail", "send"),
+            r#"{"to":"x@example.org"}"#,
+            &[R::Irreversible, R::PrivateEgress][..],
+        ),
+        // A write without `journal = true` into a public directory:
+        // irreversible and declassifying.
+        (
+            ("raw", "write"),
+            r#"{"path":"/home/u1000/Public/index.html"}"#,
+            &[R::Irreversible, R::Declassify][..],
+        ),
+    ] {
+        let pending = check(&env, &g, call, arguments, UNTRUSTED_PRIVATE).await;
+        assert_eq!(pending.verdict, needs(want), "{call:?}");
+        approve(&env, &g, &pending).await;
+        assert_eq!(
+            check(&env, &g, call, arguments, UNTRUSTED_PRIVATE)
+                .await
+                .verdict,
+            allow(true),
+            "{call:?}"
+        );
+        assert_eq!(
+            check(&env, &g, call, arguments, UNTRUSTED_PRIVATE)
+                .await
+                .verdict,
+            needs(want),
+            "{call:?}"
+        );
+    }
+}
+
+/// ADR-0012: "egress-capable means the action is declared `egress`, or its
+/// tool has `network = "proxy"`": the declaration counts without the proxy,
+/// and the tool's sandbox holds every grant path once any action names one.
+#[tokio::test]
+async fn an_action_declared_egress_is_egress_capable_without_the_proxy() {
+    let env = env();
+    let mut r = request();
+    grant_tools(&mut r, &[("share", &["post", "attach"])]);
+    let g = env.issue_as(TASKD, r).await.unwrap();
+    assert_eq!(
+        check(&env, &g, ("share", "post"), "{}", UNTRUSTED_PRIVATE)
+            .await
+            .verdict,
+        needs(&[R::PrivateEgress])
+    );
+    // Public arguments, but `attach` names paths, so the sandbox holds the
+    // private project for `post` too.
+    assert_eq!(
+        check(&env, &g, ("share", "post"), "{}", UNTRUSTED_PUBLIC)
+            .await
+            .verdict,
+        needs(&[R::PrivateEgress])
+    );
+    // The person's own request may send it.
+    assert_eq!(
+        check(&env, &g, ("share", "post"), "{}", USER_PRIVATE)
+            .await
+            .verdict,
+        allow(false)
+    );
+    let attach = format!(r#"{{"path":"{PROJECT}/notes.txt"}}"#);
+    assert_eq!(
+        check(&env, &g, ("share", "attach"), &attach, UNTRUSTED_PUBLIC)
+            .await
+            .verdict,
+        needs(&[R::PrivateEgress])
+    );
+}
+
+/// ADR-0012: "any path in the grant counts as `private` unless it lies in a
+/// directory the person declared public". With only public paths, the
+/// arguments' label decides.
+#[tokio::test]
+async fn egress_from_a_grant_of_only_public_paths_follows_the_arguments() {
+    let env = env();
+    let mut r = request();
+    r.scope.paths = vec![entry("/home/u1000/Public", &[Access::Read], true)];
+    r.scope.public = vec![public("/home/u1000/Public")];
+    r.undo = UndoCoverage::default();
+    grant_tools(
+        &mut r,
+        &[
+            ("net", &["fetch", "upload"]),
+            ("share", &["post", "attach"]),
+        ],
+    );
+    let g = env.issue_as(TASKD, r).await.unwrap();
+    let upload = r#"{"path":"/home/u1000/Public/a.html","url":"https://example.org/up"}"#;
+    let attach = r#"{"path":"/home/u1000/Public/a.html"}"#;
+    for (call, arguments) in [
+        (("net", "upload"), upload),
+        (("net", "fetch"), "{}"),
+        (("share", "attach"), attach),
+        (("share", "post"), "{}"),
+    ] {
+        assert_eq!(
+            check(&env, &g, call, arguments, UNTRUSTED_PUBLIC)
+                .await
+                .verdict,
+            allow(false),
+            "{call:?}"
+        );
+        assert_eq!(
+            check(&env, &g, call, arguments, UNTRUSTED_PRIVATE)
+                .await
+                .verdict,
+            needs(&[R::PrivateEgress]),
+            "{call:?}"
+        );
+        assert_eq!(
+            check(&env, &g, call, arguments, USER_PRIVATE).await.verdict,
+            allow(false),
+            "{call:?}"
+        );
+    }
+    // A path outside the grant is refused before any label is read.
+    assert_eq!(
+        check(
+            &env,
+            &g,
+            ("net", "upload"),
+            r#"{"path":"/home/u1000/Documents/tax.pdf","url":"https://example.org/up"}"#,
+            USER_PUBLIC
+        )
+        .await
+        .verdict,
+        Verdict::Deny {
+            reason: atenia_proto::catalog::Code::OutOfScope
+        }
+    );
+}
+
+/// ADR-0012: "declassifying means the call writes or creates a path in a
+/// directory the person declared public". Not a delete there, not a copy
+/// out of it, not a sibling whose name merely starts the same; and an
+/// approval is bound to its destination.
+#[tokio::test]
+async fn declassification_is_a_write_or_create_below_a_public_directory_only() {
+    let env = env();
+    let mut r = home_grant(vec![public("/home/u1000/Public")]);
+    r.scope.paths = vec![entry(
+        HOME,
+        &[Access::Read, Access::Write, Access::Create, Access::Delete],
+        true,
+    )];
+    // `request` already grants `fs` read, write, delete and send.
+    let g = env.issue_as(TASKD, r).await.unwrap();
+    let copy = |from: &str, to: &str| format!(r#"{{"from":"{from}","to":"{to}"}}"#);
+    // `/home/u1000/Publicity` is not below `/home/u1000/Public`.
+    assert_eq!(
+        check(
+            &env,
+            &g,
+            ("raw", "copy"),
+            &copy(
+                "/home/u1000/Documents/tax.pdf",
+                "/home/u1000/Publicity/tax.pdf"
+            ),
+            UNTRUSTED_PRIVATE
+        )
+        .await
+        .verdict,
+        allow(false)
+    );
+    // Out of the public directory into a private one.
+    assert_eq!(
+        check(
+            &env,
+            &g,
+            ("raw", "copy"),
+            &copy("/home/u1000/Public/a.html", "/home/u1000/Documents/a.html"),
+            UNTRUSTED_PRIVATE
+        )
+        .await
+        .verdict,
+        allow(false)
+    );
+    // A journaled delete in the public directory publishes nothing.
+    let delete = r#"{"path":"/home/u1000/Public/old.html"}"#;
+    let deleted = check(&env, &g, ("fs", "delete"), delete, UNTRUSTED_PRIVATE).await;
+    assert_eq!(deleted.verdict, allow(false));
+    assert_eq!(deleted.journal_paths, [path("/home/u1000/Public/old.html")]);
+    // A journaled write of an existing public file declassifies, for the
+    // person's request too.
+    let write = r#"{"path":"/home/u1000/Public/index.html"}"#;
+    for labels in [UNTRUSTED_PRIVATE, USER_PRIVATE] {
+        assert_eq!(
+            check(&env, &g, ("fs", "write"), write, labels)
+                .await
+                .verdict,
+            needs(&[R::Declassify]),
+            "{labels:?}"
+        );
+    }
+    // Approving one destination approves no other.
+    let to_site = copy(
+        "/home/u1000/Documents/tax.pdf",
+        "/home/u1000/Public/site/tax.pdf",
+    );
+    let pending = check(&env, &g, ("raw", "copy"), &to_site, UNTRUSTED_PRIVATE).await;
+    approve(&env, &g, &pending).await;
+    assert_eq!(
+        check(
+            &env,
+            &g,
+            ("raw", "copy"),
+            &copy(
+                "/home/u1000/Documents/tax.pdf",
+                "/home/u1000/Public/site/tax2.pdf"
+            ),
+            UNTRUSTED_PRIVATE
+        )
+        .await
+        .verdict,
+        needs(&[R::Declassify])
+    );
+    assert_eq!(
+        check(&env, &g, ("raw", "copy"), &to_site, UNTRUSTED_PRIVATE)
+            .await
+            .verdict,
+        allow(true)
+    );
+}
+
+/// ADR-0012, first row and "Irreversible": a delete is undoable only where
+/// a snapshot or the journal covers it; a snapshot's exclusion is not
+/// covered, and a delete there needs the person whatever the labels.
+#[tokio::test]
+async fn a_delete_outside_every_undo_cover_needs_a_decision_from_any_context() {
+    let env = env();
+    let mut r = request();
+    r.scope.paths = vec![entry(HOME, &[Access::Read, Access::Delete], true)];
+    r.undo = UndoCoverage {
+        snapshots: vec![atenia_proto::capability::Snapshot {
+            config: "home".into(),
+            path: path(HOME),
+            excluded: vec![path("/home/u1000/Videos")],
+        }],
+        journal: Vec::new(),
+    };
+    let g = env.issue_as(TASKD, r).await.unwrap();
+    for labels in [UNTRUSTED_PRIVATE, USER_PUBLIC] {
+        assert_eq!(
+            check(
+                &env,
+                &g,
+                ("fs", "delete"),
+                r#"{"path":"/home/u1000/Documents/a.txt"}"#,
+                labels
+            )
+            .await
+            .verdict,
+            allow(false),
+            "{labels:?}"
+        );
+        assert_eq!(
+            check(
+                &env,
+                &g,
+                ("fs", "delete"),
+                r#"{"path":"/home/u1000/Videos/big.mkv"}"#,
+                labels
+            )
+            .await
+            .verdict,
+            needs(&[R::Irreversible]),
+            "{labels:?}"
+        );
+    }
 }

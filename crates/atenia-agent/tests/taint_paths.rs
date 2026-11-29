@@ -253,3 +253,108 @@ fn only_read_paths_are_examined() {
         ]
     ));
 }
+
+// ---------------------------------------------------------------------------
+// Tester additions.
+
+/// Only a directory or a regular file with one name is plain: a socket is
+/// not, a link back into the public directory is still a link, and a grant
+/// root that is itself a link, or whose device changed, is not the root the
+/// grant was issued for.
+#[test]
+fn other_kinds_of_entries_and_changed_roots_are_not_plain() {
+    let home = Home::new();
+    let public = entry(&home.join("Public"));
+    let _socket = std::os::unix::net::UnixListener::bind(home.join("Public/sock")).unwrap();
+    assert!(!resolves_plainly(&public, &home.g("Public/sock")));
+    symlink(".", home.join("Public/self")).unwrap();
+    assert!(!resolves_plainly(
+        &public,
+        &home.g("Public/self/index.html")
+    ));
+    assert!(!resolves_plainly(&public, &home.g("Public/self")));
+
+    // The grant was issued for the link itself (its identity is the link's).
+    symlink(home.join("Public"), home.join("Shared")).unwrap();
+    let link_root = entry(&home.join("Shared"));
+    assert!(!resolves_plainly(&link_root, &home.g("Shared")));
+    assert!(!resolves_plainly(&link_root, &home.g("Shared/index.html")));
+
+    let mut moved = entry(&home.join("Public"));
+    moved.dev += 1;
+    assert!(!resolves_plainly(&moved, &home.g("Public/index.html")));
+    assert!(!resolves_plainly(&moved, &home.g("Public")));
+}
+
+/// A grant on one file (not recursive) reads plainly until the file gains a
+/// second name anywhere; a non-recursive directory entry covers itself, not
+/// what is below it; and a read path that no entry covers is never plain.
+#[test]
+fn single_entries_and_uncovered_paths() {
+    let home = Home::new();
+    let file = home.join("Public/index.html");
+    let mut one_file = entry(&file);
+    one_file.recursive = false;
+    let scope = Scope {
+        paths: vec![one_file],
+        ..Scope::default()
+    };
+    assert!(reads_plainly(&scope, &read(home.g("Public/index.html"))));
+    assert!(!reads_plainly(
+        &scope,
+        &read(home.g("Documents/secret.txt"))
+    ));
+    assert!(!reads_plainly(&scope, &read(home.g("Public"))));
+
+    let mut one_dir = entry(&home.join("Public"));
+    one_dir.recursive = false;
+    let dir_scope = Scope {
+        paths: vec![one_dir],
+        ..Scope::default()
+    };
+    assert!(reads_plainly(&dir_scope, &read(home.g("Public"))));
+    assert!(!reads_plainly(
+        &dir_scope,
+        &read(home.g("Public/index.html"))
+    ));
+
+    // A second name in a private directory makes the file's content
+    // reachable under a private name too.
+    std::fs::hard_link(&file, home.join("Documents/index-copy.html")).unwrap();
+    assert!(!reads_plainly(&scope, &read(home.g("Public/index.html"))));
+}
+
+/// The file system root as a grant root: `/` itself is plain while it has
+/// the recorded identity.
+#[test]
+fn the_file_system_root_as_a_grant_root() {
+    let root = entry(Path::new("/"));
+    let slash = GrantPath::parse("/").unwrap();
+    assert!(resolves_plainly(&root, &slash));
+    let mut other = entry(Path::new("/"));
+    other.ino += 1;
+    assert!(!resolves_plainly(&other, &slash));
+}
+
+/// The sandbox join with a public directory inside a private grant root: a
+/// plain read of a public file is still private, because the tool's server
+/// holds the whole root.
+#[test]
+fn a_public_directory_inside_a_private_root_leaves_the_sandbox_private() {
+    let home = Home::new();
+    let public_files = ToolOutput {
+        declared: Label::new(Integrity::Untrusted, Confidentiality::Public),
+        binds_grant_paths: true,
+    };
+    let scope = Scope {
+        paths: vec![entry(&home.root)],
+        public: vec![public_dir(&home.join("Public"))],
+        ..Scope::default()
+    };
+    let index = read(home.g("Public/index.html"));
+    assert!(reads_plainly(&scope, &index));
+    assert_eq!(
+        result_label(public_files, &scope, &index, true),
+        Label::UNTRUSTED_PRIVATE
+    );
+}
