@@ -330,6 +330,13 @@ pub fn agent_properties(
         prop("ExecStart", Value::Exec(command[0].clone(), command, false)),
         prop("StandardInputFileDescriptor", Value::Channel),
         prop("StandardOutputFileDescriptor", Value::Channel),
+        // systemd gives standard error a copy of standard output whenever
+        // StandardError= equals StandardOutput= (journal by default in the
+        // user manager), even when standard output is a passed descriptor:
+        // the agent's messages would then go into the channel. A
+        // StandardOutput= other than journal keeps them apart; the passed
+        // descriptor still wins for standard output itself.
+        prop("StandardOutput", Value::Str("null".to_owned())),
         prop("StandardError", Value::Str("journal".to_owned())),
         prop(
             "RuntimeMaxUSec",
@@ -495,6 +502,8 @@ mod tests {
         assert_eq!(find(&p, "StandardInputFileDescriptor"), [&Value::Channel]);
         assert_eq!(find(&p, "StandardOutputFileDescriptor"), [&Value::Channel]);
         assert_eq!(find(&p, "StandardError"), [&Value::Str("journal".into())]);
+        // Not journal, or systemd copies the channel to standard error.
+        assert_eq!(find(&p, "StandardOutput"), [&Value::Str("null".into())]);
         // No environment is passed on: the command starts with env -i.
         assert_eq!(find(&p, "Environment"), Vec::<&Value>::new());
     }
