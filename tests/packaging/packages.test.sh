@@ -76,7 +76,7 @@ done
 for file in atenia.db atenia.db.sig atenia.files atenia.files.sig; do
     [[ -f "${REPO}/${file}" && ! -L "${REPO}/${file}" ]] || fail "${file} is missing or a link"
 done
-assert_eq "atenia-capd atenia-common atenia-keyring atenia-llama-server atenia-llama-server-vulkan atenia-llm atenia-session atenia-taskd" \
+assert_eq "atenia-capd atenia-common atenia-ctl atenia-keyring atenia-llama-server atenia-llama-server-vulkan atenia-llm atenia-session atenia-taskd" \
     "$(bsdtar -tf "${REPO}/atenia.db" | sed -n 's|-[^-]*-[^-]*/desc$||p' | sort | paste -sd' ')" \
     "packages in the database"
 
@@ -99,7 +99,7 @@ pm "${WORK}/good.conf" good -Sy
 assert_eq 0 "${RUN_STATUS}" "pacman -Sy (${RUN_OUT} ${RUN_ERR})"
 # Only [atenia] is configured, so dependencies on Arch packages (pacman)
 # cannot resolve; -dd skips that check, not the signature checks.
-pm "${WORK}/good.conf" good -Swdd atenia-capd atenia-common atenia-keyring atenia-llm atenia-llama-server atenia-llama-server-vulkan atenia-session atenia-taskd
+pm "${WORK}/good.conf" good -Swdd atenia-capd atenia-common atenia-ctl atenia-keyring atenia-llm atenia-llama-server atenia-llama-server-vulkan atenia-session atenia-taskd
 assert_eq 0 "${RUN_STATUS}" "pacman -Sw (${RUN_OUT} ${RUN_ERR})"
 assert_contains "${RUN_OUT}" "checking package integrity" "pacman -Sw"
 
@@ -274,6 +274,24 @@ bsdtar -xf "${REPO}/${llm_pkg}" -C "${WORK}/llm" usr/lib/atenia/atenia-llm-helpe
 run "${WORK}/llm/usr/lib/atenia/atenia-llm-helper" --frobnicate
 assert_eq 2 "${RUN_STATUS}" "atenia-llm-helper with an unknown argument"
 assert_contains "${RUN_ERR}" "usage: atenia-llm-helper" "stderr of atenia-llm-helper"
+
+t "atenia-ctl ships the binary, a man page per command, the completions and its reference"
+ctl_pkg="$(printf '%s\n' "${PACKAGES[@]}" | grep '^atenia-ctl-')"
+ctl_files="$(bsdtar -tf "${REPO}/${ctl_pkg}" | grep -vE '^\.(PKGINFO|BUILDINFO|MTREE)$' | grep -v '/$' | LC_ALL=C sort)"
+for path in usr/bin/atenia-ctl usr/share/man/man1/atenia-ctl.1.gz usr/share/man/man1/atenia-ctl-task-run.1.gz \
+    usr/share/man/man1/atenia-ctl-decision-approve.1.gz usr/share/man/man1/atenia-ctl-provider-add.1.gz \
+    usr/share/bash-completion/completions/atenia-ctl usr/share/zsh/site-functions/_atenia-ctl \
+    usr/share/fish/vendor_completions.d/atenia-ctl.fish usr/share/doc/atenia/atenia-ctl.md; do
+    grep -qxF "${path}" <<<"${ctl_files}" || fail "${path} is not in ${ctl_pkg}"
+done
+assert_eq "" "$(grep -vE '^usr/(bin/atenia-ctl|share/man/man1/atenia-ctl(-[a-z-]+)?\.1(\.gz)?|share/bash-completion/completions/atenia-ctl|share/zsh/site-functions/_atenia-ctl|share/fish/vendor_completions\.d/atenia-ctl\.fish|share/doc/atenia/atenia-ctl\.md)$' <<<"${ctl_files}" || true)" \
+    "other files in ${ctl_pkg}"
+mkdir -p "${WORK}/ctl"
+bsdtar -xf "${REPO}/${ctl_pkg}" -C "${WORK}/ctl" usr/bin/atenia-ctl
+run "${WORK}/ctl/usr/bin/atenia-ctl" --frobnicate
+assert_eq 2 "${RUN_STATUS}" "atenia-ctl with an unknown argument"
+run "${WORK}/ctl/usr/bin/atenia-ctl" --version
+assert_eq "atenia-ctl 0.0.0 (pre-alpha)" "${RUN_OUT}" "atenia-ctl --version"
 
 for name in atenia-llama-server atenia-llama-server-vulkan; do
     t "${name} ships llama-server of the pinned commit, linked to no llama or ggml library, and its licences"

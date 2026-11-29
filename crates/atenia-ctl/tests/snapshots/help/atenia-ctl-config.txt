@@ -1,0 +1,11 @@
+The configuration AtenIA's components read
+
+Usage: atenia-ctl config [OPTIONS] <COMMAND>
+
+Commands:
+  show  Show which configuration files each component reads and what they set
+
+Options:
+      --json     Print one JSON document on standard output instead of text for people
+  -h, --help     Print help
+  -V, --version  Print version

@@ -1,0 +1,45 @@
+{
+  "arguments": "{\"body\":\"Hello\",\"to\":\"ana@bücher.example\"}",
+  "binding": {
+    "action": "send",
+    "args_digest": "00c98ca2d46c4e64478b66d4d4b2ac8c8075607dd0bca96d5674e34eafcacff4",
+    "check_id": "01jdq3v6m8x9k2c4t7w0ck0001",
+    "grant_id": "01jdq3v6m8x9k2c4t7w0gr0001",
+    "tool": "mail"
+  },
+  "created_at_us": 1795955706000000,
+  "decided_at_us": null,
+  "expires_at_us": 1796042106000000,
+  "explanation": "The task wants to send an e-mail.",
+  "highlights": [],
+  "hosts": [
+    {
+      "a_label": "xn--bcher-kva.example",
+      "shown": "bücher.example"
+    }
+  ],
+  "id": "01jdq3v6m8x9k2c4t7w0de0002",
+  "irreversible": true,
+  "kind": "action",
+  "options": [
+    {
+      "description": "Issue the grant and start the task.",
+      "id": "approve",
+      "label": "Approve",
+      "recommended": true
+    },
+    {
+      "description": "Do not run the task.",
+      "id": "deny",
+      "label": "Deny",
+      "recommended": false
+    }
+  ],
+  "reasons": [
+    "grant_approval"
+  ],
+  "recommendation": "approve",
+  "state": "pending",
+  "task_id": "01jdq3v6m8x9k2c4t7w0yz0001",
+  "title": "Send this e-mail?"
+}

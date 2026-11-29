@@ -1,0 +1,28 @@
+Show which configuration files each component reads and what they set.
+
+Files are layered vendor (/usr/share/atenia), admin (/etc/atenia) and, for
+components that run as you, user ($XDG_CONFIG_HOME/atenia); later layers win
+key by key. The merged values are what the files set: a key no file sets
+takes the component's default (see /usr/share/doc/atenia/configuration.md).
+
+Usage: atenia-ctl config show [OPTIONS] [COMPONENT]
+
+Arguments:
+  [COMPONENT]
+          Only this component
+
+          Possible values:
+          - taskd:   atenia-taskd, the task service (taskd.toml; runs as you)
+          - routerd: atenia-routerd, the model router (routerd.toml and providers/; runs as you)
+          - llm:     atenia-llm, the local model (llm.toml; a system service)
+          - capd:    atenia-capd, the capability broker (capd.toml; a system service)
+
+Options:
+      --json
+          Print one JSON document on standard output instead of text for people
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version

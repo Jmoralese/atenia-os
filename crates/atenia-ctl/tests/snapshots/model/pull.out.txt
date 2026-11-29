@@ -1,0 +1,2 @@
+Downloaded and verified smollm2-360m-instruct-q8_0.
+To serve it, as root: add model = "smollm2-360m-instruct-q8_0" to /etc/atenia/llm.toml, then run systemctl enable --now atenia-llm.service

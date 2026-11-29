@@ -1,0 +1,11 @@
+List decisions, newest first (pending ones by default)
+
+Usage: atenia-ctl decision list [OPTIONS]
+
+Options:
+      --json           Print one JSON document on standard output instead of text for people
+      --state <STATE>  Only decisions in this state; repeat for several states [possible values: pending, approved, denied, expired, withdrawn]
+      --all            Decisions in every state, not only pending ones
+      --limit <N>      At most this many decisions; 0 lists them all [default: 50]
+  -h, --help           Print help
+  -V, --version        Print version

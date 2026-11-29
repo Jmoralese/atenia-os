@@ -21,6 +21,13 @@ publish = false
 [workspace.dependencies]
 base64 = { version = "0.22.1", default-features = false, features = ["std"] }
 bytes = "1.12.2"
+# atenia-ctl's command line, and its shell completions and man pages, which
+# its build script generates from the same definition. No terminal-width
+# detection (`wrap_help`), so help text is the same everywhere and its
+# snapshot tests are stable.
+clap = { version = "4.6.10", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions", "derive"] }
+clap_complete = "4.6.12"
+clap_mangen = "0.3.4"
 futures-util = { version = "0.3.34", default-features = false }
 # ULIDs for grant and check IDs (atenia-capd); already in the lock file
 # through tempfile.
@@ -63,6 +70,9 @@ toml = { version = "1.2.3", default-features = false, features = ["std", "parse"
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
 tracing-journald = "0.3.2"
 tracing-subscriber = { version = "0.3.23", default-features = false, features = ["std", "registry", "fmt", "ansi"] }
+# General categories for showing untrusted text (ADR-0015 section 5, threat
+# model C43) in atenia-ctl: Unicode 18.0.0 tables, no emoji tables.
+unicode-properties = { version = "0.1.5", default-features = false, features = ["general-category"] }
 # zbus on the tokio runtime (ADR-0002), without its default async-io executor.
 zbus = { version = "6.5.0", default-features = false, features = ["tokio"] }
 zbus_xml = "6.0.0"

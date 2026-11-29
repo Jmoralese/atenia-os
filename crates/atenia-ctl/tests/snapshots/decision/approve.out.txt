@@ -1,0 +1,19 @@
+Decision 01jdq3v6m8x9k2c4t7w0de0001: Approve the plan of this task?
+  Kind:         grant
+  State:        pending, expires 2026-11-30 12:34:57 UTC
+  Task:         01jdq3v6m8x9k2c4t7w0yz0001
+  Irreversible: no
+  Reasons:      grant_approval
+  Raised:       2026-11-29 12:34:57 UTC
+  Binds:        grant_request_digest 504083b88ddf5bf2beb65e4457ecc00e751af2d248e5126ff4c403408add64a8
+Why:
+  The task has a plan and asks for these permissions.
+  Nothing runs until you approve.
+Options:
+  approve   Approve  (recommended)
+            Issue the grant and start the task.
+  deny      Deny
+            Do not run the task.
+The plan and permissions approving gives (exactly):
+  {"budget":{"steps":20},"scope":{"paths":[{"access":"read","path":"/home/person/notes/meeting.txt"}],"tools":["fs"]}}
+Decision 01jdq3v6m8x9k2c4t7w0de0001 is approved (option approve).

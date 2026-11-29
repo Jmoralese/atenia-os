@@ -1,0 +1,13 @@
+The local model: status, hardware tier and downloads
+
+Usage: atenia-ctl model [OPTIONS] <COMMAND>
+
+Commands:
+  status  Show the local model: the service, the selected model and which catalog models are downloaded
+  tier    Show this machine's hardware and the tier it places it in
+  pull    Download a catalog model after you accept its licence
+
+Options:
+      --json     Print one JSON document on standard output instead of text for people
+  -h, --help     Print help
+  -V, --version  Print version

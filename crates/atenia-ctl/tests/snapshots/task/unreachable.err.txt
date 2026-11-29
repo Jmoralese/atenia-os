@@ -1,0 +1,2 @@
+atenia-ctl: cannot list tasks: atenia-taskd is not running and could not be started (org.atenia.Tasks1 is not on your session bus: org.freedesktop.DBus.Error.ServiceUnknown: The name org.atenia.Tasks1 was not provided by any .service files)
+hint: Is the atenia-taskd package installed? `systemctl --user status atenia-taskd.service` and `journalctl --user -u atenia-taskd.service` say more.

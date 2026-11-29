@@ -1,0 +1,30 @@
+taskd.toml
+  vendor  <tmp>/vendor/taskd.toml (absent)
+  admin   <tmp>/admin/taskd.toml (absent)
+  user    <tmp>/user/taskd.toml (absent)
+  No file sets a key: every key has its default.
+routerd.toml
+  vendor  <tmp>/vendor/routerd.toml (absent)
+  admin   <tmp>/admin/routerd.toml (absent)
+  user    <tmp>/user/routerd.toml (absent)
+  No file sets a key: every key has its default.
+  providers/: none (add one with atenia-ctl provider add)
+llm.toml
+  vendor  <tmp>/vendor/llm.toml
+  admin   <tmp>/admin/llm.toml
+  Merged:
+    ctx_size = 2048
+    parallel = 1
+    threads = 0
+capd.toml
+  vendor  <tmp>/vendor/capd.toml
+  admin   <tmp>/admin/capd.toml (absent)
+  Merged:
+    allowed_outside_home = []
+    protected = ["~/bin", "~/.local/bin", "$XDG_CONFIG_HOME/systemd", "$XDG_DATA_HOME/systemd", "$XDG_CONFIG_HOME/environment.d", "$XDG_CONFIG_HOME/autostart", "$XDG_DATA_HOME/dbus-1", "$XDG_DATA_HOME/applications", "$XDG_CONFIG_HOME/labwc", "~/.local/lib", "$XDG_CONFIG_HOME/wireplumber", "$XDG_CONFIG_HOME/pipewire", "$XDG_CONFIG_HOME/mimeapps.list", "$XDG_CONFIG_HOME/user-dirs.dirs", "~/.ssh", "~/.gnupg", "~/.gitconfig", "$XDG_CONFIG_HOME/git", "~/.pam_environment", "~/.profile", "~/.bash_profile", "~/.bash_login", "~/.bashrc", "~/.bash_logout", "~/.zshenv", "~/.zprofile", "~/.zshrc", "~/.zlogin", "~/.zlogout", "$XDG_CONFIG_HOME/fish"]
+    
+    [limits]
+    max_active_grants = 64
+    max_calls_per_second = 50
+    max_grant_seconds = 86400
+    max_pending_approvals = 256

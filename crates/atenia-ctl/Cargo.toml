@@ -1,0 +1,56 @@
+[package]
+name = "atenia-ctl"
+description = "The AtenIA OS command line: tasks, decisions, the local model, providers and configuration."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# The library holds everything; the binary only connects to the buses and
+# the terminal. Tests drive the library on a private bus with connections
+# they build, so the binary needs no test hook (compare issue #92).
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "atenia-ctl"
+path = "src/main.rs"
+
+[dependencies]
+atenia-common = { path = "../atenia-common" }
+# `model status`, `model tier` and `model pull` call this library (T016).
+atenia-models = { path = "../atenia-models" }
+atenia-proto = { path = "../atenia-proto" }
+clap = { workspace = true }
+futures-util = { workspace = true }
+# Terminal modes for reading a provider key without echo; pipes for handing
+# the key to routerd.
+rustix = { workspace = true, features = ["termios", "pipe", "stdio"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+tokio = { workspace = true, features = ["rt", "macros", "time"] }
+toml = { workspace = true, features = ["display"] }
+unicode-properties = { workspace = true }
+zbus = { workspace = true, features = ["proxy"] }
+zeroize = { workspace = true }
+
+[build-dependencies]
+# The build script includes src/cli.rs and writes the man pages and the
+# completions of that definition into OUT_DIR (packaging/arch/atenia/PKGBUILD
+# installs them).
+# `string`: the man pages of subcommands are named at run time.
+clap = { workspace = true, features = ["string"] }
+clap_complete = { workspace = true }
+clap_mangen = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["rt", "rt-multi-thread", "macros", "time", "sync"] }
+zbus = { workspace = true, features = ["proxy", "service"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,18 @@
+{
+  "providers": [
+    {
+      "adapter": "openai-compatible",
+      "base_url": "https://api.bücher.example",
+      "has_key": true,
+      "host_a_label": "api.xn--bcher-kva.example",
+      "id": "example"
+    },
+    {
+      "adapter": "openai-compatible",
+      "base_url": "https://api.bücher.example",
+      "has_key": true,
+      "host_a_label": "api.xn--bcher-kva.example",
+      "id": "other"
+    }
+  ]
+}

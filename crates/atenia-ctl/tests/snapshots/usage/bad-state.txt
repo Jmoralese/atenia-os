@@ -1,0 +1,6 @@
+error: invalid value 'finished' for '--state <STATE>'
+  [possible values: created, planning, awaiting_approval, running, waiting_decision, done, failed, cancelled, timed_out, budget_exhausted, interrupted]
+
+  tip: a similar value exists: 'failed'
+
+For more information, try '--help'.

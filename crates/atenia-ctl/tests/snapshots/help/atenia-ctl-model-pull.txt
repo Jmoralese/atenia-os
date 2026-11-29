@@ -1,0 +1,28 @@
+Download a catalog model after you accept its licence.
+
+Only models in the system's catalog can be downloaded. Name the licence you
+accept with --accept-licence, exactly as the catalog spells it; without it,
+atenia-ctl shows the licence and the command to accept it. The download runs
+as the system service atenia-llm-pull@<model>:<licence>.service and is
+verified against the catalog's size and SHA-256 before it is used. Members
+of the group atenia-llm in a local session need no password; anyone else is
+asked for an administrator's.
+
+Usage: atenia-ctl model pull [OPTIONS] <MODEL>
+
+Arguments:
+  <MODEL>
+          The model's catalog ID, as `atenia-ctl model status` lists it
+
+Options:
+      --accept-licence <LICENCE>
+          The licence you accept, as the catalog names it (for example Apache-2.0)
+
+      --json
+          Print one JSON document on standard output instead of text for people
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version

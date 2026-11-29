@@ -1,0 +1,2 @@
+atenia-ctl: smollm2-360m-instruct-q8_0 is under the licence Apache-2.0, not 'MIT'; nothing was downloaded
+hint: To accept its licence, run: atenia-ctl model pull smollm2-360m-instruct-q8_0 --accept-licence Apache-2.0

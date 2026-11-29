@@ -1,0 +1,20 @@
+{
+  "decisions": [
+    {
+      "id": "01jdq3v6m8x9k2c4t7w0de0002",
+      "irreversible": true,
+      "kind": "action",
+      "state": "pending",
+      "task_id": "01jdq3v6m8x9k2c4t7w0yz0001",
+      "title": "Send this e-mail?"
+    },
+    {
+      "id": "01jdq3v6m8x9k2c4t7w0de0001",
+      "irreversible": false,
+      "kind": "grant",
+      "state": "pending",
+      "task_id": "01jdq3v6m8x9k2c4t7w0yz0001",
+      "title": "Approve the plan of this task?"
+    }
+  ]
+}

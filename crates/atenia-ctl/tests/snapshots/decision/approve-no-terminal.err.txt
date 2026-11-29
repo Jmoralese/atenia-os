@@ -1,0 +1,2 @@
+atenia-ctl: answering decision 01jdq3v6m8x9k2c4t7w0de0001 with 'approve' needs your confirmation at a terminal; nothing was decided
+hint: Run it in a terminal, or pass --yes to answer without being asked (the decision is still printed).

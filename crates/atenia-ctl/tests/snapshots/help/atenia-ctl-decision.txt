@@ -1,0 +1,15 @@
+See and answer the questions tasks ask you
+
+Usage: atenia-ctl decision [OPTIONS] <COMMAND>
+
+Commands:
+  list     List decisions, newest first (pending ones by default)
+  show     Show a decision exactly: what it asks, why, and what approving allows
+  approve  Approve a decision after seeing exactly what it allows
+  deny     Deny a decision
+  answer   Answer a decision with one of its options (for decisions whose options are not just approve and deny, such as undo conflicts)
+
+Options:
+      --json     Print one JSON document on standard output instead of text for people
+  -h, --help     Print help
+  -V, --version  Print version

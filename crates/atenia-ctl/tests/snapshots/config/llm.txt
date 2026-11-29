@@ -1,0 +1,7 @@
+llm.toml
+  vendor  <tmp>/vendor/llm.toml
+  admin   <tmp>/admin/llm.toml
+  Merged:
+    ctx_size = 2048
+    parallel = 1
+    threads = 0

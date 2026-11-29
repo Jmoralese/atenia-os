@@ -1,0 +1,48 @@
+{
+  "budget": {
+    "cpu_quota_percent": 50,
+    "currency": "USD",
+    "input_tokens": 100000,
+    "memory_max_bytes": 536870912,
+    "money_micros": 1500000,
+    "output_tokens": 20000,
+    "steps": 20,
+    "tasks_max": 32,
+    "wall_us": 600000000
+  },
+  "class": "plan",
+  "created_at_us": 1795955697000000,
+  "finished_at_us": 1795955703000000,
+  "grant_id": null,
+  "id": "01jdq3v6m8x9k2c4t7w0yz0001",
+  "labels": {
+    "confidentiality": "private",
+    "integrity": "user"
+  },
+  "pending_decisions": [],
+  "plan": null,
+  "request": "Finish \\u{202E}me",
+  "result": {
+    "blocks": [
+      {
+        "text": "Five lines of summary.",
+        "type": "text"
+      }
+    ],
+    "schema": "atenia.surface/1"
+  },
+  "state": "done",
+  "state_reason": null,
+  "title": "Finish \\u{202E}me",
+  "undo": "unavailable",
+  "units": {},
+  "updated_at_us": 1795955703000000,
+  "usage": {
+    "currency": "USD",
+    "input_tokens": 1200,
+    "money_micros": 0,
+    "output_tokens": 80,
+    "steps": 2,
+    "wall_us": 3000000
+  }
+}

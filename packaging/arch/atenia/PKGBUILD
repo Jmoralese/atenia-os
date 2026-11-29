@@ -13,11 +13,11 @@
 # share at run time rather than code: the NOTICE that Apache-2.0 asks to ship
 # with the binaries and the configuration reference. Each daemon gets its own
 # package_<name>() as its crate appears: atenia-capd, the capability broker,
-# atenia-taskd, and atenia-llm, the local model (its helper is the binary of
-# the atenia-models crate).
+# atenia-taskd, atenia-llm, the local model (its helper is the binary of the
+# atenia-models crate), and atenia-ctl, the command line.
 
 pkgbase=atenia
-pkgname=(atenia-common atenia-capd atenia-taskd atenia-llm)
+pkgname=(atenia-common atenia-capd atenia-taskd atenia-llm atenia-ctl)
 # The workspace version in /Cargo.toml; tests/packaging/build.test.sh checks
 # that the two agree.
 pkgver=0.0.0
@@ -58,6 +58,18 @@ build() {
     # In makepkg's build directory, whatever CARGO_TARGET_DIR the caller has.
     export CARGO_TARGET_DIR="${srcdir}/target"
     cargo build --frozen --release --workspace --exclude atenia-vmtest
+    # atenia-ctl's build script writes its man pages and shell completions
+    # into its OUT_DIR, target/release/build/atenia-ctl/<hash>/out (Cargo's
+    # build directory layout; older Cargo used atenia-ctl-<hash>/out). Copied
+    # now, before check() builds again, so package_atenia-ctl() installs the
+    # ones made with the binary it ships: the newest, if there are several.
+    local generated
+    generated="$(find "${CARGO_TARGET_DIR}/release/build" -path '*/atenia-ctl*/out/man/atenia-ctl.1' \
+        -printf '%T@ %h\n' | sort -n | tail -n 1 | cut -d' ' -f2)"
+    generated="${generated%/man}"
+    [[ -f "${generated}/man/atenia-ctl.1" ]] || { echo "atenia-ctl's build script wrote no man pages" >&2; return 1; }
+    rm -rf "${srcdir}/atenia-ctl-generated"
+    cp -r "${generated}" "${srcdir}/atenia-ctl-generated"
 }
 
 check() {
@@ -155,4 +167,28 @@ package_atenia-llm() {
     install -Dm644 data/models/catalog.toml "${pkgdir}/usr/share/atenia/models/catalog.toml"
     install -Dm644 data/config/llm.toml "${pkgdir}/usr/share/atenia/llm.toml"
     install -Dm644 docs/reference/llm.md "${pkgdir}/usr/share/doc/atenia/llm.md"
+}
+
+package_atenia-ctl() {
+    pkgdesc="AtenIA OS command line: run and follow tasks, answer decisions, manage the local model and providers (pre-alpha)"
+    # A client of taskd and routerd over the session bus; it works without
+    # them (and says which one is missing), so they are optional. atenia-llm
+    # provides the catalog and the download unit `model` uses.
+    depends=(atenia-common glibc libgcc)
+    optdepends=('atenia-taskd: the tasks and decisions atenia-ctl task and atenia-ctl decision use'
+                'atenia-llm: the model catalog and downloads atenia-ctl model uses')
+    cd atenia-workspace
+    install -Dm755 "${srcdir}/target/release/atenia-ctl" "${pkgdir}/usr/bin/atenia-ctl"
+    local generated="${srcdir}/atenia-ctl-generated"
+    local page
+    for page in "${generated}"/man/*.1; do
+        install -Dm644 "${page}" "${pkgdir}/usr/share/man/man1/${page##*/}"
+    done
+    install -Dm644 "${generated}/completions/atenia-ctl.bash" \
+        "${pkgdir}/usr/share/bash-completion/completions/atenia-ctl"
+    install -Dm644 "${generated}/completions/_atenia-ctl" \
+        "${pkgdir}/usr/share/zsh/site-functions/_atenia-ctl"
+    install -Dm644 "${generated}/completions/atenia-ctl.fish" \
+        "${pkgdir}/usr/share/fish/vendor_completions.d/atenia-ctl.fish"
+    install -Dm644 docs/reference/atenia-ctl.md "${pkgdir}/usr/share/doc/atenia/atenia-ctl.md"
 }

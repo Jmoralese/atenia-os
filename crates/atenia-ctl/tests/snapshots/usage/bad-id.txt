@@ -1,0 +1,2 @@
+atenia-ctl: 'not-an-id' is not a task ID: an identifier has 26 characters, found 9
+hint: Task IDs are 26 characters; `atenia-ctl task list` shows them.

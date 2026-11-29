@@ -86,6 +86,9 @@ debug package is published.
 
 `atenia-taskd` adds two, both on purpose: `atenia-common` "may not be needed" (taskd links no library from it, but it ships the `NOTICE` the binary is distributed under) and the dynamic loader as an "unused shared library" (it is in every dynamically linked binary's needed list).
 
+`atenia-ctl` reports the same two, for the same reasons: `atenia-common` "may
+not be needed" (it carries the `NOTICE`) and the dynamic loader.
+
 The session PKGBUILD declares its dependencies inside
 `package_atenia-session()`, not at the top: makepkg checks top-level
 `depends=()` on the build machine and stops when they are missing, and the

@@ -1,0 +1,11 @@
+Remove a provider and its key
+
+Usage: atenia-ctl provider remove [OPTIONS] <PROVIDER_ID>
+
+Arguments:
+  <PROVIDER_ID>  The provider's ID, as `atenia-ctl provider list` shows it
+
+Options:
+      --json     Print one JSON document on standard output instead of text for people
+  -h, --help     Print help
+  -V, --version  Print version

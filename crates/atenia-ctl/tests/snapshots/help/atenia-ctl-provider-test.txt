@@ -1,0 +1,11 @@
+Check a provider's key and base URL with a minimal request
+
+Usage: atenia-ctl provider test [OPTIONS] <PROVIDER_ID>
+
+Arguments:
+  <PROVIDER_ID>  The provider's ID, as `atenia-ctl provider list` shows it
+
+Options:
+      --json     Print one JSON document on standard output instead of text for people
+  -h, --help     Print help
+  -V, --version  Print version

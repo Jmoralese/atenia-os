@@ -1,0 +1,6 @@
+tier: minimum
+cpu: 8 cores, 16 threads
+memory: 15636 MiB
+gpu: amd 1002:73ff at 0000:12:00.0 (amdgpu), memory unknown
+package: atenia-llama-server
+next tier needs: 7372 MiB of GPU memory (has 0)

@@ -1,0 +1,14 @@
+Remote model providers and their keys
+
+Usage: atenia-ctl provider [OPTIONS] <COMMAND>
+
+Commands:
+  add     Add or replace a remote provider; its key is read from standard input
+  list    List the providers and whether each has a key
+  remove  Remove a provider and its key
+  test    Check a provider's key and base URL with a minimal request
+
+Options:
+      --json     Print one JSON document on standard output instead of text for people
+  -h, --help     Print help
+  -V, --version  Print version

@@ -1,0 +1,27 @@
+Undo what a finished task changed.
+
+Only changes whose whole history is the task's own are restored; anything
+someone else also changed becomes a decision for you. atenia-ctl waits until
+undo ends unless you pass --no-wait.
+
+Usage: atenia-ctl task undo [OPTIONS] <TASK_ID>
+
+Arguments:
+  <TASK_ID>
+          The task's ID, as `atenia-ctl task list` shows it
+
+Options:
+      --dry-run
+          Only record in the trace what undo would restore; change nothing
+
+      --json
+          Print one JSON document on standard output instead of text for people
+
+      --no-wait
+          Return once undo has started instead of waiting for it to end
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version

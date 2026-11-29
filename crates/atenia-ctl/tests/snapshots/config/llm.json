@@ -1,0 +1,25 @@
+{
+  "components": [
+    {
+      "component": "llm",
+      "error": null,
+      "files": [
+        {
+          "exists": true,
+          "layer": "vendor",
+          "path": "<tmp>/vendor/llm.toml"
+        },
+        {
+          "exists": true,
+          "layer": "admin",
+          "path": "<tmp>/admin/llm.toml"
+        }
+      ],
+      "values": {
+        "ctx_size": 2048,
+        "parallel": 1,
+        "threads": 0
+      }
+    }
+  ]
+}

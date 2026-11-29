@@ -1,0 +1,125 @@
+# atenia-ctl on the live system (T017): the installed binary, its man pages
+# and completions, and the commands that work against the services the ISO
+# has today. taskd stores tasks but does not run them yet (T013, T014), and
+# routerd is not on the ISO, so `task run` here stops following at its
+# --timeout with exit status 4 and `provider` reports exit status 3; the
+# full run with the mock provider is the follow-up the T017 pull request
+# names. The format is the one in ADR-0013; run it with scripts/dev.sh vm
+# (tests/vm/README.md).
+#
+# Each step sets XDG_RUNTIME_DIR and DBUS_SESSION_BUS_ADDRESS for root's
+# session bus, as tests/vm/scenarios/taskd.toml does.
+schema = 1
+name = "ctl"
+description = "atenia-ctl creates, lists, shows, follows and cancels tasks on the live system, and escapes what it prints."
+
+[vm]
+image = "out/atenia-*.iso"
+firmware = "uefi"
+memory_mib = 2048
+cpus = 2
+timeout_factor_tcg = 5
+
+[[step]]
+name = "reach the root shell"
+wait_for = "root@atenia"
+timeout_s = 180
+
+[[step]]
+name = "root's user manager is running"
+run = "for i in $(seq 60); do s=$(systemctl is-active user@0.service); [ \"$s\" = active ] && break; sleep 1; done; echo \"$s\""
+expect_stdout = "^active$"
+timeout_s = 90
+
+[[step]]
+name = "atenia-ctl is installed and says its version"
+run = "command -v atenia-ctl; atenia-ctl --version"
+expect_stdout = "^/usr/bin/atenia-ctl\natenia-ctl [0-9]+\\.[0-9]+\\.[0-9]+ \\(pre-alpha\\)$"
+
+[[step]]
+name = "a man page per command and the shell completions are installed"
+run = "ls /usr/share/man/man1/atenia-ctl*.1.gz | wc -l; zcat /usr/share/man/man1/atenia-ctl-task-run.1.gz | grep -c '^\\.TH ATENIA-CTL-TASK-RUN 1'; bash -c 'source /usr/share/bash-completion/completions/atenia-ctl; complete -p atenia-ctl'; ls /usr/share/zsh/site-functions/_atenia-ctl /usr/share/fish/vendor_completions.d/atenia-ctl.fish"
+expect_stdout = "^25\n1\ncomplete .*-F _atenia__ctl .*atenia-ctl\n/usr/share/zsh/site-functions/_atenia-ctl\n/usr/share/fish/vendor_completions\\.d/atenia-ctl\\.fish$"
+
+[[step]]
+name = "a usage error exits 2 and points at --help"
+run = "atenia-ctl task rnu 2>&1"
+expect_exit = 2
+expect_stdout = "(?s)^error: unrecognized subcommand 'rnu'.*--help"
+
+[[step]]
+name = "task run --no-wait creates a task through D-Bus activation of taskd"
+run = "export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus; atenia-ctl task run --no-wait 'Hello from atenia-ctl'"
+expect_stdout = "^Created task [0-9a-z]{26}: Hello from atenia-ctl\nFollow it with: atenia-ctl task trace --follow [0-9a-z]{26}$"
+timeout_s = 60
+
+[[step]]
+name = "task run follows the task and stops at --timeout with exit status 4; the task goes on"
+run = "export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus; atenia-ctl task run --timeout 3 'Summarise my notes' 2>&1"
+expect_exit = 4
+expect_stdout = "(?s)^Created task [0-9a-z]{26}: Summarise my notes\nFollowing it.*Task [0-9a-z]{26}: created\natenia-ctl: stopped following task [0-9a-z]{26} after 3 s; it is created and goes on\nhint: .*atenia-ctl task cancel"
+timeout_s = 60
+
+# ESC [ 2 J would clear the screen and U+202E reverses what follows: both
+# reach taskd as they are and come back shown as escapes (threat model C43).
+[[step]]
+name = "control and bidirectional characters in a task are shown as escapes"
+run = "export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus; atenia-ctl task run --no-wait \"$(printf 'Bidi \\342\\200\\256gpj.exe \\033[2J')\" >/dev/null; atenia-ctl task list | grep -o 'Bidi .*'; atenia-ctl --json task list | grep -c $'\\xe2\\x80\\xae\\|\\x1b'"
+expect_exit = 1
+expect_stdout = "^Bidi \\\\u\\{202E\\}gpj\\.exe \\\\u\\{001B\\}\\[2J\n0$"
+
+[[step]]
+name = "task list --json is one JSON document with every task"
+run = "export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus; atenia-ctl --json task list | grep -c '\"state\": \"created\"'; atenia-ctl --json task list | head -2"
+expect_stdout = "^3\n\\{\n  \"tasks\": \\[$"
+
+[[step]]
+name = "task show prints the task for people"
+run = "export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus; id=$(atenia-ctl --json task list | grep -B2 '\"title\": \"Hello from atenia-ctl\"' | sed -n 's/.*\"id\": \"\\([0-9a-z]*\\)\".*/\\1/p'); atenia-ctl task show \"$id\" | grep -E '^(Task |  Title:|  State:|Request:|  Hello)'"
+expect_stdout = "^Task [0-9a-z]{26}\n  Title: +Hello from atenia-ctl\n  State: +created\nRequest:\n  Hello from atenia-ctl$"
+
+[[step]]
+name = "task cancel cancels it, and its trace shows the change of state"
+run = "export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus; id=$(atenia-ctl --json task list | grep -B2 '\"title\": \"Hello from atenia-ctl\"' | sed -n 's/.*\"id\": \"\\([0-9a-z]*\\)\".*/\\1/p'); atenia-ctl task cancel \"$id\"; atenia-ctl task cancel \"$id\" 2>&1; echo \"status $?\"; atenia-ctl task trace \"$id\" | grep -c 'cancelled'"
+expect_stdout = "(?s)^Task [0-9a-z]{26} is cancelled\\.\natenia-ctl: cannot cancel task [0-9a-z]{26}: not possible in its current state .*\nstatus 1\n[1-9][0-9]*$"
+
+[[step]]
+name = "a task that does not exist is reported with exit status 1, as JSON with --json"
+run = "export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus; atenia-ctl --json task show 00000000000000000000000000 2>/dev/null | grep -E '\"(code|status)\"'"
+expect_exit = 0
+expect_stdout = "^    \"code\": \"not_found\",\n    \"status\": 1$"
+
+[[step]]
+name = "decision list says nothing waits"
+run = "export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus; atenia-ctl decision list"
+expect_stdout = "^No decisions wait for you\\.$"
+
+[[step]]
+name = "model tier and model status read the catalog and the hardware"
+run = "atenia-ctl model tier | head -1; atenia-ctl model status | head -1; atenia-ctl --json model status | grep -c '\"id\": \"smollm2-360m-instruct-q8_0\"'"
+expect_stdout = "^tier: [a-z ]+\nLocal model \\(atenia-llm\\)\n[1-9]$"
+
+[[step]]
+name = "model pull without the licence downloads nothing and says how to accept it"
+run = "atenia-ctl model pull smollm2-360m-instruct-q8_0 2>&1; echo \"status $?\"; systemctl list-units --all --no-legend 'atenia-llm-pull@*' | wc -l"
+expect_stdout = "(?s)^atenia-ctl: smollm2-360m-instruct-q8_0 .* is under the licence Apache-2\\.0: .*\nhint: .*--accept-licence Apache-2\\.0\nstatus 1\n0$"
+
+[[step]]
+name = "without routerd, provider list exits 3 and names the service"
+run = "export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus; atenia-ctl provider list 2>&1 | head -1"
+expect_exit = 0
+expect_stdout = "^atenia-ctl: cannot list providers: atenia-routerd is not running .*$"
+
+[[step]]
+name = "config show lists the layers of each component"
+run = "atenia-ctl config show llm | head -3; atenia-ctl --json config show capd | grep -c '\"component\": \"capd\"'"
+expect_stdout = "^llm\\.toml\n  vendor  /usr/share/atenia/llm\\.toml\n  admin   /etc/atenia/llm\\.toml( \\(absent\\))?\n1$"
+
+[[step]]
+name = "taskd logged nothing at error level"
+run = "journalctl -q --no-pager -p err SYSLOG_IDENTIFIER=atenia-taskd | wc -l"
+expect_stdout = "^0$"
+
+[[step]]
+name = "power off"
+poweroff = true
