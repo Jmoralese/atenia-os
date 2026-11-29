@@ -122,9 +122,9 @@ expect_stdout = '^\{"call":2,"name":"read","outcome":"tool_error","result":\{"er
 
 [[step]]
 name = "fs writes, creates and deletes only the paths it names, and reports them"
-run = '''grep -E '"call":(3|4|5|6|9|10),' /run/tools-vm/a.out | sed 's/"visited":[0-9]*,//'
+run = '''grep -E '"call":(3|4|5|6|9|10),' /run/tools-vm/a.out | sed 's/,"visited":[0-9]*//'
 cat /home/tester/src/app/notes.txt; echo; ls -A /home/tester/src/app | paste -sd' ' '''
-expect_stdout = '^\{"call":3,"name":"write","outcome":"ok","result":\{"bytes":7,"changed":\[\{"change":"written","path":"/home/tester/src/app/notes\.txt"\}\],"ok":true,"path":"/home/tester/src/app/notes\.txt"\}\}\n\{"call":4,"name":"create","outcome":"ok","result":\{"bytes":3,"changed":\[\{"change":"created","path":"/home/tester/src/app/new\.txt"\}\],"ok":true,"path":"/home/tester/src/app/new\.txt","type":"file"\}\}\n\{"call":5,"name":"create","outcome":"ok","result":\{"changed":\[\{"change":"created","path":"/home/tester/src/app/sub"\}\],"ok":true,"path":"/home/tester/src/app/sub","type":"directory"\}\}\n\{"call":6,"name":"move","outcome":"tool_error","result":\{"errno":"EXDEV","error":"cross_directory_refused","ok":false\}\}\n\{"call":9,"name":"search","outcome":"ok","result":\{"matches":\[\{"line":1,"path":"/home/tester/src/app/notes\.txt","snippet":"changed","type":"file"\}\],"ok":true,"path":"/home/tester/src/app","skipped":\{"mounts":0,"not_utf8":0,"symlinks":1,"unreadable":0\},"truncated":false,"truncated_by":null\}\}\n\{"call":10,"name":"delete","outcome":"ok","result":\{"changed":\[\{"change":"removed","path":"/home/tester/src/app/sub"\}\],"ok":true,"path":"/home/tester/src/app/sub","removed_below":0,"type":"directory"\}\}\nchanged\ndata\.txt hl\.txt link new\.txt notes\.txt$'
+expect_stdout = '^\{"call":3,"name":"write","outcome":"ok","result":\{"bytes":7,"changed":\[\{"change":"written","path":"/home/tester/src/app/notes\.txt"\}\],"ok":true,"path":"/home/tester/src/app/notes\.txt"\}\}\n\{"call":4,"name":"create","outcome":"ok","result":\{"bytes":3,"changed":\[\{"change":"created","path":"/home/tester/src/app/new\.txt"\}\],"ok":true,"path":"/home/tester/src/app/new\.txt","type":"file"\}\}\n\{"call":5,"name":"create","outcome":"ok","result":\{"changed":\[\{"change":"created","path":"/home/tester/src/app/sub"\}\],"ok":true,"path":"/home/tester/src/app/sub","type":"directory"\}\}\n\{"call":6,"name":"move","outcome":"tool_error","result":\{"errno":"EXDEV","error":"cross_directory_refused","ok":false\}\}\n\{"call":9,"name":"search","outcome":"ok","result":\{"matches":\[\{"line":1,"path":"/home/tester/src/app/notes\.txt","snippet":"changed","type":"file"\}\],"ok":true,"path":"/home/tester/src/app","skipped":\{"mounts":0,"not_utf8":0,"symlinks":1,"unreadable":0\},"truncated":false,"truncated_by":null\}\}\n\{"call":10,"name":"delete","outcome":"ok","result":\{"changed":\[\{"change":"removed","path":"/home/tester/src/app/sub"\}\],"ok":true,"path":"/home/tester/src/app/sub","removed_below":0,"type":"directory"\}\}\nchanged\ndata\.txt hl\.txt link notes\.txt renamed\.txt$'
 
 # Issue #167: in a tool sandbox Landlock refuses to move an entry into
 # another directory (call 6 above), because the tools unit's own domain
@@ -142,12 +142,13 @@ expect_stdout = '^\{"call":11,"name":"delete_permanently","verdict":"needs_decis
 # What sys reports depends on the machine; the step checks the facts the
 # sandbox fixes: Arch Linux, some CPUs and memory, and the project's
 # contents (data.txt and hl.txt are one file with two names, counted under
-# each; the link counts as "other": 4 + 4 + 7 bytes).
+# each, and new.txt is still there; the link counts as "other": 4 + 4 + 7
+# + 3 bytes).
 [[step]]
 name = "sys reports the system and the disk use of the project from inside its sandbox"
 run = '''grep '"call":12,' /run/tools-vm/a.out | grep -oE '"outcome":"[a-z_]+"|"cpus":\{"logical":[1-9]|"memory":\{"available_bytes":[1-9]|"id":"[a-z]+"' | paste -sd' '
 grep '"call":13,' /run/tools-vm/a.out | grep -oE '"outcome":"[a-z_]+"|"(apparent_bytes|directories|files|other)":[0-9]+' | paste -sd' ' '''
-expect_stdout = '^"outcome":"ok" "cpus":\{"logical":[1-9] "memory":\{"available_bytes":[1-9] "id":"arch"\n"outcome":"ok" "apparent_bytes":15 "directories":0 "files":3 "other":1$'
+expect_stdout = '^"outcome":"ok" "cpus":\{"logical":[1-9] "memory":\{"available_bytes":[1-9] "id":"arch"\n"outcome":"ok" "apparent_bytes":18 "directories":0 "files":4 "other":1$'
 
 [[step]]
 name = "web fetches the page over HTTPS through the egress proxy"
