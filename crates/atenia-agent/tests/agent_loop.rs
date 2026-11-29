@@ -229,10 +229,13 @@ async fn the_step_budget_stops_the_loop_before_the_next_call() {
     assert_eq!(ending.outcome.exit_status(), 36);
     assert!(ending.finished);
     assert_eq!(fake.calls().len(), 2, "no call after the budget is used up");
+    // A model call needs no step (ADR-0005 rule 4): after the second call
+    // the model may still answer, and the tool call it asks for instead is
+    // the one that is not made.
     assert_eq!(
         fake.requests().len(),
-        2,
-        "no model call after the budget is used up"
+        3,
+        "one model call after the last step, and no tool call after it"
     );
     let (outcome, surface) = fake.finished().unwrap();
     assert_eq!(outcome, FinishOutcome::Failed(Code::StepsExhausted));

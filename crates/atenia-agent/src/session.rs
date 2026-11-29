@@ -16,7 +16,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
 
-use atenia_proto::capability::Capability;
+use atenia_proto::capability::{Capability, Money};
 use atenia_proto::catalog::{Code, Error};
 use atenia_proto::decision::DecisionState;
 use atenia_proto::document::{Document, MAX_DOCUMENT_BYTES};
@@ -133,9 +133,41 @@ pub struct ModelReply {
     /// The tool calls, in order.
     pub tool_calls: Vec<RawToolCall>,
     /// Every `usage` event, summed.
-    pub usage: CallUsage,
+    pub usage: ReplyUsage,
     /// The last event.
     pub end: End,
+}
+
+/// What the `usage` events of one model call reported, summed.
+///
+/// Unlike [`CallUsage`], it keeps one sum per currency: costs in two
+/// currencies cannot be added, and dropping either would lose a cost the
+/// budget must see ([`crate::budget`] counts a cost in a currency other
+/// than the budget's as the whole money budget).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ReplyUsage {
+    /// Input tokens, saturating.
+    pub input_tokens: u64,
+    /// Output tokens, saturating.
+    pub output_tokens: u64,
+    /// The estimated costs, one saturating sum per currency, in the order
+    /// the currencies first appear. Empty when no event reported a cost, as
+    /// for local calls.
+    pub costs: Vec<Money>,
+}
+
+impl ReplyUsage {
+    /// Adds one `usage` event.
+    pub fn add(&mut self, usage: CallUsage) {
+        self.input_tokens = self.input_tokens.saturating_add(usage.input_tokens);
+        self.output_tokens = self.output_tokens.saturating_add(usage.output_tokens);
+        if let Some(cost) = usage.estimated_cost {
+            match self.costs.iter_mut().find(|c| c.currency == cost.currency) {
+                Some(sum) => sum.micros = sum.micros.saturating_add(cost.micros),
+                None => self.costs.push(cost),
+            }
+        }
+    }
 }
 
 /// Reads lines of at most [`MAX_LINE_BYTES`] and at most `total` bytes in
@@ -174,11 +206,7 @@ pub async fn read_reply<R: AsyncRead + Unpin>(reader: R) -> Result<ModelReply, S
     let mut reply = ModelReply {
         text: String::new(),
         tool_calls: Vec::new(),
-        usage: CallUsage {
-            input_tokens: 0,
-            output_tokens: 0,
-            estimated_cost: None,
-        },
+        usage: ReplyUsage::default(),
         end: End::Error(Code::ProviderError),
     };
     let mut line = 0;
@@ -212,25 +240,7 @@ pub async fn read_reply<R: AsyncRead + Unpin>(reader: R) -> Result<ModelReply, S
                     arguments,
                 });
             }
-            ModelEvent::Usage { usage } => {
-                reply.usage.input_tokens =
-                    reply.usage.input_tokens.saturating_add(usage.input_tokens);
-                reply.usage.output_tokens = reply
-                    .usage
-                    .output_tokens
-                    .saturating_add(usage.output_tokens);
-                if let Some(cost) = usage.estimated_cost {
-                    reply.usage.estimated_cost = Some(match reply.usage.estimated_cost.take() {
-                        Some(mut sum) if sum.currency == cost.currency => {
-                            sum.micros = sum.micros.saturating_add(cost.micros);
-                            sum
-                        }
-                        // Two currencies in one call cannot be summed; the
-                        // tracker counts a foreign one as the whole budget.
-                        Some(_) | None => cost,
-                    });
-                }
-            }
+            ModelEvent::Usage { usage } => reply.usage.add(usage),
             ModelEvent::Done { stop_reason } => {
                 reply.end = End::Done(stop_reason);
                 return Ok(reply);
@@ -510,6 +520,43 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(r.end, End::Error(Code::BudgetExhausted));
+    }
+
+    #[tokio::test]
+    async fn costs_are_summed_per_currency_and_none_is_dropped() {
+        let cost = |micros: u64, currency: &str| {
+            format!(
+                "{{\"type\":\"usage\",\"usage\":{{\"input_tokens\":1,\"output_tokens\":1,\
+                 \"estimated_cost\":{{\"micros\":{micros},\"currency\":\"{currency}\"}}}}}}\n"
+            )
+        };
+        let s = [
+            cost(2, "EUR"),
+            cost(3, "USD"),
+            cost(4, "EUR"),
+            cost(u64::MAX, "USD"),
+            "{\"type\":\"done\",\"stop_reason\":\"end_turn\"}\n".to_owned(),
+        ]
+        .concat();
+        let r = reply(&s).await.unwrap();
+        let costs: Vec<(u64, &str)> = r
+            .usage
+            .costs
+            .iter()
+            .map(|c| (c.micros, c.currency.as_str()))
+            .collect();
+        assert_eq!(costs, [(6, "EUR"), (u64::MAX, "USD")]);
+        assert_eq!((r.usage.input_tokens, r.usage.output_tokens), (4, 4));
+        // A local call reports no cost.
+        let r = reply(concat!(
+            r#"{"type":"usage","usage":{"input_tokens":1,"output_tokens":1}}"#,
+            "\n",
+            r#"{"type":"done","stop_reason":"end_turn"}"#,
+            "\n",
+        ))
+        .await
+        .unwrap();
+        assert_eq!(r.usage.costs, []);
     }
 
     #[tokio::test]

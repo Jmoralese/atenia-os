@@ -57,12 +57,16 @@ async fn an_exhausted_budget_exits_with_its_catalog_number() {
     let mut info = task_info();
     info.budget.as_mut().unwrap().steps = 1;
     let fake = FakeTaskd::new(info);
-    fake.model(ModelStep::Mock(mock_call("c1", "read", &json!({}), 5)));
+    // The second answer comes after the last step (a model call needs
+    // none); its tool call is the one the budget stops.
+    fake.model(ModelStep::Mock(mock_call("c1", "read", &json!({}), 5)))
+        .model(ModelStep::Mock(mock_call("c2", "read", &json!({}), 5)));
     let (child, _server) = start(&fake).await;
     assert_eq!(
         status(child).await,
         Some(i32::from(Code::StepsExhausted.number()))
     );
+    assert_eq!(fake.calls().len(), 1);
     assert_eq!(
         fake.finished().unwrap().0,
         FinishOutcome::Failed(Code::StepsExhausted)

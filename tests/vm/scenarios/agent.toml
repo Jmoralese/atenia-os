@@ -153,9 +153,9 @@ expect_stdout = "^inactive$"
 timeout_s = 60
 
 [[step]]
-name = "a task whose model keeps calling tools stops at its step budget: two calls made, exit status 36, budget_exhausted"
+name = "a task whose model keeps calling tools stops at its step budget: two tool calls made, a third model call after the last step whose tool call is not made, exit status 36, budget_exhausted"
 run = "as-tester atenia-agent-drive /usr/lib/atenia/test/atenia-agent-drive run /usr/share/atenia/test/agent/agent-b.json >/run/agent-vm/b.jsonl; echo \"rc=$?\"; grep -c '\"step\":\"tool_call\"' /run/agent-vm/b.jsonl; grep -o '\"outcome\":\"[a-z_]*\"\\|\"status\":[0-9]*\\|\"state\":\"[a-z_]*\"\\|\"count\":[0-9]*' /run/agent-vm/b.jsonl"
-expect_stdout = '^rc=0\n2\n"outcome":"steps_exhausted"\n"status":36\n"state":"budget_exhausted"\n"count":2$'
+expect_stdout = '^rc=0\n2\n"outcome":"steps_exhausted"\n"status":36\n"state":"budget_exhausted"\n"count":3$'
 timeout_s = 180
 
 # The trace of a task that ran out of budget is retrievable too: the packaged

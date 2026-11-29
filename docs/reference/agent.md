@@ -72,12 +72,22 @@ that were not answered yet.
 The agent counts the budget itself, before every model call and before every
 tool call, so that it stops by itself instead of running into refusals:
 
-| Dimension | Counted from | Ends the task with |
-|---|---|---|
-| Steps | every tool call it asks for, also refused ones | `steps_exhausted` |
-| Tokens | the usage each model call reports | `tokens_exhausted` |
-| Money | the cost each model call reports; a cost in another currency counts as the whole budget | `money_exhausted` |
-| Wall time | earlier active periods plus its own, decision waits left out; a model call is cut when the time runs out | `wall_time_exceeded` |
+| Dimension | Counted from | Stops | Ends the task with |
+|---|---|---|---|
+| Steps | every tool call it asks for, also refused ones | tool calls | `steps_exhausted` |
+| Tokens | the usage each model call reports | model and tool calls | `tokens_exhausted` |
+| Money | the costs each model call reports, one per currency; a cost in another currency counts as the whole budget | model and tool calls, once some cost was reported | `money_exhausted` |
+| Wall time | earlier active periods plus its own, decision waits left out; a model call is cut when the time runs out | model and tool calls | `wall_time_exceeded` |
+
+A model call uses no step, as in capd's own check (ADR-0005 rule 4), so after
+the last tool call the grant allows, the model still gets the call in which it
+can give its final answer; a tool call it asks for instead ends the task with
+`steps_exhausted`. A tool call is stopped by every dimension, because its
+result is only of use to a later model call. Local model calls report no cost
+and capd checks money for remote calls only, so a grant without money runs on
+the local model. Once the reported costs reach the money budget, the agent
+stops: it cannot tell whether the router would send the next call to the local
+model, and capd would refuse a remote one.
 
 Each model call asks for at most 4096 output tokens and never more than the
 budget has left. capd and the router keep their own counts and refuse calls

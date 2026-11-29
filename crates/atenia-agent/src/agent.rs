@@ -9,8 +9,10 @@
 //! ```
 //!
 //! Before every model call and every tool call the agent checks its own
-//! count of the budget ([`crate::budget`]) and stops with the dimension that
-//! ran out. Every model call and every tool call adds a `note` to the trace
+//! count of the budget ([`crate::budget`]) for the dimensions that call
+//! needs, and stops with the one that ran out: a model call needs no step,
+//! so the last allowed tool call is still followed by the model call that
+//! can give the final answer (ADR-0005 rule 4). Every model call and every tool call adds a `note` to the trace
 //! (`TaskRuntime1.Note`, source `agent`); taskd records the calls
 //! themselves, their checks and results (threat model C63, AG-4).
 //!
@@ -44,7 +46,7 @@ use atenia_proto::task::TaskClass;
 use serde_json::Value;
 use tokio::time::Instant;
 
-use crate::budget::Tracker;
+use crate::budget::{Next, Tracker};
 use crate::context::{self, message, text};
 use crate::protocol::{FinishOutcome, TaskInfo, ToolReply};
 use crate::session::{End, ModelReply, RawToolCall, Session, SessionError};
@@ -250,7 +252,7 @@ impl Agent<'_> {
             .session
             .context()
             .await
-            .map_err(|e| self.bus_stop(&e))?;
+            .map_err(|e| self.bus_stop(&e, Next::Tool))?;
         if stored.is_empty() {
             self.fresh_context(info);
             return Ok(Pending::default());
@@ -288,8 +290,9 @@ impl Agent<'_> {
         Ok(pending)
     }
 
-    /// The stop for a call to taskd that failed.
-    fn bus_stop(&self, e: &SessionError) -> Stop {
+    /// The stop for a call to taskd that failed; `next` is the kind of call
+    /// it was part of, which decides the dimension a budget refusal names.
+    fn bus_stop(&self, e: &SessionError, next: Next) -> Stop {
         if e.is_disconnect() {
             tracing::warn!("taskd closed the connection");
             return Stop::Quiet(Code::TaskdStopped);
@@ -297,7 +300,7 @@ impl Agent<'_> {
         match e {
             SessionError::Bus(b) => match b.code() {
                 Some(Code::BudgetExhausted) => {
-                    Stop::failed(self.exhausted_or(Code::BudgetExhausted))
+                    Stop::failed(self.exhausted_or(next, Code::BudgetExhausted))
                 }
                 Some(
                     c @ (Code::Expired | Code::Revoked | Code::PolicyDenied | Code::Unavailable),
@@ -314,9 +317,11 @@ impl Agent<'_> {
         }
     }
 
-    /// The dimension the tracker sees exhausted, or `fallback`.
-    fn exhausted_or(&self, fallback: Code) -> Code {
-        self.tracker.exhausted(Instant::now()).unwrap_or(fallback)
+    /// The dimension the tracker sees exhausted for `next`, or `fallback`.
+    fn exhausted_or(&self, next: Next, fallback: Code) -> Code {
+        self.tracker
+            .exhausted_before(next, Instant::now())
+            .unwrap_or(fallback)
     }
 
     /// Adds a `note` to the trace. A note that taskd does not take is
@@ -338,7 +343,7 @@ impl Agent<'_> {
                 self.messages.push(message(Role::User, results));
             }
             pending = Pending::default();
-            if let Some(code) = self.tracker.exhausted(Instant::now()) {
+            if let Some(code) = self.tracker.exhausted_before(Next::Model, Instant::now()) {
                 self.note(format!("budget: {code}")).await;
                 return Err(Stop::failed(code));
             }
@@ -355,7 +360,7 @@ impl Agent<'_> {
                     self.unusable(why, None).await?;
                     continue;
                 }
-                Err(e) => return Err(self.bus_stop(&e)),
+                Err(e) => return Err(self.bus_stop(&e, Next::Model)),
             };
             self.tracker.record_model(&reply.usage);
             match reply.end {
@@ -425,7 +430,7 @@ impl Agent<'_> {
             | Code::StepsExhausted
             | Code::TokensExhausted
             | Code::MoneyExhausted => {
-                let code = self.exhausted_or(code);
+                let code = self.exhausted_or(Next::Model, code);
                 self.note(format!("model call {}: budget: {code}", self.step))
                     .await;
                 Err(Stop::failed(code))
@@ -568,7 +573,7 @@ impl Agent<'_> {
     async fn execute(&mut self, calls: &[Call]) -> Result<Vec<ContentBlock>, Stop> {
         let mut blocks = Vec::with_capacity(calls.len());
         for call in calls {
-            if let Some(code) = self.tracker.exhausted(Instant::now()) {
+            if let Some(code) = self.tracker.exhausted_before(Next::Tool, Instant::now()) {
                 self.note(format!("budget: {code}")).await;
                 return Err(Stop::failed(code));
             }
@@ -610,7 +615,7 @@ impl Agent<'_> {
                     "tool_error",
                 ),
                 ToolReply::Denied(Code::BudgetExhausted) => {
-                    let code = self.exhausted_or(Code::StepsExhausted);
+                    let code = self.exhausted_or(Next::Tool, Code::StepsExhausted);
                     self.note(format!("tool call {what}: budget: {code}")).await;
                     return Err(Stop::failed(code));
                 }
@@ -659,7 +664,7 @@ impl Agent<'_> {
             {
                 Ok(ToolReply::Denied(e.code().unwrap_or(Code::InvalidArgument)))
             }
-            Err(e) => Err(self.bus_stop(&e)),
+            Err(e) => Err(self.bus_stop(&e, Next::Tool)),
         }
     }
 
@@ -678,7 +683,7 @@ impl Agent<'_> {
         self.tracker.exclude(started.elapsed());
         let state = reply
             .ok_or(Stop::failed(Code::DecisionExpired))?
-            .map_err(|e| self.bus_stop(&e))?;
+            .map_err(|e| self.bus_stop(&e, Next::Tool))?;
         match state {
             DecisionState::Approved | DecisionState::Denied => Ok(state),
             DecisionState::Expired | DecisionState::Pending => {

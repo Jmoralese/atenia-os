@@ -11,12 +11,32 @@
 //! * **steps**: every tool call the agent asks taskd for counts, also those
 //!   capd denies or that wait for a decision (capd debits allowed calls
 //!   only);
-//! * **tokens and money**: what each model call's `usage` event reports; a
+//! * **tokens and money**: what each model call's `usage` events report; a
 //!   cost in a currency other than the budget's counts as the whole money
 //!   budget, because it cannot be compared (fail closed);
 //! * **wall time**: what `Hello` reports for earlier active periods,
 //!   rounded up to whole seconds, plus this process's own active time; a
 //!   wait for a decision is not active (ADR-0004).
+//!
+//! **Which dimensions stop which call.** ADR-0005 rule 4 checks "the
+//! dimension the call consumes", and the agent follows it:
+//!
+//! * a **model call** ([`Next::Model`]) consumes tokens, money and time,
+//!   never a step: capd allows it with every step spent (`Target::Model`
+//!   checks tokens, and money for remote calls). So a task whose grant has
+//!   exactly the tool calls it needs still gets the model call that gives
+//!   the final answer;
+//! * a **tool call** ([`Next::Tool`]) consumes a step and time, and its
+//!   result is only of use to a later model call. So it is stopped by every
+//!   dimension: with no tokens or money left, no model call could read it.
+//!
+//! **Money** only counts once a cost has been reported. Local calls report
+//! none (`CallUsage::estimated_cost`) and capd checks money for remote calls
+//! only, so a grant with no money still runs on the local model. Once
+//! reported costs reach the budget, a remote provider is in use and capd
+//! would refuse the next remote call; the agent cannot see whether the
+//! router would send the next call to the local model instead, so it stops
+//! (fail closed).
 //!
 //! Memory, CPU and processes are the kernel's (the slice's limits, C07) and
 //! are not counted here.
@@ -25,14 +45,27 @@ use std::time::Duration;
 
 use atenia_proto::capability::{Budget, Usage};
 use atenia_proto::catalog::Code;
-use atenia_proto::routing::CallUsage;
 use tokio::time::Instant;
+
+use crate::session::ReplyUsage;
+
+/// The call the agent is about to make, for [`Tracker::exhausted_before`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Next {
+    /// A model call: tokens, money (once spent) and wall time.
+    Model,
+    /// A tool call: steps, then everything a model call needs.
+    Tool,
+}
 
 /// The budget and what the task has used of it.
 #[derive(Debug, Clone)]
 pub struct Tracker {
     budget: Budget,
     used: Usage,
+    /// Whether some model call reported a cost, in this period or (money
+    /// used) in an earlier one.
+    spent: bool,
     started: Instant,
 }
 
@@ -42,6 +75,7 @@ impl Tracker {
     #[must_use]
     pub const fn new(budget: Budget, before: Usage, started: Instant) -> Self {
         Self {
+            spent: before.money_micros > 0,
             budget,
             used: before,
             started,
@@ -68,11 +102,34 @@ impl Tracker {
         }
     }
 
-    /// The first dimension used up at `now`, as the catalog code the task
-    /// ends with (`Budget::exhausted`: steps, tokens, money, wall time).
+    /// The first dimension a tool call needs that is used up at `now`
+    /// (steps, tokens, money, wall time): the same as
+    /// `exhausted_before(Next::Tool, now)`.
     #[must_use]
     pub fn exhausted(&self, now: Instant) -> Option<Code> {
-        self.budget.exhausted(&self.usage(now))
+        self.exhausted_before(Next::Tool, now)
+    }
+
+    /// The first dimension that `next` needs and that is used up at `now`,
+    /// as the catalog code the task ends with. The order is
+    /// `Budget::exhausted`'s: steps, tokens, money, wall time.
+    #[must_use]
+    pub fn exhausted_before(&self, next: Next, now: Instant) -> Option<Code> {
+        let used = self.usage(now);
+        let budget = &self.budget;
+        if next == Next::Tool && used.steps >= budget.steps {
+            Some(Code::StepsExhausted)
+        } else if used.input_tokens >= budget.input_tokens
+            || used.output_tokens >= budget.output_tokens
+        {
+            Some(Code::TokensExhausted)
+        } else if self.spent && used.money_micros >= budget.money.micros {
+            Some(Code::MoneyExhausted)
+        } else if used.wall_seconds >= budget.wall_seconds {
+            Some(Code::WallTimeExceeded)
+        } else {
+            None
+        }
     }
 
     /// Leaves `waited` out of the wall time: a wait for the person's
@@ -86,17 +143,20 @@ impl Tracker {
         self.used.steps = self.used.steps.saturating_add(1);
     }
 
-    /// Counts what one model call reported.
-    pub fn record_model(&mut self, usage: &CallUsage) {
+    /// Counts what one model call reported: its tokens, and each of its
+    /// costs, a cost in another currency than the budget's as the whole
+    /// money budget.
+    pub fn record_model(&mut self, usage: &ReplyUsage) {
         self.used.input_tokens = self.used.input_tokens.saturating_add(usage.input_tokens);
         self.used.output_tokens = self.used.output_tokens.saturating_add(usage.output_tokens);
-        if let Some(cost) = &usage.estimated_cost {
+        for cost in &usage.costs {
             let micros = if cost.currency == self.budget.money.currency {
                 cost.micros
             } else {
                 self.budget.money.micros
             };
             self.used.money_micros = self.used.money_micros.saturating_add(micros);
+            self.spent = true;
         }
     }
 
@@ -129,10 +189,10 @@ mod tests {
 
     use atenia_proto::capability::{Budget, Currency, Money, Usage};
     use atenia_proto::catalog::Code;
-    use atenia_proto::routing::CallUsage;
     use tokio::time::Instant;
 
-    use super::Tracker;
+    use super::{Next, Tracker};
+    use crate::session::ReplyUsage;
 
     fn budget() -> Budget {
         Budget {
@@ -150,6 +210,21 @@ mod tests {
         }
     }
 
+    fn cost(micros: u64, currency: &str) -> Money {
+        Money {
+            micros,
+            currency: Currency::parse(currency).unwrap(),
+        }
+    }
+
+    fn model(input_tokens: u64, output_tokens: u64, costs: Vec<Money>) -> ReplyUsage {
+        ReplyUsage {
+            input_tokens,
+            output_tokens,
+            costs,
+        }
+    }
+
     #[test]
     fn each_dimension_runs_out() {
         let t0 = Instant::now();
@@ -160,22 +235,11 @@ mod tests {
         assert_eq!(t.exhausted(t0), Some(Code::StepsExhausted));
 
         let mut t = Tracker::new(budget(), Usage::default(), t0);
-        t.record_model(&CallUsage {
-            input_tokens: 10,
-            output_tokens: 50,
-            estimated_cost: None,
-        });
+        t.record_model(&model(10, 50, Vec::new()));
         assert_eq!(t.exhausted(t0), Some(Code::TokensExhausted));
 
         let mut t = Tracker::new(budget(), Usage::default(), t0);
-        t.record_model(&CallUsage {
-            input_tokens: 1,
-            output_tokens: 1,
-            estimated_cost: Some(Money {
-                micros: 1000,
-                currency: Currency::parse("EUR").unwrap(),
-            }),
-        });
+        t.record_model(&model(1, 1, vec![cost(1000, "EUR")]));
         assert_eq!(t.exhausted(t0), Some(Code::MoneyExhausted));
 
         let t = Tracker::new(budget(), Usage::default(), t0);
@@ -185,6 +249,64 @@ mod tests {
         );
         assert_eq!(t.exhausted(t0 + Duration::from_millis(59_999)), None);
         assert_eq!(t.exhausted(t0 + Duration::from_millis(1)), None);
+    }
+
+    #[test]
+    fn a_model_call_does_not_need_a_step() {
+        let t0 = Instant::now();
+        let mut t = Tracker::new(budget(), Usage::default(), t0);
+        t.record_step();
+        t.record_step();
+        assert_eq!(
+            t.exhausted_before(Next::Tool, t0),
+            Some(Code::StepsExhausted)
+        );
+        assert_eq!(t.exhausted_before(Next::Model, t0), None);
+        // Every other dimension stops a model call too.
+        t.record_model(&model(100, 0, Vec::new()));
+        assert_eq!(
+            t.exhausted_before(Next::Model, t0),
+            Some(Code::TokensExhausted)
+        );
+        let t = Tracker::new(budget(), Usage::default(), t0);
+        assert_eq!(
+            t.exhausted_before(Next::Model, t0 + Duration::from_secs(60)),
+            Some(Code::WallTimeExceeded)
+        );
+    }
+
+    #[test]
+    fn money_counts_once_a_cost_is_reported() {
+        let t0 = Instant::now();
+        let none = Budget {
+            money: cost(0, "EUR"),
+            ..budget()
+        };
+        // No money and only local calls (no cost): nothing runs out.
+        let mut t = Tracker::new(none.clone(), Usage::default(), t0);
+        t.record_model(&model(1, 1, Vec::new()));
+        assert_eq!(t.exhausted_before(Next::Model, t0), None);
+        assert_eq!(t.exhausted_before(Next::Tool, t0), None);
+        // A reported cost, even of zero, shows a remote provider in use.
+        t.record_model(&model(1, 1, vec![cost(0, "EUR")]));
+        assert_eq!(
+            t.exhausted_before(Next::Model, t0),
+            Some(Code::MoneyExhausted)
+        );
+        // Money spent in an earlier period counts as reported.
+        let before = Usage {
+            money_micros: 1000,
+            ..Usage::default()
+        };
+        let t = Tracker::new(budget(), before, t0);
+        assert_eq!(
+            t.exhausted_before(Next::Model, t0),
+            Some(Code::MoneyExhausted)
+        );
+        // Below the budget, a cost does not stop anything.
+        let mut t = Tracker::new(budget(), Usage::default(), t0);
+        t.record_model(&model(1, 1, vec![cost(999, "EUR")]));
+        assert_eq!(t.exhausted_before(Next::Model, t0), None);
     }
 
     #[test]
@@ -206,16 +328,15 @@ mod tests {
         t.exclude(Duration::from_secs(30));
         assert_eq!(t.exhausted(t0 + Duration::from_secs(30)), None);
 
-        let mut t = Tracker::new(budget(), Usage::default(), t0);
-        t.record_model(&CallUsage {
-            input_tokens: 0,
-            output_tokens: 0,
-            estimated_cost: Some(Money {
-                micros: 1,
-                currency: Currency::parse("USD").unwrap(),
-            }),
-        });
-        assert_eq!(t.exhausted(t0), Some(Code::MoneyExhausted));
+        for costs in [
+            vec![cost(1, "USD")],
+            vec![cost(1, "USD"), cost(1, "EUR")],
+            vec![cost(1, "EUR"), cost(1, "USD")],
+        ] {
+            let mut t = Tracker::new(budget(), Usage::default(), t0);
+            t.record_model(&model(0, 0, costs.clone()));
+            assert_eq!(t.exhausted(t0), Some(Code::MoneyExhausted), "{costs:?}");
+        }
     }
 
     #[test]
@@ -224,11 +345,7 @@ mod tests {
         let mut t = Tracker::new(budget(), Usage::default(), t0);
         assert_eq!(t.max_output_tokens(4096), 50);
         assert_eq!(t.max_output_tokens(8), 8);
-        t.record_model(&CallUsage {
-            input_tokens: 0,
-            output_tokens: 49,
-            estimated_cost: None,
-        });
+        t.record_model(&model(0, 49, Vec::new()));
         assert_eq!(t.max_output_tokens(4096), 1);
     }
 }

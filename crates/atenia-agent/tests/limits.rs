@@ -9,8 +9,8 @@ use std::time::Duration;
 use atenia_agent::budget::Tracker;
 use atenia_agent::protocol::{TaskInfo, budget_from_dict, usage_from_dict};
 use atenia_agent::session::{
-    End, MAX_CONTEXT_BYTES, MAX_LINE_BYTES, MAX_STREAM_BYTES, MAX_TOOL_CALLS, StreamError,
-    read_context, read_reply,
+    End, MAX_CONTEXT_BYTES, MAX_LINE_BYTES, MAX_STREAM_BYTES, MAX_TOOL_CALLS, ReplyUsage,
+    StreamError, read_context, read_reply,
 };
 use atenia_agent::tools::{MAX_TOOLS, Toolbox, parse_offered};
 use atenia_proto::capability::{Budget, Currency, Money, Usage};
@@ -18,7 +18,6 @@ use atenia_proto::catalog::Code;
 use atenia_proto::dbus::Dict;
 use atenia_proto::dbus::tasks::budget_to_wire;
 use atenia_proto::model::{StopReason, is_tool_name};
-use atenia_proto::routing::CallUsage;
 use serde_json::json;
 use tokio::time::Instant;
 
@@ -150,7 +149,7 @@ async fn a_foreign_cost_is_not_lost_when_a_cost_in_the_budget_currency_follows()
             t.exhausted(t0),
             Some(Code::MoneyExhausted),
             "costs in {first} then {second}: {:?}",
-            r.usage.estimated_cost
+            r.usage.costs
         );
     }
 }
@@ -314,13 +313,13 @@ fn counts_saturate_instead_of_wrapping() {
     assert_eq!(t.exhausted(t0), Some(Code::StepsExhausted));
 
     let mut t = Tracker::new(b, Usage::default(), t0);
-    let huge = CallUsage {
+    let huge = ReplyUsage {
         input_tokens: u64::MAX,
         output_tokens: u64::MAX,
-        estimated_cost: Some(Money {
+        costs: vec![Money {
             micros: u64::MAX,
             currency: Currency::parse("EUR").unwrap(),
-        }),
+        }],
     };
     t.record_model(&huge);
     t.record_model(&huge);
