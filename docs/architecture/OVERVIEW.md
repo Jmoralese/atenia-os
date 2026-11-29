@@ -179,9 +179,13 @@ test that will attack it, lives in
   structured fields, written by capd's own unit.
 - **Secrets**: provider keys encrypted with systemd credentials, never logged;
   routerd, which holds them decrypted, is not dumpable and leaves no core dumps.
-- **Forgetting** (ADR-0015): AtenIA's own data and state are outside home
-  snapshots, and memd overwrites what it forgets in its database, its indexes
-  and its write-ahead log before `Forget` returns. `Forget` reaches memd's store
+- **Forgetting** (ADR-0015): on btrfs installs, where the installer and
+  `atenia-ctl` create AtenIA's own data and state directories as nested
+  subvolumes, they are outside home snapshots; elsewhere memd and taskd log a
+  warning at start. memd overwrites what it forgets in its database, its
+  indexes and its write-ahead log before `Forget` returns; blocks the file
+  system frees (btrfs copy-on-write, on any medium) stay on the device, and
+  only full-disk encryption protects them (threat model R19). `Forget` reaches memd's store
   only: the context and trace of a task that remembered or retrieved the fact
   keep it until the task is deleted, and deleted tasks are not yet scrubbed
   from taskd's database (threat model R32, gap G4).

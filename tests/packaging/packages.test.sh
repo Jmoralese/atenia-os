@@ -76,7 +76,7 @@ done
 for file in atenia.db atenia.db.sig atenia.files atenia.files.sig; do
     [[ -f "${REPO}/${file}" && ! -L "${REPO}/${file}" ]] || fail "${file} is missing or a link"
 done
-assert_eq "atenia-agent atenia-agent-testkit atenia-capd atenia-common atenia-keyring atenia-llama-server atenia-llama-server-vulkan atenia-llm atenia-session atenia-taskd atenia-taskd-testkit atenia-toolhost atenia-toolhost-testkit" \
+assert_eq "atenia-agent atenia-agent-testkit atenia-capd atenia-common atenia-keyring atenia-llama-server atenia-llama-server-vulkan atenia-llm atenia-memd atenia-memd-testkit atenia-session atenia-taskd atenia-taskd-testkit atenia-toolhost atenia-toolhost-testkit" \
     "$(bsdtar -tf "${REPO}/atenia.db" | sed -n 's|-[^-]*-[^-]*/desc$||p' | sort | paste -sd' ')" \
     "packages in the database"
 
@@ -100,7 +100,7 @@ assert_eq 0 "${RUN_STATUS}" "pacman -Sy (${RUN_OUT} ${RUN_ERR})"
 # Only [atenia] is configured, so dependencies on Arch packages (pacman)
 # cannot resolve; -dd skips that check, not the signature checks.
 pm "${WORK}/good.conf" good -Swdd atenia-capd atenia-common atenia-keyring atenia-llm atenia-llama-server atenia-llama-server-vulkan atenia-session atenia-taskd \
-    atenia-taskd-testkit atenia-toolhost atenia-toolhost-testkit atenia-agent atenia-agent-testkit
+    atenia-taskd-testkit atenia-toolhost atenia-toolhost-testkit atenia-agent atenia-agent-testkit atenia-memd atenia-memd-testkit
 assert_eq 0 "${RUN_STATUS}" "pacman -Sw (${RUN_OUT} ${RUN_ERR})"
 assert_contains "${RUN_OUT}" "checking package integrity" "pacman -Sw"
 
@@ -253,6 +253,24 @@ taskd_testkit_pkg="$(printf '%s\n' "${PACKAGES[@]}" | grep '^atenia-taskd-testki
 assert_eq "usr/lib/atenia/test/atenia-test-agent" \
     "$(bsdtar -tf "${REPO}/${taskd_testkit_pkg}" | grep -vE '^\.(PKGINFO|BUILDINFO|MTREE)$' | grep -v '/$' | sort | paste -sd' ')" \
     "files of ${taskd_testkit_pkg}"
+
+t "atenia-memd ships its binary, its user unit, its activation file, its interface and its reference"
+memd_pkg="$(printf '%s\n' "${PACKAGES[@]}" | grep '^atenia-memd-[0-9]')"
+assert_eq "usr/bin/atenia-memd usr/lib/systemd/user/atenia-memd.service usr/share/dbus-1/interfaces/org.atenia.Memory1.xml usr/share/dbus-1/services/org.atenia.Memory1.service usr/share/doc/atenia/memd.md" \
+    "$(bsdtar -tf "${REPO}/${memd_pkg}" | grep -vE '^\.(PKGINFO|BUILDINFO|MTREE)$' | grep -v '/$' | LC_ALL=C sort | paste -sd' ')" \
+    "files of ${memd_pkg}"
+assert_eq "$(sha256sum <"${REPO_ROOT}/data/systemd/user/atenia-memd.service")" \
+    "$(bsdtar -xOf "${REPO}/${memd_pkg}" usr/lib/systemd/user/atenia-memd.service | sha256sum)" \
+    "atenia-memd.service"
+pkginfo="$(bsdtar -xOf "${REPO}/${memd_pkg}" .PKGINFO)"
+assert_contains "${pkginfo}" "depend = atenia-common" ".PKGINFO of ${memd_pkg}"
+assert_contains "${pkginfo}" "optdepend = atenia-llm: " ".PKGINFO of ${memd_pkg}"
+
+t "atenia-memd-testkit ships only the stand-in embedder and the store scanner, below a test directory"
+memd_testkit_pkg="$(printf '%s\n' "${PACKAGES[@]}" | grep '^atenia-memd-testkit-')"
+assert_eq "usr/lib/atenia/test/atenia-test-embedder usr/lib/atenia/test/atenia-test-memscan" \
+    "$(bsdtar -tf "${REPO}/${memd_testkit_pkg}" | grep -vE '^\.(PKGINFO|BUILDINFO|MTREE)$' | grep -v '/$' | LC_ALL=C sort | paste -sd' ')" \
+    "files of ${memd_testkit_pkg}"
 
 t "atenia-agent ships the agent program outside PATH and its reference, and no unit file"
 agent_pkg="$(printf '%s\n' "${PACKAGES[@]}" | grep '^atenia-agent-[0-9]')"

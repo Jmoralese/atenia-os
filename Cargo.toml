@@ -11,7 +11,10 @@ resolver = "3"
 # crates/atenia-taskd/testkit holds the stand-in agent that the task-units VM
 # scenario uses (T013); it ships only in the atenia-taskd-testkit package,
 # which only the test image installs.
-members = ["crates/*", "crates/atenia-agent/testkit", "crates/atenia-taskd/testkit", "crates/atenia-toolhost/testkit", "tests/vm/harness"]
+# crates/atenia-memd/testkit holds the stand-in embedding server and the store
+# scanner that memd's tests and VM scenario use (T026); it ships only in the
+# atenia-memd-testkit package, which only the test image installs.
+members = ["crates/*", "crates/atenia-agent/testkit", "crates/atenia-memd/testkit", "crates/atenia-taskd/testkit", "crates/atenia-toolhost/testkit", "tests/vm/harness"]
 
 # Metadata every member inherits with `<field>.workspace = true`.
 [workspace.package]
@@ -73,6 +76,11 @@ seccompiler = "0.5.0"
 serde = { version = "1.0.229", default-features = false, features = ["std"] }
 serde_json = { version = "1.0.154", default-features = false, features = ["std"] }
 serde_path_to_error = "0.1.20"
+# The vector index of atenia-memd (ADR-0015 section 8): pinned exactly,
+# because T026's scrub tests prove the delete path of this version only
+# (0.1.9 or later, flat vec0 columns). Its C source is compiled with
+# SQLITE_CORE and links against the SQLite that rusqlite bundles.
+sqlite-vec = "=0.1.9"
 # args_digest (ADR-0005): SHA-256 over the RFC 8785 form of the call.
 sha2 = { version = "0.11.2", default-features = false }
 tempfile = "3.27.0"

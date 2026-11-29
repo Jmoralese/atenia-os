@@ -612,6 +612,27 @@ fn method_options_round_trip_over_the_wire() {
         RememberMetadata::from_dict(over_the_wire(&remember.to_dict().unwrap())).unwrap(),
         remember
     );
+    // A task's write without labels would take the person's (user, private)
+    // default and launder its taint (issue #48): refused. Without a task,
+    // the default stands.
+    let unlabelled = RememberMetadata {
+        labels: None,
+        ..remember.clone()
+    };
+    assert_eq!(
+        RememberMetadata::from_dict(over_the_wire(&unlabelled.to_dict().unwrap()))
+            .unwrap_err()
+            .code(),
+        Some(Code::InvalidArgument)
+    );
+    let persons = RememberMetadata {
+        task_id: None,
+        ..unlabelled
+    };
+    assert_eq!(
+        RememberMetadata::from_dict(over_the_wire(&persons.to_dict().unwrap())).unwrap(),
+        persons
+    );
     for task_id in [Some(task_id()), None] {
         let fact = FactMetadata {
             kind: "preference".into(),

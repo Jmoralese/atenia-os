@@ -127,11 +127,29 @@ lint set that keeps to them needs no new ADR:
 * A lint is silenced only locally, with `#[allow(...)]` or `#[expect(...)]` and a
   comment that says why.
 
-**Unsafe code.** No crate is allowed `unsafe` today. The expected needs have safe
+**Unsafe code.** One module is allowed `unsafe` today (below); no other crate
+or module is. The expected needs have safe
 answers: Landlock through the `landlock` crate, seccomp through `seccompiler`,
 passing a file descriptor to bubblewrap by clearing `FD_CLOEXEC` with a safe
 wrapper (`rustix`) before `exec`. A crate that needs `unsafe` must amend this ADR
 with the reason, and every block carries a `// SAFETY:` comment.
+
+Allowed by amendment:
+
+* **`atenia-memd`, module `vector` only (T026, 2026-11-29).** memd's vector
+  search is the sqlite-vec extension (ADR-0015 §8 pins it at 0.1.9 for its
+  delete path). The `sqlite-vec` crate compiles its C source into the binary
+  against rusqlite's bundled SQLite, but registering it on a connection means
+  calling its C entry point `sqlite3_vec_init` with the connection's raw
+  `sqlite3` handle, and rusqlite has no safe API for that: its own ways in
+  (`load_extension`, auto-extensions) are `unsafe` too, and loading a shared
+  object from disk would add a file memd must trust. The allowance is one
+  `#[allow(unsafe_code)]` on `pub mod vector` (not crate-wide), around one
+  `unsafe` call with its `// SAFETY:` comment: the handle belongs to a
+  connection borrowed for the whole call, the error pointer is one memd owns
+  and frees with `sqlite3_free`, and only `sqlite3_vec_init` is registered
+  (not the NumPy entry point, which reads files). The module's tests check
+  that the registered extension reports the pinned version.
 
 ### Licences of dependencies
 

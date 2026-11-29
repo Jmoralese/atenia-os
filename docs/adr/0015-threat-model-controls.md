@@ -435,6 +435,11 @@ that tasks hold are outside it ("What remains" below).
   virtual-table rule above covers that. A later design that uses a rollback
   journal instead sets `journal_mode` to `DELETE` or `TRUNCATE`, never
   `PERSIST`.
+* **Temporary files** (added with T026, issue #33). memd sets
+  `PRAGMA temp_store = MEMORY` on every connection, so the statement journals
+  and the temporary database of `VACUUM` never reach a file outside memd's
+  directory (`SQLITE_TMPDIR`, `/var/tmp` or `/tmp`), where SQLite would unlink
+  them without overwriting them.
 * memd and taskd check at start whether their directory is inside a snapshotted
   subvolume, and if so they log a warning and the user guide (T040) says that
   forgotten facts may survive in snapshots.

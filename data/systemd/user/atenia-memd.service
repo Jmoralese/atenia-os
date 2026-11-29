@@ -1,0 +1,57 @@
+# atenia-memd: the personal memory of AtenIA OS (T026), in the person's user
+# manager. It owns org.atenia.Memory1 on the session bus. D-Bus activation
+# starts it (/usr/share/dbus-1/services/org.atenia.Memory1.service), so it
+# has no [Install] section of its own. Tasks reach it only through taskd's
+# memory tool (T027).
+#
+# Its store is $XDG_DATA_HOME/atenia/memory/memory.sqlite. On btrfs installs
+# $XDG_DATA_HOME/atenia is a nested subvolume, outside home snapshots
+# (ADR-0015 section 8); memd logs a warning at start when it is not.
+#
+# Embeddings come from the local model over its UNIX socket
+# (/run/atenia-llm/llm.sock, memd.toml); the person must be in the group
+# atenia-llm to reach it. Without them memd runs with keyword search only.
+
+[Unit]
+Description=AtenIA OS personal memory
+Documentation=https://github.com/Jmoralese/atenia-os/blob/main/docs/architecture/dbus/Memory1.md
+
+[Service]
+# READY=1 comes after the store is open (and a scrub a crash left pending is
+# done), the object is exported and the name is owned.
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/bin/atenia-memd
+Restart=on-failure
+RestartSec=1s
+Slice=app.slice
+
+# The store's directory is created 0700 and its files 0600; UMask covers
+# everything else memd writes.
+UMask=0077
+# A core dump would hold facts, names and queries.
+LimitCORE=0
+
+# Hardening that works in a per-user service manager (the same set as
+# atenia-taskd.service): seccomp and prctl only, which an unprivileged
+# manager applies once NoNewPrivileges= is set.
+NoNewPrivileges=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+# The session bus, the journal, sd_notify and the local model's socket are
+# all AF_UNIX: memd cannot open a network socket, so no fact leaves the
+# machine through it.
+RestrictAddressFamilies=AF_UNIX
+#
+# Not set, on purpose: the file-system and namespace options
+# (ProtectSystem=, ProtectHome=, PrivateTmp=, PrivateDevices=, ProtectProc=,
+# ProtectKernel*=, PrivateUsers=). In a user manager they need a user
+# namespace (systemd implies PrivateUsers= for them), and the store's
+# directory follows $XDG_DATA_HOME, which a fixed ReadWritePaths= cannot.

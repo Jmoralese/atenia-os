@@ -6,12 +6,15 @@ atenia-common
 atenia-keyring
 atenia-llama-server
 atenia-llm
+atenia-memd
+atenia-memd-testkit
 atenia-session
 atenia-taskd
 atenia-taskd-testkit
 atenia-toolhost
 atenia-toolhost-testkit
 base
+btrfs-progs
 intel-ucode
 linux
 mkinitcpio
