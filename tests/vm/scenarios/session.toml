@@ -5,9 +5,9 @@
 # terminal (screenshot "desktop"). After a logout the greeter appears and
 # greetd does not log `live` in again (screenshot "greeter").
 #
-# Part 2 is the installed-system path: the live drop-in and greetd's "already
-# logged in once" mark are removed, so greetd runs the package's
-# configuration exactly as an installed system does. Nobody is logged in
+# Part 2 is the installed-system path: the live drop-in, greetd's "already
+# logged in once" mark and the live account are removed, so greetd runs the
+# package's configuration exactly as an installed system does. Nobody is logged in
 # automatically (ADR-0014 point 3, issue #30); a person with a password logs
 # in through ReGreet with the keyboard, where AtenIA OS is the only session
 # offered, and reaches the same session (screenshots "installed-greeter" and
@@ -137,10 +137,14 @@ screenshot = "greeter"
 
 # --- part 2: the installed-system configuration ---------------------------------
 
-# A throwaway account of this VM only; the password is typed below.
+# A throwaway account of this VM only; the password is typed below. An
+# installed system has no live account, and with two accounts ReGreet 0.5.0
+# does not always preselect the same one, so live is removed.
 [[step]]
 name = "greetd runs the package's configuration, as on an installed system"
-run = '''useradd -m -u 1000 person
+run = '''userdel live 2>/dev/null; rm -rf /home/live
+getent passwd live || echo "live removed"
+useradd -m -u 1000 person
 printf 'person:vmtestpass\n' | chpasswd
 rm /etc/systemd/system/greetd.service.d/20-atenia-live.conf /run/greetd.run
 systemctl daemon-reload
@@ -148,7 +152,7 @@ systemctl restart greetd.service
 systemctl show -P ExecStart greetd.service | grep -o -- '--config [^ ;]*'
 timeout 30 bash -c 'until grep -q "Using first found user .person. as initial user" /var/log/regreet/log; do sleep 1; done'
 echo greeter ready'''
-expect_stdout = '^--config /usr/share/atenia/greetd/config\.toml\ngreeter ready$'
+expect_stdout = '^live removed\n--config /usr/share/atenia/greetd/config\.toml\ngreeter ready$'
 timeout_s = 60
 
 # Long enough for an [initial_session] to have started; only the greeter is
@@ -170,9 +174,12 @@ screenshot = "installed-greeter"
 name = "move to Login and press it"
 keys = ["tab", "tab", "tab", "tab", "tab", "tab", "tab", "ret"]
 
+# ReGreet logs the prompt before it shows and focuses the password entry;
+# keys typed in that moment are lost, so give it two seconds.
 [[step]]
 name = "greetd asks for the password"
 run = '''timeout 20 bash -c 'until grep -q "greetd asks for a secret auth input: Password:" /var/log/regreet/log; do sleep 1; done'
+sleep 2
 echo asked'''
 expect_stdout = '^asked$'
 
@@ -182,13 +189,15 @@ keys = ["v", "m", "t", "e", "s", "t", "p", "a", "s", "s", "ret"]
 
 [[step]]
 name = "the password login starts the AtenIA OS session"
-run = '''timeout 60 bash -c 'until systemctl --machine=person@.host --user -q is-active atenia-session.target; do sleep 1; done'
+# Waits with loginctl: systemctl --machine=person@ would itself log person in.
+run = '''timeout 60 bash -c 'until [ "$(loginctl show-session "$(loginctl show-seat seat0 -P ActiveSession)" -P Name 2>/dev/null)" = person ]; do sleep 1; done'
+timeout 60 bash -c 'until systemctl --machine=person@.host --user -q is-active atenia-session.target; do sleep 1; done'
 grep -o 'Starting greetd session with command: .*' /var/log/regreet/log
 s="$(loginctl show-seat seat0 -P ActiveSession)"
 for p in Name Type Class Service Remote; do printf '%s=%s\n' "$p" "$(loginctl show-session "$s" -P "$p")"; done
 ps -o args= -u person | grep -E '^labwc |swaybg ' '''
 expect_stdout = '^Starting greetd session with command: \["/usr/bin/atenia-session"\]\nName=person\nType=wayland\nClass=user\nService=greetd\nRemote=no\nlabwc --merge-config\n/usr/bin/swaybg --mode solid_color --color #1f2a37$'
-timeout_s = 90
+timeout_s = 150
 
 [[step]]
 name = "installed-desktop"
