@@ -1,0 +1,138 @@
+# The vendor model catalog of atenia-llm (ADR-0007, threat model C55),
+# installed as /usr/share/atenia/models/catalog.toml. Pre-alpha.
+#
+# Only models listed here (or in the administrator's
+# /etc/atenia/models/catalog.toml) can be pulled and served. Each file is
+# pinned to a commit of its Hugging Face repository; size and sha256 are the
+# Git LFS object of that file at that commit, as the Hugging Face API lists
+# it (https://huggingface.co/api/models/<repo>/tree/<commit>, retrieved
+# 2026-11-28). A pull checks both before the file is moved into place.
+#
+# Candidates are chosen for this list by three rules: an open licence that
+# allows use and redistribution (all of them are Apache-2.0), files published
+# by the model's own authors, and a size that fits the tier's memory. No
+# model is a default yet: defaults per tier come from the T018 benchmark,
+# never from reputation (ADR-0007), so `default_for` is absent everywhere.
+#
+# Field reference: docs/reference/llm.md.
+
+schema = 1
+
+# What each tier needs (docs/architecture/OVERVIEW.md section 5, a hypothesis
+# until T018 measures it). Memory is MemTotal of /proc/meminfo, which the
+# kernel reports below the installed size, so each value is the nominal size
+# minus 10 %: 8 GiB is 7372 MiB, 16 GiB 14745, 32 GiB 29491; GPU memory
+# 8 GiB is 7372 MiB and 12 GiB 11059. The CPU flags are those the CPU build
+# of llama.cpp is compiled for (packaging/arch/llama-cpp/PKGBUILD).
+
+[tier.minimum]
+min_cores = 4
+min_ram_mib = 7372
+min_vram_mib = 0
+cpu_flags = ["avx2", "fma", "f16c", "bmi2"]
+
+[tier.recommended]
+min_cores = 6
+min_ram_mib = 14745
+min_vram_mib = 7372
+cpu_flags = ["avx2", "fma", "f16c", "bmi2"]
+
+[tier.comfortable]
+min_cores = 8
+min_ram_mib = 29491
+min_vram_mib = 11059
+cpu_flags = ["avx2", "fma", "f16c", "bmi2"]
+
+# --- Minimum tier: CPU, 8 GB of memory ---------------------------------------
+
+[model."smollm2-360m-instruct-q8_0"]
+name = "SmolLM2 360M Instruct, Q8_0"
+publisher = "Hugging Face (HuggingFaceTB)"
+tiers = ["minimum"]
+licence = "Apache-2.0"
+licence_url = "https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF/blob/593b5a2e04c8f3e4ee880263f93e0bd2901ad47f/README.md"
+url = "https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF/resolve/593b5a2e04c8f3e4ee880263f93e0bd2901ad47f/smollm2-360m-instruct-q8_0.gguf"
+file = "smollm2-360m-instruct-q8_0.gguf"
+size = 386404992
+sha256 = "48ab3034d0dd401fbc721eb1df3217902fee7dab9078992d66431f09b7750201"
+
+[model."qwen3-0.6b-q8_0"]
+name = "Qwen3 0.6B, Q8_0"
+publisher = "Qwen (Alibaba Cloud)"
+tiers = ["minimum"]
+licence = "Apache-2.0"
+licence_url = "https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/blob/23749fefcc72300e3a2ad315e1317431b06b590a/LICENSE"
+url = "https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/23749fefcc72300e3a2ad315e1317431b06b590a/Qwen3-0.6B-Q8_0.gguf"
+file = "Qwen3-0.6B-Q8_0.gguf"
+size = 639446688
+sha256 = "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031"
+
+[model."qwen3-1.7b-q8_0"]
+name = "Qwen3 1.7B, Q8_0"
+publisher = "Qwen (Alibaba Cloud)"
+tiers = ["minimum"]
+licence = "Apache-2.0"
+licence_url = "https://huggingface.co/Qwen/Qwen3-1.7B-GGUF/blob/90862c4b9d2787eaed51d12237eafdfe7c5f6077/LICENSE"
+url = "https://huggingface.co/Qwen/Qwen3-1.7B-GGUF/resolve/90862c4b9d2787eaed51d12237eafdfe7c5f6077/Qwen3-1.7B-Q8_0.gguf"
+file = "Qwen3-1.7B-Q8_0.gguf"
+size = 1834426016
+sha256 = "061b54daade076b5d3362dac252678d17da8c68f07560be70818cace6590cb1a"
+
+[model."granite-4.2-3b-q4_k_m"]
+name = "Granite 4.2 3B, Q4_K_M"
+publisher = "IBM (ibm-granite)"
+tiers = ["minimum"]
+licence = "Apache-2.0"
+licence_url = "https://huggingface.co/ibm-granite/granite-4.2-3b-GGUF/blob/c40945d71cd90f249a56985e8155551a9188dc30/README.md"
+url = "https://huggingface.co/ibm-granite/granite-4.2-3b-GGUF/resolve/c40945d71cd90f249a56985e8155551a9188dc30/granite-4.2-3b-Q4_K_M.gguf"
+file = "granite-4.2-3b-Q4_K_M.gguf"
+size = 2244011552
+sha256 = "e0406663965846ae22a403456eb826ccce5f450840491f71952f18a7cb78e7d5"
+
+# --- Recommended tier: 16 GB of memory, 8 GB of GPU memory -------------------
+
+[model."qwen3-8b-q4_k_m"]
+name = "Qwen3 8B, Q4_K_M"
+publisher = "Qwen (Alibaba Cloud)"
+tiers = ["recommended", "comfortable"]
+licence = "Apache-2.0"
+licence_url = "https://huggingface.co/Qwen/Qwen3-8B-GGUF/blob/7c41481f57cb95916b40956ab2f0b139b296d974/LICENSE"
+url = "https://huggingface.co/Qwen/Qwen3-8B-GGUF/resolve/7c41481f57cb95916b40956ab2f0b139b296d974/Qwen3-8B-Q4_K_M.gguf"
+file = "Qwen3-8B-Q4_K_M.gguf"
+size = 5027783488
+sha256 = "d98cdcbd03e17ce47681435b5150e34c1417f50b5c0019dd560e4882c5745785"
+
+[model."granite-4.2-8b-q4_k_m"]
+name = "Granite 4.2 8B, Q4_K_M"
+publisher = "IBM (ibm-granite)"
+tiers = ["recommended", "comfortable"]
+licence = "Apache-2.0"
+licence_url = "https://huggingface.co/ibm-granite/granite-4.2-8b-GGUF/blob/93f3f6a8938ee922b784cf4e5b4203cd3428df8f/README.md"
+url = "https://huggingface.co/ibm-granite/granite-4.2-8b-GGUF/resolve/93f3f6a8938ee922b784cf4e5b4203cd3428df8f/granite-4.2-8b-Q4_K_M.gguf"
+file = "granite-4.2-8b-Q4_K_M.gguf"
+size = 5347917952
+sha256 = "16a9369d0805f80b7377d25d87f937a90c05dc04ad79173a52001e42c9aab311"
+
+# --- Comfortable tier: 32 GB of memory, 12-16 GB of GPU memory ---------------
+
+[model."qwen3-14b-q4_k_m"]
+name = "Qwen3 14B, Q4_K_M"
+publisher = "Qwen (Alibaba Cloud)"
+tiers = ["comfortable"]
+licence = "Apache-2.0"
+licence_url = "https://huggingface.co/Qwen/Qwen3-14B-GGUF/blob/530227a7d994db8eca5ab5ced2fb692b614357fd/LICENSE"
+url = "https://huggingface.co/Qwen/Qwen3-14B-GGUF/resolve/530227a7d994db8eca5ab5ced2fb692b614357fd/Qwen3-14B-Q4_K_M.gguf"
+file = "Qwen3-14B-Q4_K_M.gguf"
+size = 9001752960
+sha256 = "500a8806e85ee9c83f3ae08420295592451379b4f8cf2d0f41c15dffeb6b81f0"
+
+[model."ministral-3-14b-instruct-2512-q4_k_m"]
+name = "Ministral 3 14B Instruct 2512, Q4_K_M"
+publisher = "Mistral AI"
+tiers = ["comfortable"]
+licence = "Apache-2.0"
+licence_url = "https://huggingface.co/mistralai/Ministral-3-14B-Instruct-2512-GGUF/blob/74fac473c43357d7fb2671713608183cc72496d0/README.md"
+url = "https://huggingface.co/mistralai/Ministral-3-14B-Instruct-2512-GGUF/resolve/74fac473c43357d7fb2671713608183cc72496d0/Ministral-3-14B-Instruct-2512-Q4_K_M.gguf"
+file = "Ministral-3-14B-Instruct-2512-Q4_K_M.gguf"
+size = 8239593024
+sha256 = "824e0f3373e69b84f2cae46fdcb9bd1ebc6ab3bfc7acc125d818b7b8178cc613"

@@ -12,6 +12,7 @@ how release signing will differ.
 
 ```sh
 scripts/dev.sh packages      # out/repo/ and out/keyring/
+scripts/dev.sh packages --with llama-cpp-cuda   # also the optional CUDA build
 scripts/dev.sh iso           # out/atenia-<version>-x86_64.iso, which needs them
 ```
 
@@ -34,7 +35,8 @@ refuses to run as root). The script:
    (`atenia.gpg`, `atenia-trusted`, `atenia-revoked`), and packs the checkout
    into `atenia-workspace.tar` (everything except `.git`, `.worktrees`,
    `target`, `out` and `work`, with fixed times and owners);
-3. runs `namcap` on every PKGBUILD, builds it with `makepkg --sign`, and runs
+3. runs `namcap` on every PKGBUILD (an optional one, `llama-cpp-cuda`, only
+   when `--with` names it), builds it with `makepkg --sign`, and runs
    `namcap` on every package; an error (`E:`) from namcap stops the build,
    warnings are printed;
 4. creates the repository database with `repo-add --verify --sign`, which
@@ -50,11 +52,14 @@ bit-for-bit identical between builds, even from the same commit.
 
 | PKGBUILD | Packages | What they are |
 |---|---|---|
-| `arch/atenia/` | `atenia-common`, `atenia-capd`, `atenia-taskd` | The Cargo workspace of the checkout: `prepare()` fetches the crates `Cargo.lock` pins, `build()` builds the workspace (`--release`, `--frozen`), `check()` runs its tests (taskd's integration tests need `dbus-daemon`, so `dbus` is a `checkdepends`). Both leave out the VM test harness `atenia-vmtest` (`tests/vm/harness`), a developer tool that no package ships. One split package per installable crate. The library `atenia-common`, which the daemons link statically, ships what they share: `NOTICE` and the configuration reference. `atenia-capd` ships the capability broker (`/usr/lib/atenia/atenia-capd`), its hardened system unit, its `sysusers.d` user, its D-Bus policy, activation and interface files, its polkit action, the vendor `capd.toml` and [its reference](../docs/reference/capd.md); it depends on `dbus`, and on `polkit` optionally (without it capd refuses every privileged scope), so the build container needs no polkit. `atenia-taskd` ships `/usr/bin/atenia-taskd`, its user unit `/usr/lib/systemd/user/atenia-taskd.service`, the D-Bus activation files of `org.atenia.Tasks1` and `org.atenia.Decisions1` in `/usr/share/dbus-1/services/` and the four interfaces it serves in `/usr/share/dbus-1/interfaces/`; like capd it links the SQLite that rusqlite bundles. |
+| `arch/atenia/` | `atenia-common`, `atenia-capd`, `atenia-taskd`, `atenia-llm` | The Cargo workspace of the checkout: `prepare()` fetches the crates `Cargo.lock` pins, `build()` builds the workspace (`--release`, `--frozen`), `check()` runs its tests (taskd's integration tests need `dbus-daemon`, so `dbus` is a `checkdepends`). Both leave out the VM test harness `atenia-vmtest` (`tests/vm/harness`), a developer tool that no package ships. One split package per installable crate. The library `atenia-common`, which the daemons link statically, ships what they share: `NOTICE` and the configuration reference. `atenia-capd` ships the capability broker (`/usr/lib/atenia/atenia-capd`), its hardened system unit, its `sysusers.d` user, its D-Bus policy, activation and interface files, its polkit action, the vendor `capd.toml` and [its reference](../docs/reference/capd.md); it depends on `dbus`, and on `polkit` optionally (without it capd refuses every privileged scope), so the build container needs no polkit. `atenia-taskd` ships `/usr/bin/atenia-taskd`, its user unit `/usr/lib/systemd/user/atenia-taskd.service`, the D-Bus activation files of `org.atenia.Tasks1` and `org.atenia.Decisions1` in `/usr/share/dbus-1/services/` and the four interfaces it serves in `/usr/share/dbus-1/interfaces/`; like capd it links the SQLite that rusqlite bundles. `atenia-llm` ships the local model ([its reference](../docs/reference/llm.md)): `atenia-llm-helper` (the binary of the `atenia-models` crate), `atenia-llm.service` and `atenia-llm-pull@.service`, its `sysusers.d` user, the polkit rule for downloads, the model catalog and the vendor `llm.toml`. It needs `llama-server`, but names `atenia-llama-server` as an optional dependency: namcap asks a split PKGBUILD to list its packages' dependencies in `makedepends`, and `atenia-llama-server` is built in the same run, so the container cannot install it. The ISO installs `atenia-llama-server`. |
 | `arch/atenia-keyring/` | `atenia-keyring` | The public key of the build in `/usr/share/pacman/keyrings/`. Its install script runs `pacman-key --populate atenia` on a system that has a pacman keyring, as `archlinux-keyring` does. |
+| `arch/llama-cpp/` | `atenia-llama-server`, `atenia-llama-server-vulkan` | llama.cpp's HTTP server, the runtime of `atenia-llm` (ADR-0007), from the release tarball of tag `v1.1.0`, pinned by SHA-256. Only `llama-server` is built, statically linked against llama.cpp and ggml, with no prebuilt or built web UI, no HTTPS client, no `llama-connect` and no subprocess support. `atenia-llama-server` is the CPU build for x86-64-v3 (AVX2, FMA, F16C, BMI2), the default; `atenia-llama-server-vulkan` adds the Vulkan backend, replaces `atenia-llama-server`, and ships the GPU drop-in of `atenia-llm.service`. `check()` runs `llama-server --version` and looks for the pinned commit. The server is installed as `/usr/lib/atenia/llama-server` and the packages do not use Arch's name `llama-cpp`: Arch's `[extra]` has its own `llama-cpp`, and pacman takes a name from the first repository that has it, `[extra]` before `[atenia]`, so the first ISO built with that name shipped Arch's build instead (found by `tests/vm/scenarios/llm.toml`). Arch's `llama-cpp` can be installed next to it without changing what `atenia-llm` runs. |
+| `arch/llama-cpp-cuda/` | `atenia-llama-server-cuda` | The same release with the CUDA backend, replacing `atenia-llama-server`. **Optional**: built only with `scripts/dev.sh packages --with llama-cpp-cuda`, because it needs the CUDA toolkit (`cuda`), which the dev container does not install; it has **not been built or run by the project yet**. |
 
-The sources are generated by the build (the tarball and the key files), so
-the PKGBUILDs use `SKIP` as their checksum. Run through makepkg on their own,
+The sources of `atenia` and `atenia-keyring` are generated by the build (the
+tarball and the key files), so those PKGBUILDs use `SKIP` as their checksum;
+the llama.cpp PKGBUILDs download a release tarball and check its SHA-256. Run through makepkg on their own,
 they stop because those sources are missing; build them with
 `scripts/dev.sh packages`.
 
@@ -67,7 +72,13 @@ For `atenia-capd` it reports four, all expected: `atenia-common`, `dbus` and
 `systemd` "may not be needed" (namcap looks only at linked libraries; capd
 needs the system bus and systemd to run, and `atenia-common` carries the
 `NOTICE` for the binary), and the dynamic loader is an "unused shared
-library" (a Rust binary names it). The workspace PKGBUILD builds with
+library" (a Rust binary names it). For `atenia-llm` it reports the same kind of four: `atenia-common`,
+`ca-certificates` and `systemd` "may not be needed" (the helper reads the CA
+store and runs under systemd; namcap sees neither from the binary) and the
+dynamic loader. For `atenia-llama-server` and `atenia-llama-server-vulkan` it reports that
+`gcc-libs` "may not be needed" and that `libgcc`, `libgomp` and `libstdc++`
+are "implicitly satisfied": `gcc-libs` is the package that brings those three
+in. The workspace PKGBUILD builds with
 `options=(!lto !debug)`: makepkg's LTO flags would make gcc emit GCC IR for
 the SQLite that rusqlite bundles, which the Rust linker cannot read, and no
 debug package is published.

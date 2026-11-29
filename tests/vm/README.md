@@ -76,6 +76,11 @@ timeout_factor_tcg = 5       # default 5
 extra_disks_gib = [8]        # default none: blank sparse virtio disks
 network = "isolated"         # default; or "none"
 
+[[vm.serve]]                 # optional, at most 8; needs network = "isolated"
+name = "model.gguf"          # the guest fetches http://10.0.2.100/model.gguf
+url = "https://example.org/model.gguf"   # https only, fetched on the host
+sha256 = "<64 lower-case hex digits>"    # checked before boot
+
 [[step]]
 name = "reach login"
 wait_for = "login:"
@@ -121,6 +126,16 @@ before any VM starts, so a typo cannot silently weaken a test.
   base image is never modified. The network is QEMU user networking with
   `restrict=on`: the guest gets an address by DHCP but cannot reach the host
   or the Internet. A virtio RNG feeds the guest's entropy.
+* **Served files** (`[[vm.serve]]`): before boot the harness downloads each
+  file with `curl` (HTTPS only, redirects to HTTPS only) into
+  `<out-dir>/.serve-cache/<sha256>`, checks its SHA-256 and fails the
+  scenario before boot if it differs; a cached file with the right digest is
+  not fetched again. QEMU forwards `10.0.2.100:80` in the guest to
+  `atenia-vmtest serve-http`, which it starts for each connection and which
+  answers `GET /<name>` with the file and anything else with 404 or 405.
+  `restrict=on` does not apply to explicit forwarding rules, so this address
+  is all the guest can reach. Large test inputs (the model of
+  `scenarios/llm.toml`) stay out of the repository and the image this way.
 * **Sockets**: the harness listens on two UNIX sockets in a private temporary
   directory and QEMU connects to both when it starts, the serial console and
   QMP, so no console output is lost before the harness is connected.

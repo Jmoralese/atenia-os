@@ -201,7 +201,9 @@ impl RunFiles {
     }
 }
 
-/// The QEMU arguments for a run (without the program name).
+/// The QEMU arguments for a run (without the program name). `forward` is
+/// the command that serves `[[vm.serve]]` files to the guest at
+/// [`crate::serve::GUEST_ADDR`] port 80, if the scenario has any.
 #[must_use]
 pub fn qemu_args(
     name: &str,
@@ -209,6 +211,7 @@ pub fn qemu_args(
     image: &Path,
     accel: &Accel,
     files: &RunFiles,
+    forward: Option<&str>,
 ) -> Vec<OsString> {
     let mut args: Vec<OsString> = Vec::new();
     let mut push = |items: &[&str]| args.extend(items.iter().map(OsString::from));
@@ -293,12 +296,17 @@ pub fn qemu_args(
         ]);
     }
     if vm.network == Network::Isolated {
-        push(&[
-            "-netdev",
-            "user,id=net0,restrict=on",
-            "-device",
-            "virtio-net-pci,netdev=net0",
-        ]);
+        // restrict=on does not apply to explicit forwarding rules, so the
+        // guest reaches the served files and nothing else.
+        let netdev = match forward {
+            Some(command) => format!(
+                "user,id=net0,restrict=on,guestfwd=tcp:{}:80-cmd:{}",
+                crate::serve::GUEST_ADDR,
+                command.replace(',', ",,")
+            ),
+            None => "user,id=net0,restrict=on".to_owned(),
+        };
+        push(&["-netdev", &netdev, "-device", "virtio-net-pci,netdev=net0"]);
     }
     // Entropy for the guest's early boot (the live system makes a pacman
     // keyring at every boot).
@@ -345,7 +353,7 @@ pub struct Qemu {
 impl Qemu {
     /// Starts QEMU for a scenario and returns it with the serial console
     /// stream. `results` is the results directory (for `qemu.log` and
-    /// `qmp.log`).
+    /// `qmp.log`); `forward` is as for [`qemu_args`].
     ///
     /// # Errors
     ///
@@ -357,6 +365,7 @@ impl Qemu {
         image: &Path,
         accel: &Accel,
         results: &Path,
+        forward: Option<&str>,
     ) -> Result<(Self, UnixStream), LaunchError> {
         let run_dir = tempfile::Builder::new()
             .prefix("atenia-vmtest-")
@@ -384,7 +393,7 @@ impl Qemu {
         let qmp_listener =
             UnixListener::bind(&files.qmp).map_err(io_err("cannot listen for QMP"))?;
 
-        let args = qemu_args(name, vm, image, accel, &files);
+        let args = qemu_args(name, vm, image, accel, &files, forward);
         let log_path = results.join("qemu.log");
         let mut log = File::create(&log_path)
             .map_err(io_err(format!("cannot create {}", log_path.display())))?;
@@ -569,16 +578,41 @@ mod tests {
             timeout_factor_tcg: 5,
             extra_disks_gib: vec![],
             network: Network::Isolated,
+            serve: vec![],
         }
     }
 
     fn args(vm: &VmConfig, image: &str, accel: &Accel) -> String {
         let files = RunFiles::in_dir(Path::new("/run/x"), vm);
-        qemu_args("t", vm, Path::new(image), accel, &files)
+        qemu_args("t", vm, Path::new(image), accel, &files, None)
             .iter()
             .map(|a| a.to_string_lossy().into_owned())
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    #[test]
+    fn served_files_are_forwarded_from_one_guest_address() {
+        let vm = vm();
+        let files = RunFiles::in_dir(Path::new("/run/x"), &vm);
+        let a: Vec<String> = qemu_args(
+            "t",
+            &vm,
+            Path::new("x.iso"),
+            &Accel::Kvm,
+            &files,
+            Some("'/t/atenia-vmtest' serve-http '/o/a,b' m=00"),
+        )
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+        assert!(
+            a.contains(
+                &"user,id=net0,restrict=on,guestfwd=tcp:10.0.2.100:80-cmd:'/t/atenia-vmtest' serve-http '/o/a,,b' m=00"
+                    .to_owned()
+            ),
+            "{a:?}"
+        );
     }
 
     #[test]

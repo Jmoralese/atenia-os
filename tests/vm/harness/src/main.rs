@@ -9,7 +9,7 @@ use std::process::ExitCode;
 
 use atenia_vmtest::qemu::AccelChoice;
 use atenia_vmtest::scenario::Scenario;
-use atenia_vmtest::{Options, run_scenario};
+use atenia_vmtest::{Options, run_scenario, serve};
 
 const USAGE: &str = "\
 Usage: atenia-vmtest [options] <scenario.toml>...
@@ -24,6 +24,10 @@ Options:
   --image <file>         boot this image instead of the scenario's [vm] image
   --out-dir <dir>        results directory (default out/vm)
   --check                only load and check the scenario files
+  serve-http <cache> <name>=<sha256>...
+                         (internal) answer one HTTP request for a served
+                         file on stdin and stdout; QEMU runs it per guest
+                         connection
   -h, --help             this help
 ";
 
@@ -72,8 +76,28 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Option<Cli>, String>
     }))
 }
 
+/// `atenia-vmtest serve-http <cache> <name>=<sha256>...`: what QEMU runs for
+/// each guest connection to a served file (`atenia_vmtest::serve`). It
+/// prints nothing: its standard error is the guest's connection too.
+fn serve_http(args: &[String]) -> ExitCode {
+    let Some((cache, files)) = args.split_first() else {
+        return ExitCode::from(2);
+    };
+    let Ok(entries) = serve::entries(std::path::Path::new(cache), files) else {
+        return ExitCode::from(2);
+    };
+    match serve::serve_http(std::io::stdin().lock(), std::io::stdout().lock(), &entries) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
+}
+
 fn main() -> ExitCode {
-    let cli = match parse_args(std::env::args().skip(1)) {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("serve-http") {
+        return serve_http(&args[1..]);
+    }
+    let cli = match parse_args(args.into_iter()) {
         Ok(Some(cli)) => cli,
         Ok(None) => {
             print!("{USAGE}");

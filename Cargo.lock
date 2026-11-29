@@ -60,6 +60,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "atenia-models"
+version = "0.0.0"
+dependencies = [
+ "atenia-common",
+ "atenia-proto",
+ "bytes",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rustix",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+ "toml",
+ "tracing",
+]
+
+[[package]]
 name = "atenia-proto"
 version = "0.0.0"
 dependencies = [
@@ -128,6 +153,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror",
  "toml",

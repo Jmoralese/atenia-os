@@ -76,7 +76,7 @@ done
 for file in atenia.db atenia.db.sig atenia.files atenia.files.sig; do
     [[ -f "${REPO}/${file}" && ! -L "${REPO}/${file}" ]] || fail "${file} is missing or a link"
 done
-assert_eq "atenia-capd atenia-common atenia-keyring atenia-taskd" \
+assert_eq "atenia-capd atenia-common atenia-keyring atenia-llama-server atenia-llama-server-vulkan atenia-llm atenia-taskd" \
     "$(bsdtar -tf "${REPO}/atenia.db" | sed -n 's|-[^-]*-[^-]*/desc$||p' | sort | paste -sd' ')" \
     "packages in the database"
 
@@ -99,7 +99,7 @@ pm "${WORK}/good.conf" good -Sy
 assert_eq 0 "${RUN_STATUS}" "pacman -Sy (${RUN_OUT} ${RUN_ERR})"
 # Only [atenia] is configured, so dependencies on Arch packages (pacman)
 # cannot resolve; -dd skips that check, not the signature checks.
-pm "${WORK}/good.conf" good -Swdd atenia-capd atenia-common atenia-keyring
+pm "${WORK}/good.conf" good -Swdd atenia-capd atenia-common atenia-keyring atenia-llm atenia-llama-server atenia-llama-server-vulkan atenia-taskd
 assert_eq 0 "${RUN_STATUS}" "pacman -Sw (${RUN_OUT} ${RUN_ERR})"
 assert_contains "${RUN_OUT}" "checking package integrity" "pacman -Sw"
 
@@ -244,6 +244,48 @@ pkginfo="$(bsdtar -xOf "${REPO}/${taskd_pkg}" .PKGINFO)"
 for dep in atenia-common glibc libgcc; do
     assert_contains "${pkginfo}" "depend = ${dep}" ".PKGINFO of ${taskd_pkg}"
 done
+
+t "atenia-llm ships the helper, the units, the catalog and its configuration, and needs llama-server"
+llm_pkg="$(printf '%s\n' "${PACKAGES[@]}" | grep '^atenia-llm-')"
+assert_eq "usr/lib/atenia/atenia-llm-helper usr/lib/systemd/system/atenia-llm-pull@.service usr/lib/systemd/system/atenia-llm.service usr/lib/sysusers.d/atenia-llm.conf usr/share/atenia/llm.toml usr/share/atenia/models/catalog.toml usr/share/doc/atenia/llm.md usr/share/polkit-1/rules.d/50-atenia-llm-pull.rules" \
+    "$(bsdtar -tf "${REPO}/${llm_pkg}" | grep -vE '^\.(PKGINFO|BUILDINFO|MTREE)$' | grep -v '/$' | sort | paste -sd' ')" \
+    "files of ${llm_pkg}"
+llm_info="$(bsdtar -xOf "${REPO}/${llm_pkg}" .PKGINFO)"
+assert_contains "${llm_info}" "optdepend = atenia-llama-server: " ".PKGINFO of ${llm_pkg}"
+assert_contains "${llm_info}" "depend = ca-certificates" ".PKGINFO of ${llm_pkg}"
+assert_eq "$(sha256sum <"${REPO_ROOT}/data/models/catalog.toml")" \
+    "$(bsdtar -xOf "${REPO}/${llm_pkg}" usr/share/atenia/models/catalog.toml | sha256sum)" "catalog.toml"
+mkdir -p "${WORK}/llm"
+bsdtar -xf "${REPO}/${llm_pkg}" -C "${WORK}/llm" usr/lib/atenia/atenia-llm-helper
+run "${WORK}/llm/usr/lib/atenia/atenia-llm-helper" --frobnicate
+assert_eq 2 "${RUN_STATUS}" "atenia-llm-helper with an unknown argument"
+assert_contains "${RUN_ERR}" "usage: atenia-llm-helper" "stderr of atenia-llm-helper"
+
+for name in atenia-llama-server atenia-llama-server-vulkan; do
+    t "${name} ships llama-server of the pinned commit, linked to no llama or ggml library, and its licences"
+    pkg="$(printf '%s\n' "${PACKAGES[@]}" | grep -E "^${name}-[0-9]")"
+    files="$(bsdtar -tf "${REPO}/${pkg}" | grep -vE '^\.(PKGINFO|BUILDINFO|MTREE)$' | grep -v '/$' | sort)"
+    assert_contains "${files}" "usr/lib/atenia/llama-server" "files of ${pkg}"
+    assert_contains "${files}" "usr/share/licenses/${name}/LICENSE" "files of ${pkg}"
+    assert_eq "" "$(grep -vE '^usr/(lib/atenia/llama-server$|share/licenses/|lib/systemd/system/atenia-llm\.service\.d/50-gpu\.conf$)' <<<"${files}" || true)" \
+        "other files in ${pkg}"
+    dir="${WORK}/${name}"
+    mkdir -p "${dir}"
+    bsdtar -xf "${REPO}/${pkg}" -C "${dir}" usr/lib/atenia/llama-server
+    needed="$(readelf -d "${dir}/usr/lib/atenia/llama-server" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | paste -sd' ')"
+    assert_not_contains "${needed}" "libllama" "libraries of llama-server in ${pkg}"
+    assert_not_contains "${needed}" "libggml" "libraries of llama-server in ${pkg}"
+    assert_not_contains "${needed}" "libssl" "libraries of llama-server in ${pkg} (no HTTPS client)"
+    run "${dir}/usr/lib/atenia/llama-server" --version
+    # shellcheck disable=SC2016 # the script is for the inner shell
+    commit="$(env -i bash -c 'source "$1"; printf %s "${_commit:0:7}"' _ "${REPO_ROOT}/packaging/arch/llama-cpp/PKGBUILD")"
+    assert_contains "${RUN_OUT}${RUN_ERR}" "${commit}" "llama-server --version of ${pkg}"
+done
+vulkan_pkg="$(printf '%s\n' "${PACKAGES[@]}" | grep -E '^atenia-llama-server-vulkan-[0-9]')"
+assert_eq "$(sha256sum <"${REPO_ROOT}/packaging/arch/llama-cpp/atenia-llm-gpu.conf")" \
+    "$(bsdtar -xOf "${REPO}/${vulkan_pkg}" usr/lib/systemd/system/atenia-llm.service.d/50-gpu.conf | sha256sum)" \
+    "the GPU drop-in of ${vulkan_pkg}"
+assert_contains "$(bsdtar -xOf "${REPO}/${vulkan_pkg}" .PKGINFO)" "conflict = atenia-llama-server" ".PKGINFO of ${vulkan_pkg}"
 
 t "the key is a development key, and no private key material is in the output"
 packets="$(gpg --batch --list-packets "${KEYS}/atenia.gpg" 2>&1)"

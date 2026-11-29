@@ -95,7 +95,7 @@ if command -v pacman-conf >/dev/null 2>&1; then
 fi
 
 t "the live system installs the [atenia] packages and its keyring"
-for pkg in atenia-common atenia-keyring atenia-capd atenia-taskd polkit; do
+for pkg in atenia-common atenia-keyring atenia-capd atenia-taskd atenia-llm atenia-llama-server polkit; do
     grep -qxF "${pkg}" "${ISO}/packages.x86_64" || fail "${pkg} is not in packages.x86_64"
 done
 
