@@ -56,7 +56,12 @@ impl Bus {
     }
 
     fn with_auth(auth: &str) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        // Mode 0700, which taskd requires of a test bus's directory
+        // (issue #92); a temporary directory otherwise follows the umask.
+        let dir = tempfile::Builder::new()
+            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .tempdir()
+            .unwrap();
         let config = dir.path().join("session.conf");
         std::fs::write(
             &config,

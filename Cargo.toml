@@ -2,10 +2,16 @@
 resolver = "3"
 # tests/vm/harness is the VM test harness (ADR-0013): a workspace member so it
 # goes through the same gates as the product crates.
+# crates/atenia-agent/testkit holds the stand-in for taskd that the agent
+# loop's VM scenario uses (T014); it ships only in the atenia-agent-testkit
+# package, which only the test image installs.
 # crates/atenia-toolhost/testkit holds the test tool and the stand-in for
 # taskd that the toolhost's VM scenario uses (T020); it ships only in the
 # atenia-toolhost-testkit package, which only the test image installs.
-members = ["crates/*", "crates/atenia-toolhost/testkit", "tests/vm/harness"]
+# crates/atenia-taskd/testkit holds the stand-in agent that the task-units VM
+# scenario uses (T013); it ships only in the atenia-taskd-testkit package,
+# which only the test image installs.
+members = ["crates/*", "crates/atenia-agent/testkit", "crates/atenia-taskd/testkit", "crates/atenia-toolhost/testkit", "tests/vm/harness"]
 
 # Metadata every member inherits with `<field>.workspace = true`.
 [workspace.package]

@@ -15,12 +15,15 @@
 # package_<name>() as its crate appears: atenia-capd, the capability broker;
 # atenia-taskd, the task service; atenia-llm, the local model (its helper is
 # the binary of the atenia-models crate); atenia-ctl, the command line;
-# atenia-toolhost, the tool host, its sandbox launcher and the egress proxy.
+# atenia-toolhost, the tool host, its sandbox launcher and the egress proxy;
+# atenia-agent, the agent loop that taskd runs in each task's agent unit.
 # atenia-toolhost-testkit holds the sandbox test tool and a taskd stand-in for
-# the VM scenarios; only test images install it.
+# the VM scenarios, and atenia-agent-testkit a stand-in for taskd's agent
+# side, and atenia-taskd-testkit the stand-in agent of the task-units VM
+# scenario; only test images install them.
 
 pkgbase=atenia
-pkgname=(atenia-common atenia-capd atenia-taskd atenia-llm atenia-ctl atenia-toolhost atenia-toolhost-testkit)
+pkgname=(atenia-common atenia-capd atenia-taskd atenia-llm atenia-ctl atenia-toolhost atenia-toolhost-testkit atenia-agent atenia-agent-testkit atenia-taskd-testkit)
 # The workspace version in /Cargo.toml; tests/packaging/build.test.sh checks
 # that the two agree.
 pkgver=0.0.0
@@ -54,14 +57,16 @@ prepare() {
 # The product crates only: atenia-vmtest (tests/vm/harness) is a workspace
 # member so that it goes through the gates (ADR-0013), but it is a developer
 # tool that no package ships, so the package build neither builds nor tests
-# it. atenia-toolhost-testkit (crates/atenia-toolhost/testkit) is built on its
-# own below, for its test-only package. tests/packaging/build.test.sh checks
+# it. atenia-toolhost-testkit (crates/atenia-toolhost/testkit),
+# atenia-agent-testkit (crates/atenia-agent/testkit) and atenia-taskd-testkit
+# (crates/atenia-taskd/testkit) are built on their own below, for their
+# test-only packages. tests/packaging/build.test.sh checks
 # that every member outside crates/* is excluded from the workspace commands.
 build() {
     cd atenia-workspace
     # In makepkg's build directory, whatever CARGO_TARGET_DIR the caller has.
     export CARGO_TARGET_DIR="${srcdir}/target"
-    cargo build --frozen --release --workspace --exclude atenia-vmtest --exclude atenia-toolhost-testkit
+    cargo build --frozen --release --workspace --exclude atenia-vmtest --exclude atenia-toolhost-testkit --exclude atenia-agent-testkit --exclude atenia-taskd-testkit
     # atenia-ctl's build script writes its man pages and shell completions
     # into its OUT_DIR, target/release/build/atenia-ctl/<hash>/out (Cargo's
     # build directory layout; older Cargo used atenia-ctl-<hash>/out). Copied
@@ -74,14 +79,14 @@ build() {
     [[ -f "${generated}/man/atenia-ctl.1" ]] || { echo "atenia-ctl's build script wrote no man pages" >&2; return 1; }
     rm -rf "${srcdir}/atenia-ctl-generated"
     cp -r "${generated}" "${srcdir}/atenia-ctl-generated"
-    # The test programs: a package of their own that only test images install.
-    cargo build --frozen --release -p atenia-toolhost-testkit
+    # The test programs: packages of their own that only test images install.
+    cargo build --frozen --release -p atenia-toolhost-testkit -p atenia-agent-testkit -p atenia-taskd-testkit
 }
 
 check() {
     cd atenia-workspace
     export CARGO_TARGET_DIR="${srcdir}/target"
-    cargo test --frozen --release --workspace --exclude atenia-vmtest --exclude atenia-toolhost-testkit
+    cargo test --frozen --release --workspace --exclude atenia-vmtest --exclude atenia-toolhost-testkit --exclude atenia-agent-testkit --exclude atenia-taskd-testkit
 }
 
 package_atenia-common() {
@@ -120,11 +125,13 @@ package_atenia-capd() {
 }
 
 package_atenia-taskd() {
-    pkgdesc="AtenIA OS task service: task store, lifecycle, Tasks1 and Decisions1 on the session bus (pre-alpha)"
+    pkgdesc="AtenIA OS task service: task store, lifecycle, task units, Tasks1 and Decisions1 on the session bus (pre-alpha)"
     # The user manager that runs the unit is systemd, which every Arch system
     # has (base); a dependency on it would only make namcap ask for it in
-    # makedepends. atenia-common carries the NOTICE the binary ships under.
-    depends=(atenia-common glibc libgcc)
+    # makedepends. atenia-common carries the NOTICE the binary ships under;
+    # atenia-toolhost has atenia-sandbox-exec, which every task unit starts
+    # under (ADR-0004), and atenia-agent the program every agent unit runs.
+    depends=(atenia-agent atenia-common atenia-toolhost glibc libgcc)
     cd atenia-workspace
     install -Dm755 "${srcdir}/target/release/atenia-taskd" "${pkgdir}/usr/bin/atenia-taskd"
     install -Dm644 data/systemd/user/atenia-taskd.service \
@@ -230,4 +237,34 @@ package_atenia-toolhost-testkit() {
         "${pkgdir}/usr/share/atenia/test/toolhost/toolhost-d.json"
     install -Dm644 data/tools/test/probe.toml "${pkgdir}/usr/share/atenia/test/tools/probe.toml"
     install -Dm644 data/tools/test/probe-net.toml "${pkgdir}/usr/share/atenia/test/tools/probe-net.toml"
+}
+
+package_atenia-agent() {
+    pkgdesc="AtenIA OS agent loop, run by taskd in each task's agent unit (pre-alpha)"
+    # taskd starts the program in a transient unit, so it has no unit file of
+    # its own. atenia-common carries the NOTICE the binary ships under.
+    depends=(atenia-common glibc libgcc)
+    cd atenia-workspace
+    install -Dm755 "${srcdir}/target/release/atenia-agent" "${pkgdir}/usr/lib/atenia/atenia-agent"
+    install -Dm644 docs/reference/agent.md "${pkgdir}/usr/share/doc/atenia/agent.md"
+}
+
+package_atenia-agent-testkit() {
+    pkgdesc="AtenIA OS stand-in for taskd's agent side, for test images only (pre-alpha)"
+    depends=(atenia-agent glibc libgcc systemd)
+    cd atenia-workspace
+    install -Dm755 "${srcdir}/target/release/atenia-agent-drive" "${pkgdir}/usr/lib/atenia/test/atenia-agent-drive"
+    # Listed one by one, so that tests/packaging/build.test.sh can check
+    # that each exists.
+    install -Dm644 crates/atenia-agent/testkit/scenarios/agent-a.json \
+        "${pkgdir}/usr/share/atenia/test/agent/agent-a.json"
+    install -Dm644 crates/atenia-agent/testkit/scenarios/agent-b.json \
+        "${pkgdir}/usr/share/atenia/test/agent/agent-b.json"
+}
+
+package_atenia-taskd-testkit() {
+    pkgdesc="AtenIA OS stand-in agent that tests task units, for test images only (pre-alpha)"
+    depends=(atenia-taskd glibc libgcc)
+    install -Dm755 "${srcdir}/target/release/atenia-test-agent" \
+        "${pkgdir}/usr/lib/atenia/test/atenia-test-agent"
 }

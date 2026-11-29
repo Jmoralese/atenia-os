@@ -1,4 +1,6 @@
 amd-ucode
+atenia-agent
+atenia-agent-testkit
 atenia-capd
 atenia-common
 atenia-ctl
@@ -7,6 +9,7 @@ atenia-llama-server
 atenia-llm
 atenia-session
 atenia-taskd
+atenia-taskd-testkit
 atenia-toolhost
 atenia-toolhost-testkit
 base

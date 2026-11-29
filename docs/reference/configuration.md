@@ -68,10 +68,23 @@ with an error that names the file.
 |---|---|---|---|
 | `trace_limit_bytes` | integer | `268435456` (256 MiB) | Most bytes of trace (and, with T013, context) one task may store; at least `65536`. A task that would pass it ends as `failed` with reason `trace_limit` (ADR-0015 §7, ADR-0016). |
 | `export_stall_timeout_ms` | integer | `30000` | How long `Task1.ExportTrace` waits for a reader that makes no room before it closes the descriptor; at least `1`. |
+| `planning.memory_max_bytes` | integer | `1073741824` (1 GiB) | `MemoryMax=` of a planning task's slice (`MemoryHigh=` is 90 % of it); at least `67108864` (64 MiB). A task that passes it ends as `failed` with reason `oom`. |
+| `planning.cpu_quota_percent` | integer | `100` | `CPUQuota=` of the slice, in percent of one CPU; at least `1`. |
+| `planning.tasks_max` | integer | `64` | `TasksMax=` of the slice: processes and threads of the task together; at least `1`. |
+| `planning.wall_seconds` | integer | `600` | `RuntimeMaxSec=` of a planning task's agent service; at least `1`. A task that reaches it ends as `timed_out` with reason `wall_time_exceeded`. |
+
+The `[planning]` limits apply while a task plans, before a grant gives it a
+budget (ADR-0004); a running task's units take the grant's budget instead.
+Each task runs in `app-atenia-task-<id>.slice`, which `systemctl --user status`
+shows with these limits.
 
 ```toml
 # ~/.config/atenia/taskd.toml
 trace_limit_bytes = 67108864
+
+[planning]
+memory_max_bytes = 536870912
+wall_seconds = 300
 ```
 
 taskd keeps its store in `$XDG_STATE_HOME/atenia/tasks.sqlite` (directory
