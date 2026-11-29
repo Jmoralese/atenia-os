@@ -187,12 +187,38 @@ pub fn slice_properties(id: &TaskId, limits: &Limits) -> Vec<Property> {
     ]
 }
 
+/// The top-level directories that every task unit sees as an empty,
+/// read-only tmpfs (ADR-0004, "a minimal system view").
+pub const HIDDEN_SYSTEM_DIRS: [&str; 5] = ["/var", "/srv", "/opt", "/mnt", "/media"];
+
+/// The directories of [`HIDDEN_SYSTEM_DIRS`] for which `is_dir` holds, in
+/// that order: the ones to cover with a tmpfs on this system.
+///
+/// `TemporaryFileSystem=` fails the whole unit (`226/NAMESPACE`) when a path
+/// does not exist, and some systems lack one of them (Arch Linux's
+/// `filesystem` package has no `/media`). A directory that does not exist
+/// holds nothing to hide; only root can create it, and a unit started after
+/// that covers it. The remaining case, root creating the directory and
+/// mounting something on it while a task runs, is a residual risk:
+/// removable media are mounted under `/run/media` (udisks2), which is empty
+/// in every task unit.
+#[must_use]
+pub fn hidden_system_dirs(is_dir: impl Fn(&str) -> bool) -> Vec<&'static str> {
+    HIDDEN_SYSTEM_DIRS
+        .iter()
+        .copied()
+        .filter(|d| is_dir(d))
+        .collect()
+}
+
 /// The confinement every task service shares (ADR-0004, "Confinement"):
 /// standard hardening, no core dumps, a read-only system, an empty home and
-/// `/tmp`, a minimal system view and `/dev`, an empty `/run`, its own PID
-/// and IPC namespaces, no cgroup file system, protected kernel and clock, no
-/// `io_uring` (ADR-0015 §4), and refused system calls failing with `EPERM`.
-fn baseline() -> Vec<Property> {
+/// `/tmp`, a minimal system view (the directories `hidden` covered with an
+/// empty read-only tmpfs, see [`hidden_system_dirs`]) and `/dev`, an empty
+/// `/run`, its own PID and IPC namespaces, no cgroup file system, protected
+/// kernel and clock, no `io_uring` (ADR-0015 §4), and refused system calls
+/// failing with `EPERM`.
+fn baseline(hidden: &[&str]) -> Vec<Property> {
     vec![
         prop("NoNewPrivileges", Value::Bool(true)),
         prop("RestrictSUIDSGID", Value::Bool(true)),
@@ -208,18 +234,12 @@ fn baseline() -> Vec<Property> {
         prop(
             "TemporaryFileSystem",
             Value::Mounts(
-                [
-                    ("/var", "ro"),
-                    ("/srv", "ro"),
-                    ("/opt", "ro"),
-                    ("/mnt", "ro"),
-                    ("/media", "ro"),
-                    ("/dev/shm", ""),
-                    ("/run", ""),
-                ]
-                .iter()
-                .map(|(p, o)| ((*p).to_owned(), (*o).to_owned()))
-                .collect(),
+                hidden
+                    .iter()
+                    .map(|p| (*p, "ro"))
+                    .chain([("/dev/shm", ""), ("/run", "")])
+                    .map(|(p, o)| (p.to_owned(), o.to_owned()))
+                    .collect(),
             ),
         ),
         prop(
@@ -284,11 +304,17 @@ pub fn agent_command(id: &TaskId) -> Vec<String> {
 }
 
 /// The properties of `atenia-agent-<id>.service` (ADR-0004, "Per service",
-/// the agent column): the baseline, no network and no socket of any family,
-/// no namespaces, no writable executable memory, and the channel to taskd as
+/// the agent column): the baseline with the system directories `hidden`
+/// ([`hidden_system_dirs`]), no network and no socket of any family, no
+/// namespaces, no writable executable memory, and the channel to taskd as
 /// standard input and output.
 #[must_use]
-pub fn agent_properties(id: &TaskId, names: &UnitNames, limits: &Limits) -> Vec<Property> {
+pub fn agent_properties(
+    id: &TaskId,
+    names: &UnitNames,
+    limits: &Limits,
+    hidden: &[&str],
+) -> Vec<Property> {
     let command = agent_command(id);
     let mut p = vec![
         prop(
@@ -314,7 +340,7 @@ pub fn agent_properties(id: &TaskId, names: &UnitNames, limits: &Limits) -> Vec<
             Value::U64(u64::try_from(STOP_TIMEOUT.as_micros()).unwrap_or(u64::MAX)),
         ),
     ];
-    p.extend(baseline());
+    p.extend(baseline(hidden));
     p.extend([
         prop("PrivateNetwork", Value::Bool(true)),
         prop("RestrictAddressFamilies", Value::List(true, Vec::new())),
@@ -386,7 +412,7 @@ mod tests {
     #[test]
     fn the_agent_has_the_adr_0004_baseline_and_its_own_column() {
         let n = UnitNames::of(&id());
-        let p = agent_properties(&id(), &n, &limits());
+        let p = agent_properties(&id(), &n, &limits(), &HIDDEN_SYSTEM_DIRS);
         let yes = |name: &str| {
             assert_eq!(find(&p, name), [&Value::Bool(true)], "{name}");
         };
@@ -476,7 +502,7 @@ mod tests {
     #[test]
     fn the_agent_runs_under_the_launcher_with_an_empty_environment() {
         let n = UnitNames::of(&id());
-        let p = agent_properties(&id(), &n, &limits());
+        let p = agent_properties(&id(), &n, &limits(), &HIDDEN_SYSTEM_DIRS);
         let [Value::Exec(path, argv, false)] = find(&p, "ExecStart")[..] else {
             panic!("one ExecStart that must succeed");
         };
@@ -499,6 +525,22 @@ mod tests {
                 "01jd8x3k2m4n5p6q7r8s9t0v1w",
             ]
         );
+    }
+
+    #[test]
+    fn a_missing_system_directory_is_left_out_of_the_tmpfs_list() {
+        // Arch Linux has no /media: listing it would fail the unit at
+        // NAMESPACE.
+        let hidden = hidden_system_dirs(|d| d != "/media");
+        assert_eq!(hidden, ["/var", "/srv", "/opt", "/mnt"]);
+        assert_eq!(hidden_system_dirs(|_| true), HIDDEN_SYSTEM_DIRS);
+        let n = UnitNames::of(&id());
+        let p = agent_properties(&id(), &n, &limits(), &hidden);
+        let Value::Mounts(tmpfs) = find(&p, "TemporaryFileSystem")[0] else {
+            panic!("TemporaryFileSystem is a(ss)");
+        };
+        let paths: Vec<&str> = tmpfs.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(paths, ["/var", "/srv", "/opt", "/mnt", "/dev/shm", "/run"]);
     }
 
     #[test]

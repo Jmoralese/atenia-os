@@ -253,7 +253,8 @@ impl Executor {
                 &[],
             )
             .await?;
-        let agent = units::agent_properties(&id, names, limits);
+        let hidden = units::hidden_system_dirs(|d| std::path::Path::new(d).is_dir());
+        let agent = units::agent_properties(&id, names, limits, &hidden);
         let job = self
             .manager
             .start_transient_unit(

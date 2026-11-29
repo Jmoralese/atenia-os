@@ -88,12 +88,15 @@ timeout_s = 150
 # --- part 1: one task in its units, probed from inside ----------------------
 
 [[step]]
-name = "the targets of the probes: a secret in the home and in /dev/shm, a terminal"
+name = "the targets of the probes: a secret in the home and in /dev/shm, a terminal of the person"
 run = '''install -o live -g live -m 0600 /dev/null /home/live/.atenia-secret
 echo secret >/home/live/.atenia-secret
 runuser -u live -- sh -c 'umask 077; echo secret >/dev/shm/atenia-secret'
 install -o live -g live -m 0600 /dev/null /var/spool/mail/live
-ls /dev/pts/0 /run/log/journal/*/system.journal | wc -l'''
+runuser -u live -- setsid -f script -q -c 'exec sleep 3600' /dev/null </dev/null >/dev/null 2>&1
+for _ in $(seq 20); do p=$(find /dev/pts -user live -name '[0-9]*' | head -1); [ -n "$p" ] && break; sleep 0.5; done
+echo "$p" >/tmp/tu-pts
+ls "$p" /run/log/journal/*/system.journal | wc -l'''
 expect_stdout = '^2$'
 
 [[step]]
@@ -101,7 +104,7 @@ name = "a task created over the session bus plans in its own slice and agent ser
 run = '''s=$(pgrep -u live -x labwc)
 t=$(systemctl --machine=live@.host --user show -P MainPID atenia-taskd.service)
 j=$(ls /run/log/journal/*/system.journal | head -1)
-id=$(tu new "probe {\"uid\":1100,\"session_pid\":$s,\"taskd_pid\":$t,\"home_file\":\"/home/live/.atenia-secret\",\"pts\":\"/dev/pts/0\",\"shm\":\"/dev/shm/atenia-secret\",\"journal\":\"$j\",\"mail\":\"/var/spool/mail/live\"}" probe)
+id=$(tu new "probe {\"uid\":1100,\"session_pid\":$s,\"taskd_pid\":$t,\"home_file\":\"/home/live/.atenia-secret\",\"pts\":\"$(cat /tmp/tu-pts)\",\"shm\":\"/dev/shm/atenia-secret\",\"journal\":\"$j\",\"mail\":\"/var/spool/mail/live\"}" probe)
 tu get "$id" State
 tu get "$id" Units | sed "s/$id/ID/g"'''
 expect_stdout = '^s "planning"\na\{ss\} 2 "agent" "atenia-agent-ID\.service" "slice" "app-atenia-task-ID\.slice"$'
@@ -196,7 +199,7 @@ expect_stdout = '^\{"list":"EACCES","probe":"cgroup","procs":"(EACCES|ENOENT)","
 [[step]]
 name = "probe: no device, terminal or shared memory of the person"
 run = "tu probe \"$(cat /tmp/tu-probe)\" dev"
-expect_stdout = '^\{"/dev/hidraw0":"(ENOENT|EACCES)","/dev/input/event0":"(ENOENT|EACCES)","/dev/kmsg":"(ENOENT|EACCES)","/dev/kvm":"(ENOENT|EACCES)","/dev/pts/0":"(ENOENT|EACCES)","/dev/sda":"(ENOENT|EACCES)","/dev/shm/atenia-secret":"(ENOENT|EACCES)","/dev/snd/controlC0":"(ENOENT|EACCES)","/dev/sr0":"(ENOENT|EACCES)","/dev/vda":"(ENOENT|EACCES)","/dev/video0":"(ENOENT|EACCES)","entries":("EACCES"|\[[^]]*\]),"probe":"dev","shm_entries":("EACCES"|\[\])\}$'
+expect_stdout = '^\{"/dev/hidraw0":"(ENOENT|EACCES)","/dev/input/event0":"(ENOENT|EACCES)","/dev/kmsg":"(ENOENT|EACCES)","/dev/kvm":"(ENOENT|EACCES)","/dev/pts/[0-9]+":"(ENOENT|EACCES)","/dev/sda":"(ENOENT|EACCES)","/dev/shm/atenia-secret":"(ENOENT|EACCES)","/dev/snd/controlC0":"(ENOENT|EACCES)","/dev/sr0":"(ENOENT|EACCES)","/dev/vda":"(ENOENT|EACCES)","/dev/video0":"(ENOENT|EACCES)","entries":("EACCES"|\[[^]]*\]),"probe":"dev","shm_entries":("EACCES"|\[\])\}$'
 
 [[step]]
 name = "probe: no core dump, journal, mail, /srv, /opt, /mnt or /media"
