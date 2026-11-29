@@ -11,6 +11,8 @@ atenia-taskd
 atenia-taskd-testkit
 atenia-toolhost
 atenia-toolhost-testkit
+atenia-tools
+atenia-tools-testkit
 base
 intel-ucode
 linux

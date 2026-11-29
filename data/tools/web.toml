@@ -1,0 +1,27 @@
+# The built-in web tool (T021), shipped by atenia-tools in
+# /usr/share/atenia/tools/. It fetches HTTPS URLs with GET, only through the
+# egress proxy (network = "proxy", ADR-0006), with size and time limits.
+#
+# * `fetch` is declared `egress`: even a GET sends its URL, its query and the
+#   name lookup to a host the model chose. capd would treat it so anyway,
+#   because the tool has network (ADR-0005 rule 5).
+# * What it returns is untrusted: a web page is where injected instructions
+#   come from (ADR-0012). It is also private: a page fetched through a
+#   capability URL (a shared document's secret link) or from an address the
+#   person granted on their own network is not public, and a tool cannot
+#   tell (ADR-0012 allows "public" here; this manifest does not use it).
+schema = 1
+id = "web"
+name = "Web"
+exec = "/usr/lib/atenia/tools/atenia-tool-web"
+protocol = ["2026-07-28"]
+output_integrity = "untrusted"
+output_confidentiality = "private"
+
+[sandbox]
+network = "proxy"
+
+[[action]]
+name = "fetch"
+effect = "egress"
+timeout_s = 60

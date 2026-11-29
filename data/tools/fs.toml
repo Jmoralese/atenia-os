@@ -1,0 +1,73 @@
+# The built-in file tool (T021), shipped by atenia-tools in
+# /usr/share/atenia/tools/. What each action does is declared here, never by
+# the server (ADR-0006): capd classifies every call from these lines and from
+# the grant's undo coverage (ADR-0005 rule 5, ADR-0009).
+#
+# * The actions that change files declare `journal = true`: each changes only
+#   the paths its pointers name (and, for a directory, what lies below it),
+#   in place, without creating hard links or any other name. That is what
+#   lets taskd's copy-before-write journal or a pre snapshot undo them
+#   (ADR-0009); `write` and `create` never create a parent directory.
+# * `delete` is reversible only where undo covers the path; elsewhere capd
+#   classifies it as irreversible and asks the person. `delete_permanently`
+#   is the same removal declared irreversible: it always needs a decision,
+#   and taskd keeps no journal copy for it (ADR-0009, "undo_capacity").
+# * Everything the tool returns is untrusted (a file's content is exactly how
+#   injected text arrives, ADR-0012) and private.
+schema = 1
+id = "fs"
+name = "Files"
+exec = "/usr/lib/atenia/tools/atenia-tool-fs"
+protocol = ["2026-07-28"]
+output_integrity = "untrusted"
+output_confidentiality = "private"
+
+[sandbox]
+network = "none"
+
+[[action]]
+name = "list"
+effect = "read_only"
+paths = [{ pointer = "/path", access = "read" }]
+
+[[action]]
+name = "read"
+effect = "read_only"
+paths = [{ pointer = "/path", access = "read" }]
+
+[[action]]
+name = "search"
+effect = "read_only"
+paths = [{ pointer = "/path", access = "read" }]
+timeout_s = 120
+
+[[action]]
+name = "write"
+effect = "reversible_if_undo"
+journal = true
+paths = [{ pointer = "/path", access = "write" }]
+
+[[action]]
+name = "create"
+effect = "reversible_if_undo"
+journal = true
+paths = [{ pointer = "/path", access = "create" }]
+
+[[action]]
+name = "move"
+effect = "reversible_if_undo"
+journal = true
+paths = [{ pointer = "/from", access = "delete" }, { pointer = "/to", access = "create" }]
+
+[[action]]
+name = "delete"
+effect = "reversible_if_undo"
+journal = true
+paths = [{ pointer = "/path", access = "delete" }]
+timeout_s = 120
+
+[[action]]
+name = "delete_permanently"
+effect = "irreversible"
+paths = [{ pointer = "/path", access = "delete" }]
+timeout_s = 120
