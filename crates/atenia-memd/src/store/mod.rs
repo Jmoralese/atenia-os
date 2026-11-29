@@ -219,6 +219,19 @@ pub enum Indexed {
     Gone,
 }
 
+/// What [`Store::follow_model`] did to the vector index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IndexChange {
+    /// The index was already of this model and these dimensions.
+    Same,
+    /// There was no index; an empty one was created, and facts set aside
+    /// wait for a vector again.
+    Created,
+    /// The index was of another model or other dimensions: it was rebuilt
+    /// empty, and every fact waits for a new vector.
+    Rebuilt,
+}
+
 /// One entity in an export.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntityRecord {
@@ -714,9 +727,61 @@ impl Store {
         Ok(())
     }
 
+    /// Makes the vector index the one of `model` with `dims` dimensions:
+    /// the model the local model serves now. An index of another model or
+    /// other dimensions is dropped and created empty for this one, in one
+    /// transaction, so every fact waits for a new vector and `Status` is
+    /// `indexing` until each has one. Without an index, an empty one is
+    /// created and facts set aside are tried again: they were set aside
+    /// before memd knew which model refused them.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StoreError`] if it cannot be read or written.
+    pub fn follow_model(&mut self, model: &str, dims: usize) -> Result<IndexChange, StoreError> {
+        let tx = self.conn.transaction()?;
+        let change = Self::target_index(&tx, model, dims)?;
+        tx.commit()?;
+        Ok(change)
+    }
+
+    /// The work of [`Store::follow_model`], inside the caller's transaction.
+    fn target_index(
+        tx: &Transaction<'_>,
+        model: &str,
+        dims: usize,
+    ) -> Result<IndexChange, StoreError> {
+        let dims_sql = i64::try_from(dims).map_err(|_| StoreError::Corrupt("dimensions"))?;
+        let current: Option<(String, i64)> = tx
+            .query_row("SELECT model, dims FROM embedding_index", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()?;
+        let change = match &current {
+            Some((m, d)) if m == model && *d == dims_sql => return Ok(IndexChange::Same),
+            Some(_) => {
+                tx.execute_batch("DROP TABLE fact_vectors;")?;
+                IndexChange::Rebuilt
+            }
+            None => IndexChange::Created,
+        };
+        tx.execute("UPDATE facts SET indexed = 0", [])?;
+        // One flat float32 column and nothing else (ADR-0015 section 8):
+        // no INDEXED BY, no metadata, partition or auxiliary columns.
+        tx.execute_batch(&format!(
+            "CREATE VIRTUAL TABLE fact_vectors USING vec0(embedding float[{dims}] distance_metric=cosine);"
+        ))?;
+        tx.execute(
+            "INSERT OR REPLACE INTO embedding_index (only, model, dims) VALUES (1, ?1, ?2)",
+            params![model, dims_sql],
+        )?;
+        Ok(change)
+    }
+
     /// Stores the vector of a fact. If the index holds vectors of another
     /// model or another number of dimensions, it is rebuilt empty for this
-    /// one first, and every fact needs a new vector.
+    /// one first ([`Store::follow_model`]), and every fact needs a new
+    /// vector.
     ///
     /// # Errors
     ///
@@ -726,7 +791,6 @@ impl Store {
         id: &FactId,
         embedding: &Embedding,
     ) -> Result<Indexed, StoreError> {
-        let dims = embedding.values.len();
         let tx = self.conn.transaction()?;
         let seq: Option<i64> = tx
             .query_row("SELECT seq FROM facts WHERE id = ?1", [id.as_str()], |r| {
@@ -736,31 +800,7 @@ impl Store {
         let Some(seq) = seq else {
             return Ok(Indexed::Gone);
         };
-        let current: Option<(String, i64)> = tx
-            .query_row("SELECT model, dims FROM embedding_index", [], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
-            .optional()?;
-        let dims_sql = i64::try_from(dims).map_err(|_| StoreError::Corrupt("dimensions"))?;
-        let reset = match &current {
-            Some((model, d)) if *model == embedding.model && *d == dims_sql => false,
-            Some(_) => {
-                tx.execute_batch("DROP TABLE fact_vectors; UPDATE facts SET indexed = 0;")?;
-                true
-            }
-            None => true,
-        };
-        if reset {
-            // One flat float32 column and nothing else (ADR-0015 section 8):
-            // no INDEXED BY, no metadata, partition or auxiliary columns.
-            tx.execute_batch(&format!(
-                "CREATE VIRTUAL TABLE fact_vectors USING vec0(embedding float[{dims}] distance_metric=cosine);"
-            ))?;
-            tx.execute(
-                "INSERT OR REPLACE INTO embedding_index (only, model, dims) VALUES (1, ?1, ?2)",
-                params![embedding.model, dims_sql],
-            )?;
-        }
+        let change = Self::target_index(&tx, &embedding.model, embedding.values.len())?;
         tx.execute("DELETE FROM fact_vectors WHERE rowid = ?1", [seq])?;
         tx.execute(
             "INSERT INTO fact_vectors (rowid, embedding) VALUES (?1, ?2)",
@@ -768,7 +808,7 @@ impl Store {
         )?;
         tx.execute("UPDATE facts SET indexed = 1 WHERE seq = ?1", [seq])?;
         tx.commit()?;
-        Ok(if current.is_some() && reset {
+        Ok(if change == IndexChange::Rebuilt {
             Indexed::Reset
         } else {
             Indexed::Stored

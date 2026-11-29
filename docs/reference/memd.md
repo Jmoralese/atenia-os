@@ -40,14 +40,21 @@ in the group `atenia-llm` to reach the socket.
 
 `Status` says what search can do:
 
-* `ready`: every fact has its vector;
-* `indexing`: new facts wait for theirs (they are embedded in the background,
+* `ready`: every fact has its vector of the model memd last saw serving;
+* `indexing`: facts wait for theirs (they are embedded in the background,
   so `Remember` never waits for the model);
 * `degraded`: the local model gives no embeddings; search is by keyword only,
   and the facts are embedded once it does;
 * `scrub_pending`: see below.
 
-When the model changes, memd embeds every fact again with the new one.
+memd learns which model the local model serves from every embedding it gets:
+for a search, for a fact, and from a short probe every 30 seconds while it
+has nothing else to embed. When the model changes (another model, or the same
+one with another number of dimensions), memd rebuilds its vector index for the
+new one and embeds every fact again: `Status` is `indexing` until each fact
+has its new vector, and meanwhile search by meaning finds only the facts
+already embedded again. So a change of model is noticed at the next search or
+within about 30 seconds, even when no fact is added.
 
 **Today's atenia-llm serves no embeddings**: llama-server answers
 `/v1/embeddings` only when it is started with `--embeddings`, which

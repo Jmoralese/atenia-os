@@ -27,7 +27,7 @@ use crate::descriptor::DescriptorWriter;
 use crate::embed::{EmbedError, Embedding, LocalEmbedder};
 use crate::export::Line;
 use crate::id::IdGenerator;
-use crate::store::{Indexed, NewFact, Query, Store, StoreError};
+use crate::store::{IndexChange, Indexed, NewFact, Query, Store, StoreError};
 
 /// `Version` of the interface implementation.
 pub const VERSION: u32 = 1;
@@ -71,7 +71,8 @@ pub const TASK_SOURCE: &str = "task";
 /// Facts the indexer embeds between two looks at the store.
 const INDEX_BATCH: u32 = 16;
 
-/// How often the indexer looks for work, and probes an unavailable model.
+/// How often the indexer looks for work and, when it has none, asks the
+/// local model which model it serves (or whether it serves any).
 pub const INDEX_INTERVAL: Duration = Duration::from_secs(30);
 
 /// How often a pending scrub is retried when no call comes.
@@ -216,10 +217,37 @@ impl Memd {
         result
     }
 
+    /// Makes the store's vector index follow the model that made
+    /// `embedding` ([`Store::follow_model`]). Returns whether facts may now
+    /// wait for a vector, so the caller publishes `indexing` and has the
+    /// indexer embed them.
+    async fn follow(&self, embedding: &Embedding) -> bool {
+        let model = embedding.model.clone();
+        let dims = embedding.values.len();
+        match self.with_store(move |s| s.follow_model(&model, dims)).await {
+            Ok(IndexChange::Same) => false,
+            Ok(IndexChange::Created) => true,
+            Ok(IndexChange::Rebuilt) => {
+                tracing::info!(
+                    model = %embedding.model,
+                    dims,
+                    "the embedding model changed; every fact is indexed again"
+                );
+                true
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "the vector index cannot follow the local model");
+                false
+            }
+        }
+    }
+
     /// Embeds and stores the vector of one fact. Returns `false` when the
     /// local model is unavailable, so the indexer stops until later. A text
     /// the model refuses while it answers the probe is set aside, so one
-    /// fact cannot hold up the others.
+    /// fact cannot hold up the others; if the probe shows that the model
+    /// changed, the index is rebuilt instead and the fact is tried again
+    /// with the new one.
     async fn index_one(&self, id: FactId, text: &str) -> bool {
         if let Ok(embedding) = self.embed(text).await {
             let fact = id.clone();
@@ -238,8 +266,11 @@ impl Memd {
             }
             true
         } else {
-            if self.embed(PROBE_TEXT).await.is_err() {
+            let Ok(probe) = self.embed(PROBE_TEXT).await else {
                 return false;
+            };
+            if self.follow(&probe).await {
+                return true;
             }
             let fact = id.clone();
             match self.with_store(move |s| s.set_unindexable(&fact)).await {
@@ -256,9 +287,12 @@ impl Memd {
     }
 
     /// Embeds every fact that has no vector yet, while the local model
-    /// answers; probes it when there is nothing to embed and it is not known
-    /// to answer.
+    /// answers. When there is nothing to embed and the model has not
+    /// answered in this run, it is probed, and the index follows the model
+    /// the probe names: a model changed while every fact had its vector is
+    /// noticed here, the index is rebuilt and every fact embedded again.
     async fn index_pending(&self) {
+        let mut answered = false;
         loop {
             let batch = match self.with_store(|s| s.unindexed(INDEX_BATCH)).await {
                 Ok(b) => b,
@@ -268,16 +302,26 @@ impl Memd {
                 }
             };
             if batch.is_empty() {
-                if !matches!(self.local(), Local::Available(_)) {
-                    let _ = self.embed(PROBE_TEXT).await;
+                if answered {
+                    return;
                 }
-                return;
+                let Ok(probe) = self.embed(PROBE_TEXT).await else {
+                    return;
+                };
+                answered = true;
+                if !self.follow(&probe).await {
+                    return;
+                }
+                // `indexing` is published before the first new vector.
+                self.publish().await;
+                continue;
             }
             for (id, text) in batch {
                 if !self.index_one(id, &text).await {
                     return;
                 }
             }
+            answered = true;
             self.publish().await;
         }
     }
@@ -527,6 +571,16 @@ impl Memory1Service for Memory {
         } else {
             memd.embed(&query).await.ok()
         };
+        // The query's embedding names the model served now. If the index is
+        // of another, it is rebuilt for this one and every fact is embedded
+        // again in the background; until then this search, like any other,
+        // compares the query only with the vectors already of this model.
+        if let Some(e) = &embedding
+            && memd.follow(e).await
+        {
+            memd.publish().await;
+            memd.wake.notify_one();
+        }
         let semantic = embedding.is_some();
         let terms = query_terms(&query);
         drop(query);

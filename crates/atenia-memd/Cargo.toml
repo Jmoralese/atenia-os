@@ -35,6 +35,8 @@ zbus = { workspace = true, features = ["proxy", "service"] }
 
 [dev-dependencies]
 atenia-memd-testkit = { path = "testkit" }
+# PropertiesChanged streams in the end-to-end tests.
+futures-util = { workspace = true }
 tempfile = { workspace = true }
 toml = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "io-util"] }

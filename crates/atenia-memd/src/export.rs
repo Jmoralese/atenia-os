@@ -46,7 +46,8 @@ pub enum Line {
         schema: String,
         /// When the export started, in microseconds.
         exported_at: u64,
-        /// The model of the vectors, if any are stored.
+        /// The model of memd's vector index, if it has one: every vector in
+        /// the export is of this model.
         embedding_model: Option<String>,
         /// Their dimensions.
         embedding_dims: Option<usize>,

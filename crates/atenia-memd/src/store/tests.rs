@@ -389,6 +389,107 @@ fn a_new_model_rebuilds_the_index_and_a_refused_text_is_set_aside() {
     assert_eq!(count(&store, "SELECT count(*) FROM fact_vectors"), 0);
 }
 
+/// The index follows the model served now even when no fact waits for a
+/// vector: another name or other dimensions rebuild it in one step, so
+/// every fact waits again; the same model changes nothing.
+#[test]
+fn the_index_follows_a_model_change_with_every_fact_indexed() {
+    let f = Fixture::new();
+    let mut store = f.open();
+    let a = f.fact(&mut store, "alpha", &[]);
+    let b = f.fact(&mut store, "beta", &[]);
+    assert_eq!(store.unindexed_count().unwrap(), 0);
+    assert_eq!(store.follow_model(MODEL, DIMS).unwrap(), IndexChange::Same);
+    assert_eq!(store.unindexed_count().unwrap(), 0);
+    assert_eq!(count(&store, "SELECT count(*) FROM fact_vectors"), 2);
+
+    // Another name, the same dimensions.
+    assert_eq!(
+        store.follow_model("model-b", DIMS).unwrap(),
+        IndexChange::Rebuilt
+    );
+    assert_eq!(store.index().unwrap(), Some(("model-b".to_owned(), DIMS)));
+    assert_eq!(count(&store, "SELECT count(*) FROM fact_vectors"), 0);
+    assert_eq!(
+        store.unindexed(10).unwrap(),
+        vec![
+            (a.clone(), "alpha".to_owned()),
+            (b.clone(), "beta".to_owned())
+        ]
+    );
+    // A query of the new model is compared with its vectors only.
+    let of_b = |text: &str, dims| Embedding {
+        model: "model-b".to_owned(),
+        values: embed(text, dims),
+    };
+    assert_eq!(
+        store.set_vector(&a, &of_b("alpha", DIMS)).unwrap(),
+        Indexed::Stored
+    );
+    let query = of_b("alpha", DIMS);
+    let found = store
+        .search(&Query {
+            terms: &[],
+            embedding: Some(&query),
+            kinds: &[],
+            entity: None,
+            min_score: 0.0,
+            limit: 10,
+        })
+        .unwrap();
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].fact.id, a);
+    assert!((found[0].score - 1.0).abs() < 1e-5, "{}", found[0].score);
+
+    // The same name, other dimensions; a fact set aside is tried again.
+    store.set_unindexable(&b).unwrap();
+    assert_eq!(store.unindexed_count().unwrap(), 0);
+    assert_eq!(
+        store.follow_model("model-b", 48).unwrap(),
+        IndexChange::Rebuilt
+    );
+    assert_eq!(store.index().unwrap(), Some(("model-b".to_owned(), 48)));
+    assert_eq!(store.unindexed_count().unwrap(), 2);
+    assert_eq!(count(&store, "SELECT count(*) FROM fact_vectors"), 0);
+    assert_eq!(
+        store.set_vector(&b, &of_b("beta", 48)).unwrap(),
+        Indexed::Stored
+    );
+    assert_eq!(store.unindexed(10).unwrap(), vec![(a, "alpha".to_owned())]);
+}
+
+/// Without an index (the model never answered), following a model creates
+/// an empty one and gives facts set aside another try.
+#[test]
+fn following_a_model_without_an_index_creates_one() {
+    let f = Fixture::new();
+    let mut store = f.open();
+    let id = f.ids.fact_id().unwrap();
+    store
+        .remember(&NewFact {
+            id: &id,
+            text: "gamma",
+            kind: "note",
+            source: "person",
+            labels: Label::USER_PRIVATE,
+            task_id: None,
+            entity_ids: &[],
+            created_at: Fixture::now(),
+        })
+        .unwrap();
+    store.set_unindexable(&id).unwrap();
+    assert_eq!(store.index().unwrap(), None);
+    assert_eq!(store.unindexed_count().unwrap(), 0);
+    assert_eq!(
+        store.follow_model(MODEL, DIMS).unwrap(),
+        IndexChange::Created
+    );
+    assert_eq!(store.index().unwrap(), Some((MODEL.to_owned(), DIMS)));
+    assert_eq!(store.unindexed_count().unwrap(), 1);
+    assert_eq!(store.follow_model(MODEL, DIMS).unwrap(), IndexChange::Same);
+    assert_eq!(store.unindexed_count().unwrap(), 1);
+}
+
 #[test]
 fn search_scores_by_keyword_and_vector_and_filters() {
     let f = Fixture::new();

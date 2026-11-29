@@ -21,11 +21,13 @@ use std::time::{Duration, Instant};
 
 use atenia_memd_testkit::{DIMS, MODEL, Mode, Settings, embed, embedding_bytes, scan, store_files};
 use atenia_proto::Code;
-use atenia_proto::dbus::memory::{FactMetadata, RememberMetadata, SearchOptions};
+use atenia_proto::dbus::memory::{BUS_NAME, FactMetadata, PATH, RememberMetadata, SearchOptions};
 use atenia_proto::dbus::{Dict, owned_value, string_value};
 use atenia_proto::id::{EntityId, FactId, TaskId};
 use atenia_proto::label::{Confidentiality, Integrity, Label};
 use common::{Bus, Home, Memd, code, memory, wait_status};
+use futures_util::StreamExt;
+use zbus::fdo::{PropertiesChangedStream, PropertiesProxy};
 
 fn task() -> TaskId {
     TaskId::parse(&format!("01{}", "0".repeat(24))).unwrap()
@@ -371,6 +373,139 @@ async fn search_is_semantic_with_the_local_model_and_by_keyword_without() {
     let _memd = Memd::start(&home, &bus, "info").await;
     assert_eq!(memory.fact_count().await.unwrap(), 2);
     wait_status(&memory, "ready").await;
+}
+
+/// A query without a word of `fact` whose stand-in embedding of `dims`
+/// dimensions is close to the fact's, and that similarity.
+fn close_query(fact: &str, dims: usize) -> (&'static str, f64) {
+    let target = embed(fact, dims);
+    [
+        "gamma delta",
+        "epsilon zeta",
+        "eta theta",
+        "iota kappa",
+        "lambda mu",
+        "nu xi",
+        "omicron pi",
+        "rho sigma",
+        "tau upsilon",
+        "phi chi",
+        "psi omega",
+    ]
+    .into_iter()
+    .map(|q| (q, dot(&embed(q, dims), &target)))
+    .find(|(_, s)| *s > 0.15)
+    .expect("one candidate query is close to the fact")
+}
+
+/// The `Status` values memd publishes, in order, up to and including the
+/// first `ready`.
+async fn statuses_until_ready(changes: &mut PropertiesChangedStream) -> Vec<String> {
+    let deadline = Instant::now() + Duration::from_secs(90);
+    let mut seen = Vec::new();
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let Ok(Some(signal)) = tokio::time::timeout(left, changes.next()).await else {
+            panic!("no `ready` published; Status went {seen:?}");
+        };
+        let args = signal.args().unwrap();
+        assert_eq!(args.interface_name().as_str(), "org.atenia.Memory1");
+        if let Some(value) = args.changed_properties().get("Status") {
+            let status = <&str>::try_from(value).unwrap().to_owned();
+            let ready = status == "ready";
+            seen.push(status);
+            if ready {
+                return seen;
+            }
+        }
+    }
+}
+
+/// The search by meaning finds `id` with exactly `similarity`.
+async fn found_by_meaning(
+    memory: &atenia_proto::dbus::memory::Memory1Proxy<'_>,
+    query: &str,
+    id: &str,
+    similarity: f64,
+) {
+    let results = memory.search(query, &search_all()).await.unwrap();
+    let hit = results
+        .iter()
+        .find(|r| r.0 == id)
+        .unwrap_or_else(|| panic!("the fact is not found by meaning: {results:?}"));
+    assert!(
+        (hit.1 - similarity).abs() < 1e-4,
+        "score {} is not the cosine similarity {similarity}",
+        hit.1
+    );
+}
+
+/// The local model changes while every fact has its vector, and no fact is
+/// added: memd rebuilds the index for the new model, `Status` goes through
+/// `indexing` back to `ready`, and a query that shares no word with a fact
+/// finds it by meaning again. First another model name, noticed at the
+/// next search; then other dimensions, noticed by the indexer's probe with
+/// no call at all (within the 30-second indexer interval).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_changed_local_model_reindexes_every_fact_without_a_new_fact() {
+    let bus = Bus::start();
+    let home = Home::new();
+    let (first, _) = home.serve_embeddings(Settings::default());
+    let _memd = Memd::start(&home, &bus, "info").await;
+    let conn = bus.connect().await;
+    let memory = memory(&conn).await;
+    let fact = "alpha beta";
+    let id = memory.remember(fact, &Dict::new()).await.unwrap();
+    // More facts than the indexer embeds in one batch (16), so `indexing`
+    // is published between two batches however fast the stand-in answers.
+    for i in 0..24 {
+        memory
+            .remember(&format!("filler number {i}"), &Dict::new())
+            .await
+            .unwrap();
+    }
+    wait_status(&memory, "ready").await;
+    assert_eq!(memory.embedding_model().await.unwrap(), MODEL);
+    let (query, similarity) = close_query(fact, DIMS);
+    found_by_meaning(&memory, query, id.as_str(), similarity).await;
+
+    let props = PropertiesProxy::builder(&conn)
+        .destination(BUS_NAME)
+        .path(PATH)
+        .build()
+        .await
+        .unwrap();
+    let mut changes = props.receive_properties_changed().await.unwrap();
+
+    // Another model, the same dimensions: the next search notices it.
+    first.abort();
+    let renamed = "atenia-test-embedder-b";
+    let (second, _) = home.serve_embeddings(Settings {
+        model: renamed.to_owned(),
+        ..Settings::default()
+    });
+    memory.search(query, &search_all()).await.unwrap();
+    let went = statuses_until_ready(&mut changes).await;
+    assert!(went.iter().any(|s| s == "indexing"), "{went:?}");
+    assert_eq!(memory.status().await.unwrap(), "ready");
+    assert_eq!(memory.embedding_model().await.unwrap(), renamed);
+    found_by_meaning(&memory, query, id.as_str(), similarity).await;
+
+    // The same model name with other dimensions, and no call: the
+    // indexer's probe notices it.
+    second.abort();
+    let dims = 48;
+    let _third = home.serve_embeddings(Settings {
+        model: renamed.to_owned(),
+        dims,
+        ..Settings::default()
+    });
+    let went = statuses_until_ready(&mut changes).await;
+    assert!(went.iter().any(|s| s == "indexing"), "{went:?}");
+    assert_eq!(memory.fact_count().await.unwrap(), 25);
+    assert_eq!(memory.embedding_model().await.unwrap(), renamed);
+    let (query, similarity) = close_query(fact, dims);
+    found_by_meaning(&memory, query, id.as_str(), similarity).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

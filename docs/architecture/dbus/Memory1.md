@@ -42,6 +42,12 @@ similarity counts as 0). Facts with score 0 or below `min_score` are left
 out; results are sorted by score, newer first on a tie. While the local model
 gives no embeddings (`Status` `degraded`) search is by keyword only.
 
+The current model is the one the local runtime serves now. When it changes
+(another model, or other dimensions), memd notices at the next search or
+within about 30 seconds, rebuilds its vector index for it and embeds every fact
+again in the background: `Status` is `indexing` until that is done, and only
+facts already embedded with the new model are compared by meaning meanwhile.
+
 * Errors: `InvalidArgument` (an empty or oversized query, a malformed option).
 
 ```
