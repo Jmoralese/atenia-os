@@ -16,6 +16,9 @@ path = "src/main.rs"
 [dependencies]
 atenia-common = { path = "../atenia-common" }
 atenia-proto = { path = "../atenia-proto" }
+# openat(2) with O_PATH and statx(2) for the second layer of a result's
+# label (taint::paths): whether a read path resolves without links (ADR-0012).
+rustix = { workspace = true, features = ["fs"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
@@ -29,6 +32,9 @@ tracing = { workspace = true }
 zbus = { workspace = true, features = ["proxy", "service", "p2p"] }
 
 [dev-dependencies]
+# The taint tests check every call with capd's own service and policy, as
+# taskd does (ADR-0005, ADR-0012).
+atenia-capd = { path = "../atenia-capd" }
 # The tests route model calls through the real router with its mock
 # provider, as taskd forwards them to routerd (ADR-0007).
 atenia-routerd = { path = "../atenia-routerd" }

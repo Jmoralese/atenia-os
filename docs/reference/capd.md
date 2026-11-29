@@ -56,6 +56,34 @@ Under a grant on your home, capd keeps some places out of reach
 A grant on a device on your local network, named by its address, also needs
 polkit; loopback, link-local and multicast addresses are refused.
 
+## When you are asked
+
+A call inside the grant still waits for your decision when it is one of
+these (ADR-0012, ADR-0005 rule 6). It does not matter what the model
+believes or what a web page or a document told it: taskd labels what the
+task has seen, and capd decides from the labels and the tool's trusted
+manifest.
+
+* **It cannot be undone**: an action its manifest declares `irreversible`
+  (sending mail, paying, a permanent delete), a change to a file that no
+  snapshot or journal covers, and an action that says it changes files but
+  names none of them in its arguments. Even when the task has read nothing
+  but your own request.
+* **It could send private data out** after the task has read something it
+  cannot trust (any tool result, a fetched page, a file from your
+  Downloads): a call of a tool that can reach the network, while the task's
+  context or the tool's sandbox holds anything private. Everything is
+  private unless it comes from a directory you declared public, a tool
+  whose manifest says its output is public, or a request you marked public.
+  A "read-only" fetch counts: its URL leaves the machine.
+* **It would make private data public**: writing into a directory you
+  declared public while the task or the tool holds anything private, also
+  when the request is your own.
+
+Approving runs that exact call once; the same call again asks again. Changes
+that snapshots or the journal cover run without asking, because you can undo
+them.
+
 ## Files
 
 | Path | What |
