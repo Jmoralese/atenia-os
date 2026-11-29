@@ -250,25 +250,29 @@ impl Capd for NoCapd {
     }
 }
 
+/// routerd's router with only its mock local model, as taskd would forward
+/// model calls to `Router1.Complete`; `dir` holds its configuration layers
+/// (no provider is configured).
+pub fn mock_router() -> (Router, MockProvider, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let mock = MockProvider::default();
+    let router = Router::new(RouterParts {
+        config: RouterConfig::default(),
+        layers: ConfigLayers::with_dirs(dir.path().join("vendor"), dir.path().join("admin"), None),
+        user_config_dir: None,
+        mode_file: None,
+        keys: Arc::new(MemoryKeyStore::default()),
+        local: Arc::new(MockLocal::new(mock.clone())),
+        capd: Arc::new(NoCapd),
+        transport: Arc::new(NoTransport),
+    })
+    .unwrap();
+    (router, mock, dir)
+}
+
 impl FakeTaskd {
     pub fn new(info: TaskInfo) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let mock = MockProvider::default();
-        let router = Router::new(RouterParts {
-            config: RouterConfig::default(),
-            layers: ConfigLayers::with_dirs(
-                dir.path().join("vendor"),
-                dir.path().join("admin"),
-                None,
-            ),
-            user_config_dir: None,
-            mode_file: None,
-            keys: Arc::new(MemoryKeyStore::default()),
-            local: Arc::new(MockLocal::new(mock.clone())),
-            capd: Arc::new(NoCapd),
-            transport: Arc::new(NoTransport),
-        })
-        .unwrap();
+        let (router, mock, dir) = mock_router();
         Self {
             info: Arc::new(Mutex::new(info)),
             context: Arc::new(Vec::new()),
