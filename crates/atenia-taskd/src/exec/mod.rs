@@ -153,18 +153,22 @@ impl Executor {
     }
 
     /// Stops every task unit the user manager has loaded (ADR-0004,
-    /// "Lifecycle"): at start-up none has a channel to this taskd. Returns
-    /// the tasks the units belonged to.
+    /// "Lifecycle"): at start-up none has a channel to this taskd. It waits
+    /// up to a minute for the stop jobs to finish, so the names are free
+    /// again when taskd serves. Returns the tasks the units belonged to.
     ///
     /// # Errors
     ///
     /// Returns an error if the units cannot be listed; a unit that cannot be
     /// stopped is logged.
     pub async fn reconcile(&self) -> zbus::Result<Vec<TaskId>> {
+        // Subscribed before the first stop, so no JobRemoved is missed.
+        let mut removed = self.manager.receive_job_removed().await?;
         let rows = self
             .manager
             .list_units_by_patterns(&[], &units::UNIT_PATTERNS)
             .await?;
+        let mut jobs = Vec::new();
         let mut tasks = Vec::new();
         for row in rows {
             let unit = row.0;
@@ -177,12 +181,36 @@ impl Executor {
                 active = %row.3,
                 "stopping a task unit left from before this taskd"
             );
-            if let Err(e) = self.manager.stop_unit(&unit, "replace").await {
-                tracing::warn!(atenia_task = %task, unit = %unit, error = %e, "unit not stopped");
+            match self.manager.stop_unit(&unit, "replace").await {
+                Ok(job) => jobs.push(job),
+                Err(e) => {
+                    tracing::warn!(atenia_task = %task, unit = %unit, error = %e, "unit not stopped");
+                }
             }
             if !tasks.contains(&task) {
                 tasks.push(task);
             }
+        }
+        // Wait for the stops before taskd serves: a task resumed at once
+        // would otherwise ask for units whose names are still taken by the
+        // stopping ones, and an agent that ignores SIGTERM keeps its unit
+        // for TimeoutStopSec=.
+        let waited = tokio::time::timeout(JOB_TIMEOUT, async {
+            while !jobs.is_empty() {
+                let Some(signal) = removed.next().await else {
+                    return;
+                };
+                if let Ok(args) = signal.args() {
+                    jobs.retain(|j| args.job != *j);
+                }
+            }
+        })
+        .await;
+        if waited.is_err() {
+            tracing::warn!(
+                left = jobs.len(),
+                "task units left from before did not stop in time"
+            );
         }
         Ok(tasks)
     }

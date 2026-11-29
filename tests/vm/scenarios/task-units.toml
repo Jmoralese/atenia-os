@@ -113,9 +113,12 @@ timeout_s = 60
 [[step]]
 name = "systemctl --user status of the slice shows the planning limits"
 run = '''id=$(cat /tmp/tu-probe)
-systemctl --machine=live@.host --user status --no-pager "app-atenia-task-$id.slice" | sed "s/$id/ID/g" | tee /dev/stderr | grep -E '^ +(Tasks|Memory|CPU):' | sed -E 's/^ +//; s/^(Tasks): [0-9]+/\1: N/; s/^(Memory): [0-9.]+[BKMG]/\1: N/; s/ available: [^)]*//; s/ peak: [^ )]*//; s/^(CPU): .*/\1/' '''
+systemctl --machine=live@.host --user status --no-pager "app-atenia-task-$id.slice" | sed "s/$id/ID/g" | tee /dev/stderr | grep -E '^ +(Tasks|Memory|CPU):' | sed -E 's/^ +//; s/^(Tasks): [0-9]+/\1: N/; s/^(Memory): [0-9.]+[BKMG]/\1: N/; s/, (available|peak): [^,)]*//g; s/^(CPU): .*/\1/' '''
 expect_stdout = '^Tasks: N \(limit: 64\)\nMemory: N \(high: 921\.[56]M,? max: 1G\)\nCPU$'
 
+# systemctl show prints the empty allow-list of RestrictAddressFamilies= as
+# nothing and SystemCallErrorNumber= as a number on systemd 262; the sockets
+# probe below shows that the empty list refuses every family.
 [[step]]
 name = "the slice and the agent service have the ADR-0004 settings"
 run = '''id=$(cat /tmp/tu-probe)
@@ -143,13 +146,13 @@ ProtectKernelTunables=yes
 ProtectKernelLogs=yes
 ProtectClock=yes
 RestrictNamespaces=yes
-RestrictAddressFamilies=none
+RestrictAddressFamilies=(none)?
 RestrictSUIDSGID=yes
 NoNewPrivileges=yes
 MemoryDenyWriteExecute=yes
 LimitCORE=0
 UMask=0077
-SystemCallErrorNumber=EPERM
+SystemCallErrorNumber=(EPERM|1)
 MemoryMax=1073741824
 MemoryHigh=966367638
 CPUQuotaPerSecUSec=1s
@@ -201,10 +204,12 @@ name = "probe: no device, terminal or shared memory of the person"
 run = "tu probe \"$(cat /tmp/tu-probe)\" dev"
 expect_stdout = '^\{"/dev/hidraw0":"(ENOENT|EACCES)","/dev/input/event0":"(ENOENT|EACCES)","/dev/kmsg":"(ENOENT|EACCES)","/dev/kvm":"(ENOENT|EACCES)","/dev/pts/[0-9]+":"(ENOENT|EACCES)","/dev/sda":"(ENOENT|EACCES)","/dev/shm/atenia-secret":"(ENOENT|EACCES)","/dev/snd/controlC0":"(ENOENT|EACCES)","/dev/sr0":"(ENOENT|EACCES)","/dev/vda":"(ENOENT|EACCES)","/dev/video0":"(ENOENT|EACCES)","entries":("EACCES"|\[[^]]*\]),"probe":"dev","shm_entries":("EACCES"|\[\])\}$'
 
+# The live ISO has no /media (Arch's filesystem package does not ship it), so
+# taskd leaves it out of TemporaryFileSystem= and the probe finds nothing.
 [[step]]
 name = "probe: no core dump, journal, mail, /srv, /opt, /mnt or /media"
 run = "tu probe \"$(cat /tmp/tu-probe)\" system"
-expect_stdout = '^\{"coredump":"(ENOENT|EACCES)","journal":"(ENOENT|EACCES)","mail":"(ENOENT|EACCES)","media":("EACCES"|\[\]),"mnt":("EACCES"|\[\]),"opt":("EACCES"|\[\]),"probe":"system","srv":("EACCES"|\[\]),"var":("EACCES"|\[\])\}$'
+expect_stdout = '^\{"coredump":"(ENOENT|EACCES)","journal":"(ENOENT|EACCES)","mail":"(ENOENT|EACCES)","media":("EACCES"|"ENOENT"|\[\]),"mnt":("EACCES"|\[\]),"opt":("EACCES"|\[\]),"probe":"system","srv":("EACCES"|\[\]),"var":("EACCES"|\[\])\}$'
 
 [[step]]
 name = "probe: no io_uring, no user namespace, nothing outside /usr, nothing writable"
@@ -215,7 +220,9 @@ expect_stdout = '^\{"etc_hostname":"EACCES","io_uring_setup":"EPERM","probe":"ke
 name = "systemd-analyze --user security of the agent unit and of taskd (recorded)"
 run = '''id=$(cat /tmp/tu-probe)
 for u in "atenia-agent-$id.service" atenia-taskd.service; do
-  systemd-analyze --machine=live@.host --user security --no-pager "$u" | sed "s/$id/ID/g"
+  # systemd-analyze cannot reach a user manager over --machine.
+  runuser -u live -- env XDG_RUNTIME_DIR=/run/user/1100 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1100/bus \
+    systemd-analyze --user security --no-pager "$u" | sed "s/$id/ID/g"
 done | tee /dev/stderr | grep -o 'Overall exposure level for [^:]*: [0-9.]* [A-Z]*' '''
 expect_stdout = '^Overall exposure level for atenia-agent-ID\.service: [0-9.]+ [A-Z]+\nOverall exposure level for atenia-taskd\.service: [0-9.]+ [A-Z]+$'
 timeout_s = 60

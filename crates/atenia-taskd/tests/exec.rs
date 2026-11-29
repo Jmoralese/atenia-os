@@ -68,6 +68,9 @@ struct ManagerState {
     unref: Vec<String>,
     /// Units `ListUnitsByPatterns` reports besides the loaded ones.
     leftovers: Vec<String>,
+    /// How long the stop job of a leftover unit takes, as for an agent that
+    /// ignores SIGTERM; the unit is listed until its job is removed.
+    leftover_stop: Duration,
     /// Every `StartTransientUnit` fails.
     refuse_starts: bool,
     channels: HashMap<String, OwnedFd>,
@@ -176,7 +179,20 @@ impl MockManager {
             announce(server, &n).await;
         }
         let (id, job) = self.job();
-        Self::job_removed(&emitter, id, job.clone(), &name, "done").await?;
+        let delay = {
+            let s = self.0.lock().unwrap();
+            s.leftovers.contains(&name).then_some(s.leftover_stop)
+        };
+        if let Some(delay) = delay {
+            let (state, emitter, job) = (Arc::clone(&self.0), emitter.to_owned(), job.clone());
+            tokio::spawn(async move {
+                tokio::time::sleep(delay).await;
+                state.lock().unwrap().leftovers.retain(|n| *n != name);
+                let _ = Self::job_removed(&emitter, id, job, &name, "done").await;
+            });
+        } else {
+            Self::job_removed(&emitter, id, job.clone(), &name, "done").await?;
+        }
         Ok(job)
     }
 
@@ -646,12 +662,19 @@ async fn units_left_from_before_are_stopped_at_start_and_their_tasks_interrupted
             .unwrap();
     }
     let names = UnitNames::of(&id);
-    systemd.lock().leftovers = vec![names.agent.clone(), names.slice.clone()];
+    {
+        let mut s = systemd.lock();
+        s.leftovers = vec![names.agent.clone(), names.slice.clone()];
+        s.leftover_stop = Duration::from_millis(700);
+    }
 
     let _taskd = taskd(&home, &bus, planning(600)).await;
     let stopped = systemd.lock().stopped.clone();
     assert!(stopped.contains(&names.agent), "{stopped:?}");
     assert!(stopped.contains(&names.slice), "{stopped:?}");
+    // taskd served only once the stops had finished, so a Resume cannot
+    // meet the old units' names still taken.
+    assert_eq!(systemd.lock().leftovers, Vec::<String>::new());
     let conn = bus.connect().await;
     let task = task(&conn, &id).await;
     assert_eq!(task.state().await.unwrap(), "interrupted");
