@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests of the graphical session's files (data/session/) and of their
 # PKGBUILD (packaging/arch/atenia-session/) that need no desktop: the greetd
-# configuration logs nobody in automatically (ADR-0014 point 3, issue #30),
+# configuration logs nobody in automatically (ADR-0017 point 3, issue #30),
 # the drop-in points greetd at it, the paths the files name are the paths the
 # package installs them at, and the session launcher, labwc's autostart and
 # its shutdown script do what they must, run against fake programs.

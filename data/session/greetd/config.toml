@@ -6,8 +6,9 @@
 #
 # There is no [initial_session], so nobody is ever logged in without
 # authenticating: an installed system logs nobody in automatically on any
-# console (ADR-0014 point 3, threat model C61, issue #30).
-# tests/packaging/build.test.sh fails if one is added.
+# console (ADR-0017 point 3, threat model C61, issue #30).
+# tests/packaging/session.test.sh (this file) and packages.test.sh (the
+# built package) fail if one is added.
 
 [terminal]
 # The first virtual console; greetd.service conflicts with getty@tty1.service,

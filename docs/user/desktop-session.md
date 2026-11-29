@@ -23,7 +23,7 @@ configuration and services, and the greeter hides it (it runs with
 directory).
 
 Nobody is logged in automatically
-([ADR-0014](../adr/0014-serial-autologin-test-images.md) point 3): the
+([ADR-0017](../adr/0017-live-medium-login.md) point 3): the
 package's greetd configuration, `/usr/share/atenia/greetd/config.toml`, has
 no `[initial_session]`, so greetd only ever shows the login screen.
 
@@ -39,7 +39,7 @@ When you log out, the login screen comes back.
 
 ### On the live medium
 
-The live ISO is a test image (ADR-0014 point 1) and its login works
+The live ISO is a test image (ADR-0017 point 1) and its login works
 differently:
 
 * At boot, greetd starts the AtenIA OS session **once, without a password**,

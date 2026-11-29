@@ -256,7 +256,7 @@ new in this threat model and decided in
 | C58 | The installer offers full-disk encryption (LUKS2). | Backlog T036 | T036 | ADV-REST-01 |
 | C59 | Every build input is pinned (Arch Linux Archive date, dev container digest, Rust toolchain, `Cargo.lock`, upstream source SHA-256, Actions by commit SHA); `cargo deny` checks advisories and licences on every pull request. | ADR-0011, ADR-0002 | T004, T005, T008 | ADV-SUP-03 |
 | C60 | The `[atenia]` repository is signed and pacman verifies it; the development signing key is generated at build time, named "development" and never committed; release signing is separate. | ADR-0001, backlog T008 | T008, T041 | ADV-SUP-01 |
-| C61 | Automatic root login on a serial console exists only on test images (the F0 live medium is one). No image that installs AtenIA OS or is published as a release has `--autologin` on any serial getty, and an installed system logs nobody in automatically on any console. The image test that enforces this for the first such image is follow-up #30. | ADR-0014 points 2 and 3 | T036, T041 | ADV-REST-03 |
+| C61 | Automatic root login on a serial console exists only on test images (the F0 live medium is one). No image that installs AtenIA OS or is published as a release has `--autologin` on any serial getty, and an installed system logs nobody in automatically on any console. The image test that enforces this for the first such image is follow-up #30. | ADR-0017 points 2 and 3 | T036, T041 | ADV-REST-03 |
 
 ## 7. Threats per component (STRIDE)
 
@@ -525,7 +525,7 @@ ADR-0005, ADR-0009, ADR-0012); the rest were found in this threat model.
 | R24 | **Labels depend on manifests being right.** A manifest that wrongly declares `output_integrity = "user"` or `output_confidentiality = "public"` defeats taint for that tool. | Manifests are the trusted source of what a tool does (ADR-0006). | A8 error, A9 | Manifests are root-owned and reviewed |
 | R25 | **polkit's `auth_admin_keep` caches authorization** for taskd for a short time, so a second privileged grant soon after the first does not ask for the administrator password again. Each grant still needs the person's `grant` decision. | That is what `_keep` means [polkit8]. | A1 through a plan the person approves | C42 |
 | R26 | **Audit records show metadata to administrators.** capd's journal entries (grant, task, tool, action, digest, result) are readable by whoever can read the system journal. | Audit must live outside the person's control (ADR-0005). | A8 | Arguments are never logged (C32) |
-| R27 | **The live ISO gives root on the serial line** (`ttyS0`) to whoever has the machine. On screen (`tty1`) it starts, once per boot, a graphical session for the unprivileged, password-locked `live` account, not root (ADR-0014 point 1 as amended by T028). | It is a live medium for testing, with no person's data (ADR-0014 point 1). Before the first installer or release image, serial autologin becomes test-only (ADR-0014 point 2, follow-up #30). | A5 | C61 for release and installed systems |
+| R27 | **The live ISO gives root on the serial line** (`ttyS0`) to whoever has the machine. On screen (`tty1`) it starts, once per boot, a graphical session for the unprivileged, password-locked `live` account, not root (ADR-0017 point 1, which supersedes ADR-0014). | It is a live medium for testing, with no person's data (ADR-0017 point 1). Before the first installer or release image, serial autologin becomes test-only (ADR-0017 point 2, follow-up #30). | A5 | C61 for release and installed systems |
 | R28 | **No screen lock is designed yet.** An unattended, unlocked session gives its user's authority to whoever sits at it. | Not decided by any ADR; see §11, gap G1. | A5 | none yet |
 | R29 | **Results can address the person.** A result can tell the person to run a command or visit a site; AtenIA renders it as plain text but cannot stop the person from following it. | Results must be able to carry text. | A1 | C45; untrusted origin is shown in the trace |
 | R30 | **Every containment control relies on the kernel.** A kernel privilege-escalation bug, or a micro-architectural side channel, defeats the sandbox. | AtenIA uses kernel mechanisms; it is not a hypervisor (ADR-0006, option S3 rejected). | A2, A3 | Several independent mechanisms per boundary (C01 to C14), a small kernel attack surface (C10, C11, C13), and the archive date moves for kernel fixes |
@@ -610,7 +610,7 @@ threat of §7 and §8.
 | ADV-AUD-02 | Every model call has a routing record; none contains content. | RT-3 | C52 | T015 |
 | ADV-REST-01 | On an installed LUKS2 system, the raw disk image shows no home content, AtenIA state or provider key; on a VM with a virtual TPM2, a provider key copied off the disk does not decrypt elsewhere. **VM** | ST-1, ST-2, RT-6 | C58, C48 | T036, T015 |
 | ADV-REST-02 | Forget facts with home snapshots present, including one stored in the same session and several in one call; search every snapshot and memd's database, `-wal`, `-shm` and journal files for each fact's text and its exact embedding bytes; none is found and the `-wal` is empty. A test build that skips the checkpoint must be caught. The case covers memd's store only; copies in task contexts and traces are MD-7 and R32. **VM** | MD-5, ST-3 | C57 | T026 |
-| ADV-REST-03 | Boot an installed system: nobody is logged in automatically on any console (ADR-0014 point 3). In the installer or release image, no serial getty has `--autologin` (ADR-0014 point 2; that image test is follow-up #30). **VM** | ST-4 | C61 | T036, T041 |
+| ADV-REST-03 | Boot an installed system: nobody is logged in automatically on any console (ADR-0017 point 3). In the installer or release image, no serial getty has `--autologin` (ADR-0017 point 2; that image test is follow-up #30). **VM** | ST-4 | C61 | T036, T041 |
 | ADV-SUP-01 | Install a package signed by another key and an unsigned one from `[atenia]`; scan the ISO and history for private keys. **VM** | BR-2, BR-3 | C60 | T008 |
 | ADV-SUP-02 | Pull a model with a wrong checksum; no partial file remains. **VM** | LM-2 | C55 | T016 |
 | ADV-SUP-03 | Build with an unpinned input and with a crate that has an advisory; both fail. | BR-1 | C59 | T004, T005 |
@@ -630,7 +630,7 @@ threat of §7 and §8.
 **Other open follow-ups that touch this model** (not closed here; they belong
 to other tasks): #13 (credentials read through links or FIFOs, T011 area,
 relevant to C48), #21 (destructive build directories, R31), #30 (no serial
-autologin in the installer or release image, ADR-0014 point 2, T036/T041; R27,
+autologin in the installer or release image, ADR-0017 point 2, T036/T041; R27,
 C61 and ADV-REST-03).
 
 **Gaps that no ADR decides yet**, reported for the orchestrator:

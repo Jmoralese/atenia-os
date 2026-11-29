@@ -507,7 +507,7 @@ impl<M: Machine> Runner<M> {
                 Err(WaitError::Timeout(_)) => {
                     let tail = self.console.tail(3).join(" | ");
                     let hint = if tail.contains("Password:") || tail.ends_with("login: ") {
-                        " (the console asks for a login: the image does not log root in on ttyS0; the harness needs a test image, ADR-0014)"
+                        " (the console asks for a login: the image does not log root in on ttyS0; the harness needs a test image, ADR-0017)"
                     } else {
                         ""
                     };

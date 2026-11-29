@@ -5,7 +5,7 @@ session on screen (labwc, an empty desktop with a terminal on `Ctrl+Alt+T`;
 see [desktop-session.md](desktop-session.md)) and to a root shell on the
 serial console; it has no agent services, no shell or panel and no installer
 yet ([iso/README.md](../../iso/README.md)). It is a test image
-([ADR-0014](../adr/0014-serial-autologin-test-images.md)): root is logged in
+([ADR-0017](../adr/0017-live-medium-login.md)): root is logged in
 automatically on the serial console, and the unprivileged `live` account on
 screen. Use it in a virtual machine, never with real data.
 

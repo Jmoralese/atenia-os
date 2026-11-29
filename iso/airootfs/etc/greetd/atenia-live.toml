@@ -9,9 +9,9 @@
 # boot, also not after a logout or a restart of greetd). The live account's
 # password is locked and it has no sudo, so after a logout the greeter
 # appears and nobody can log in from it; reboot for a new live session.
-# This is a test image (ADR-0014 point 1). An installed system uses the
+# This is a test image (ADR-0017 point 1). An installed system uses the
 # package's file, which has no [initial_session] and logs nobody in
-# automatically (ADR-0014 point 3, issue #30). See
+# automatically (ADR-0017 point 3, issue #30). See
 # docs/user/desktop-session.md.
 
 [terminal]

@@ -1,5 +1,5 @@
 ---
-status: accepted
+status: superseded by ADR-0017
 date: 2026-11-28
 decision-makers: architect role (reviewed in the T007 pull request; issue #18)
 ---
@@ -47,20 +47,9 @@ Chosen option: **C**.
 
 1. Until the installer (T036) or release engineering (T041) starts, the only
    image is the F0 live medium, and it **is a test image** in the sense of
-   ADR-0013: it logs root in on `ttyS0` only. Its root password stays locked.
-   It is called pre-alpha and is not published.
-
-   *Amended by T028 (2026-11-29).* This point first said the medium also logs
-   root in on `tty1`, like archiso's `releng` profile. Since T028, `tty1`
-   belongs to greetd (ADR-0008), and no console logs root in except `ttyS0`.
-   The live medium's own greetd configuration
-   (`iso/airootfs/etc/greetd/atenia-live.toml`) starts the graphical session
-   once per boot, without a password, for `live`: an unprivileged account in
-   no extra group and with no sudo, whose password is locked like every other
-   account's on the medium. After a logout the greeter appears and nobody can
-   log in from it. That configuration exists only on the live medium; the
-   `atenia-session` package's greetd configuration has no
-   `[initial_session]`, so point 3 is unchanged.
+   ADR-0013: it logs root in on `ttyS0` and, like archiso's `releng` profile,
+   on `tty1`. Its root password stays locked. It is called pre-alpha and is
+   not published.
 2. **No image that installs AtenIA OS or that is published as a release logs
    root in on a serial port.** The task that first builds such an image
    (T036 or T041, whichever comes first) makes the serial autologin a
@@ -87,13 +76,8 @@ Chosen option: **C**.
 
 ### Confirmation
 
-* `tests/iso/image.test.sh`: the medium has exactly one getty drop-in,
-  `serial-getty@ttyS0.service.d/autologin.conf`, which logs root in on
-  `ttyS0`; root's password is locked; every account's password is locked and
-  none is empty; `live` is in no extra group; greetd starts with the live
-  configuration, which has an `[initial_session]`, and the package's
-  configuration has none. (Amended by T028; before it, this check was root
-  on `ttyS0` and `tty1` and nowhere else.)
+* `tests/iso/image.test.sh`: root is logged in automatically on `ttyS0` and
+  `tty1` and nowhere else, and root's password is locked.
 * `tests/vm/scenarios/boot-smoke.toml`: the serial shell is root
   (`id -un`) and `passwd --status root` reports a locked password (`L`).
 * Point 2 is confirmed by the image test that T036 or T041 adds; the

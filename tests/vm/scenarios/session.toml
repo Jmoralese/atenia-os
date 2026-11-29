@@ -12,7 +12,7 @@
 # Part 2 is the installed-system path: the live drop-in, greetd's "already
 # logged in once" mark and the live account are removed, so greetd runs the
 # package's configuration exactly as an installed system does. Nobody is logged in
-# automatically (ADR-0014 point 3, issue #30); a wrong password is refused
+# automatically (ADR-0017 point 3, issue #30); a wrong password is refused
 # (screenshot "installed-login-failed"); a person with a password logs
 # in through ReGreet with the keyboard, where AtenIA OS is the only session
 # offered, and reaches the same session, atenia-taskd included (screenshots

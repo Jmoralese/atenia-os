@@ -126,7 +126,7 @@ before any VM starts, so a typo cannot silently weaken a test.
   directory and QEMU connects to both when it starts, the serial console and
   QMP, so no console output is lost before the harness is connected.
 * **Commands** (`run`, `copy_out`, the journal): the image must log root in
-  on `ttyS0` (a test image, [ADR-0014](../../docs/adr/0014-serial-autologin-test-images.md)).
+  on `ttyS0` (a test image, [ADR-0017](../../docs/adr/0017-live-medium-login.md)).
   Before the first command the harness sends one setup line that turns off
   echo, line editing, prompts and kernel messages on the console
   (`dmesg -n 1`; the boot messages before it are in `serial.log`). The line
