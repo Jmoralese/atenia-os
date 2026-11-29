@@ -22,14 +22,6 @@ Reports go through GitHub's private vulnerability reporting:
 
 GitHub's instructions are at
 <https://docs.github.com/en/code-security/security-advisories/guidance-on-reporting-and-writing-information-about-vulnerabilities/privately-reporting-a-security-vulnerability>.
-
-While the repository is private, GitHub does not offer private vulnerability
-reporting for it, so the button is not there yet. The maintainers will enable
-it before the repository is made public. Until then, if you have access to the
-repository and find a security problem, tell a maintainer listed in
-[MAINTAINERS](MAINTAINERS) directly and privately, and do not write it in an
-issue or pull request.
-
 ## What to include
 
 - The component and the commit, package version or ISO build you tested.

@@ -22,6 +22,7 @@
 //! | [`tools`] | The offered tools and the names the model calls them by. |
 //! | [`session`] | The client side of `TaskRuntime1`, with bounded streams. |
 //! | [`protocol`] | `TaskRuntime1` itself: service trait, server and proxy. |
+//! | [`taint`] | taskd's side: the labels of a task's context, calls and results (ADR-0012). |
 //!
 //! **Pre-alpha.** The loop is tested against a stand-in for taskd that
 //! routes model calls through routerd's router with its mock provider; taskd
@@ -32,4 +33,5 @@ pub mod budget;
 pub mod context;
 pub mod protocol;
 pub mod session;
+pub mod taint;
 pub mod tools;

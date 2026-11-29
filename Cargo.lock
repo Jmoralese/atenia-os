@@ -65,10 +65,12 @@ dependencies = [
 name = "atenia-agent"
 version = "0.0.0"
 dependencies = [
+ "atenia-capd",
  "atenia-common",
  "atenia-proto",
  "atenia-routerd",
  "futures-util",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

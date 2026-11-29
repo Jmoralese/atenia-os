@@ -4,13 +4,18 @@
 //! trusted manifests, the configuration and the time), so they can be
 //! property-tested; the service ([`crate::service`]) only loads the inputs,
 //! applies the result in one transaction and writes the audit record.
+//!
+//! [`evaluate`] reads ADR-0005 rules 1 to 7 in order. Rule 6, the
+//! irreversibility and taint policy of ADR-0012, is [`taint`].
+
+pub mod taint;
 
 use atenia_proto::capability::{
-    Access, Capability, Grant, GrantPath, GrantRequest, GrantState, NeedsDecisionReason,
-    Preapproved, RemotePolicy, Scope, Sha256Digest, ToolId, Verdict,
+    Access, Capability, Grant, GrantPath, GrantRequest, GrantState, Preapproved, RemotePolicy,
+    Scope, Sha256Digest, ToolId, Verdict,
 };
 use atenia_proto::catalog::Code;
-use atenia_proto::label::{Confidentiality, Integrity, Label};
+use atenia_proto::label::{Confidentiality, Label};
 use atenia_proto::reversibility::Effect;
 use atenia_proto::time::Timestamp;
 
@@ -304,7 +309,6 @@ pub fn evaluate(input: &CheckInput<'_>) -> Evaluation {
 
     // Rule 5: the effective class, from the trusted manifest and the paths.
     let class = classify_call(input);
-    let private = class.confidentiality == Confidentiality::Private;
 
     // Rule 6: an exact match, or the reasons that need the person.
     let exact = if input.approved {
@@ -317,27 +321,15 @@ pub fn evaluate(input: &CheckInput<'_>) -> Evaluation {
             .map(ExactMatch::Preapproved)
     };
     let paths = input.paths.to_vec();
-    if exact.is_none() {
-        let mut reasons = Vec::new();
-        if class.irreversible {
-            reasons.push(NeedsDecisionReason::Irreversible);
-        }
-        if class.egress && private && input.labels.integrity < Integrity::User {
-            reasons.push(NeedsDecisionReason::PrivateEgress);
-        }
-        if class.declassify && private {
-            reasons.push(NeedsDecisionReason::Declassify);
-        }
-        if !reasons.is_empty() {
-            reasons.sort();
-            return Evaluation {
-                verdict: Verdict::NeedsDecision { reasons },
-                paths,
-                journal_paths: Vec::new(),
-                consume: None,
-                debit_step: false,
-            };
-        }
+    let reasons = taint::reasons(class.flow, input.labels, exact.is_some());
+    if !reasons.is_empty() {
+        return Evaluation {
+            verdict: Verdict::NeedsDecision { reasons },
+            paths,
+            journal_paths: Vec::new(),
+            consume: None,
+            debit_step: false,
+        };
     }
 
     // Rule 7: allow, consuming the exact match if there is one.
@@ -355,24 +347,43 @@ pub fn evaluate(input: &CheckInput<'_>) -> Evaluation {
 /// The effective class of a call (ADR-0005 rule 5).
 #[derive(Debug, Default)]
 struct Class {
-    irreversible: bool,
-    egress: bool,
-    declassify: bool,
+    /// What rule 6 reads.
+    flow: taint::Flow,
+    /// The paths taskd journals before forwarding an allowed call.
     journal_paths: Vec<GrantPath>,
-    confidentiality: Confidentiality,
+}
+
+/// Whether the action's declared effect alone makes a call irreversible.
+///
+/// An action declared `irreversible` is. So is one declared
+/// `reversible_if_undo` that names no path it writes, creates or deletes:
+/// it says it changes files, but capd cannot see which, so no snapshot or
+/// journal can be shown to cover them. ADR-0012 allows only
+/// `reversible_if_undo` *with coverage* without a decision; conservative by
+/// default (ADR-0012, T023), the uncovered case is irreversible.
+fn declared_irreversible(action: &ActionManifest) -> bool {
+    match action.effect {
+        Effect::Irreversible => true,
+        Effect::ReversibleIfUndo => !action.changes_files(),
+        Effect::ReadOnly | Effect::Reversible | Effect::Egress => false,
+    }
 }
 
 fn classify_call(input: &CheckInput<'_>) -> Class {
     let grant = input.grant;
     let mut class = Class {
-        confidentiality: input.labels.confidentiality,
+        flow: taint::Flow {
+            confidentiality: input.labels.confidentiality,
+            ..taint::Flow::default()
+        },
         ..Class::default()
     };
     let Target::Tool { tool, action } = input.target else {
         return class;
     };
-    class.irreversible = action.effect == Effect::Irreversible;
-    class.egress = action.effect == Effect::Egress || tool.network == Network::Proxy;
+    let flow = &mut class.flow;
+    flow.irreversible = declared_irreversible(action);
+    flow.egress = action.effect == Effect::Egress || tool.network == Network::Proxy;
     for (path, access) in input.paths {
         if access.changes_files() {
             // The class of a file change comes from the pointers, never
@@ -383,13 +394,13 @@ fn classify_call(input: &CheckInput<'_>) -> Class {
                 || !input.protected.tier2_roots(path).is_empty()
                 || is_execution_point(path)
             {
-                class.irreversible = true;
+                flow.irreversible = true;
             } else if by_journal {
                 class.journal_paths.push(path.clone());
             }
         }
         if matches!(access, Access::Write | Access::Create) && is_public(&grant.scope, path) {
-            class.declassify = true;
+            flow.declassify = true;
         }
     }
     // Everything bound into the tool's sandbox: every grant path when its
@@ -402,7 +413,7 @@ fn classify_call(input: &CheckInput<'_>) -> Class {
         .chain(input.paths.iter().map(|(p, _)| p));
     for path in bound {
         if !is_public(&grant.scope, path) {
-            class.confidentiality = Confidentiality::Private;
+            flow.confidentiality = Confidentiality::Private;
         }
     }
     class
