@@ -218,6 +218,14 @@ pub fn hidden_system_dirs(is_dir: impl Fn(&str) -> bool) -> Vec<&'static str> {
 /// `/run`, its own PID and IPC namespaces, no cgroup file system, protected
 /// kernel and clock, no `io_uring` (ADR-0015 §4), and refused system calls
 /// failing with `EPERM`.
+///
+/// `ProtectControlGroups=strict` is an extra layer under
+/// `InaccessiblePaths=/sys/fs/cgroup` (ADR-0004, "Cgroup file system"): the
+/// unit gets its own cgroup namespace, rooted at its own cgroup, and a
+/// read-only cgroup file system, which the mask then hides. systemd 262
+/// honours it in the user manager (checked in the VM scenario
+/// `task-units`); on the bus it is the string property
+/// `ProtectControlGroupsEx`, as `ProtectControlGroups` is the boolean.
 fn baseline(hidden: &[&str]) -> Vec<Property> {
     vec![
         prop("NoNewPrivileges", Value::Bool(true)),
@@ -253,6 +261,7 @@ fn baseline(hidden: &[&str]) -> Vec<Property> {
                 "/sys/fs/cgroup",
             ])),
         ),
+        prop("ProtectControlGroupsEx", Value::Str("strict".to_owned())),
         prop("PrivateDevices", Value::Bool(true)),
         prop("PrivatePIDs", Value::Str("yes".to_owned())),
         prop("ProtectKernelTunables", Value::Bool(true)),
@@ -443,6 +452,14 @@ mod tests {
             yes(name);
         }
         assert_eq!(find(&p, "PrivatePIDs"), [&Value::Str("yes".into())]);
+        // Its own cgroup namespace and a read-only cgroup file system under
+        // the mask; never the boolean ProtectControlGroups, which cannot say
+        // strict.
+        assert_eq!(
+            find(&p, "ProtectControlGroupsEx"),
+            [&Value::Str("strict".into())]
+        );
+        assert_eq!(find(&p, "ProtectControlGroups"), Vec::<&Value>::new());
         assert_eq!(find(&p, "ProtectSystem"), [&Value::Str("strict".into())]);
         assert_eq!(find(&p, "ProtectHome"), [&Value::Str("tmpfs".into())]);
         assert_eq!(find(&p, "LimitCORE"), [&Value::U64(0)]);
