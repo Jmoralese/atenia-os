@@ -376,7 +376,7 @@ tasks:
   - id: T017
     title: atenia-ctl — command line
     status: in_progress
-    note: "PR #121; end-to-end run moved to T043"
+    note: "PR #121 at 2170644: check and CI green; packages, ISO and ctl VM scenario to run after the WSL disk check. End-to-end run moved to T043"
     phase: F1
     role: implementer
     area: [crates/atenia-ctl]
@@ -513,7 +513,7 @@ tasks:
   - id: T024
     title: Decision flow
     status: in_progress
-    note: "PR #112; VM run moved to T043"
+    note: "PR #112 at 2d7f22c: CI green, openat2/RestrictSUIDSGID fix (#161; ADR-0005 and C36 to amend); dev.sh check, packages, ISO and the taskd and task-units VM scenarios to run after the WSL disk check. VM run moved to T043"
     phase: F2
     role: implementer
     area: [crates/atenia-taskd/src/decisions]
@@ -550,7 +550,7 @@ tasks:
   - id: T026
     title: atenia-memd — personal memory
     status: in_progress
-    note: "PR #158; gates to re-run after the WSL disk check"
+    note: "PR #158 at 4094ecd: crash-test cause found (fcntl locks dropped on close) and fixed in the test and in Store::open; CI green; local gates, 20+ repeated runs, packages, ISO and the memd VM scenario to run after the WSL disk check"
     phase: F3
     role: implementer
     area: [crates/atenia-memd, data/systemd/user/atenia-memd.service]
@@ -832,6 +832,8 @@ tasks:
 
   - id: T044
     title: Package atenia-routerd with D-Bus activation on the ISO
+    status: in_progress
+    note: "Branch task/T044-routerd-package at 88bdaf1, no PR yet: no gate ran because WSL hung; mock moved to the atenia-routerd-testkit package"
     phase: F2
     role: integrator
     area: [packaging/arch, data/dbus, iso]
