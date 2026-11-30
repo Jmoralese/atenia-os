@@ -86,16 +86,18 @@ expect_stdout = '^active(\nactive){6}$'
 # ADR-0003 and ADR-0008: the target also pulls in the AtenIA user services.
 # Nothing in the session calls org.atenia.Tasks1 or Decisions1, so taskd is
 # running because the target wants it, not because D-Bus activated it. Its
-# Type=notify start may finish just after the target's, hence the wait.
-# atenia-routerd is not on the medium, and the Wants= on it is ignored.
+# Type=notify start may finish just after the target's, hence the wait. The
+# same holds for atenia-routerd (T044), which is also part of the target.
 [[step]]
-name = "atenia-session.target pulled in atenia-taskd, before any D-Bus call to it"
-run = '''timeout 30 bash -c 'until systemctl --machine=live@.host --user -q is-active atenia-taskd.service; do sleep 1; done'
-systemctl --machine=live@.host --user is-active atenia-taskd.service
-systemctl --machine=live@.host --user show -P WantedBy atenia-taskd.service
-systemctl --machine=live@.host --user show -P ControlGroup atenia-taskd.service
-systemctl --machine=live@.host --user show -P LoadState atenia-routerd.service'''
-expect_stdout = '^active\natenia-session\.target\n/user\.slice/user-1100\.slice/user@1100\.service/app\.slice/atenia-taskd\.service\nnot-found$'
+name = "atenia-session.target pulled in atenia-taskd and atenia-routerd, before any D-Bus call to them"
+run = '''timeout 30 bash -c 'until systemctl --machine=live@.host --user -q is-active atenia-taskd.service atenia-routerd.service; do sleep 1; done'
+for unit in atenia-taskd.service atenia-routerd.service; do
+systemctl --machine=live@.host --user is-active "$unit"
+systemctl --machine=live@.host --user show -P WantedBy "$unit"
+systemctl --machine=live@.host --user show -P ControlGroup "$unit"
+done
+systemctl --machine=live@.host --user show -P PartOf atenia-routerd.service'''
+expect_stdout = '^active\natenia-session\.target\n/user\.slice/user-1100\.slice/user@1100\.service/app\.slice/atenia-taskd\.service\nactive\natenia-session\.target\n/user\.slice/user-1100\.slice/user@1100\.service/app\.slice/atenia-routerd\.service\natenia-session\.target$'
 timeout_s = 60
 
 [[step]]

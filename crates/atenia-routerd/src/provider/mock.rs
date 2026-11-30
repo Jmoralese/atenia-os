@@ -3,9 +3,10 @@
 //! Each call takes the next [`MockReply`] of the script and records the
 //! model and the request it was given, so a test can check what reached the
 //! "model". A script can also be read from a JSON Lines file, one reply per
-//! line, which is how routerd runs with the mock in place of the local model
-//! (`[local] mock_script` in `routerd.toml`): no network and no key are
-//! involved.
+//! line, which is how the test build `atenia-test-routerd` (package
+//! `atenia-routerd-testkit`) runs the daemon with the mock in place of the
+//! local model: no network and no key are involved. `atenia-routerd` itself
+//! never runs it.
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, PoisonError};

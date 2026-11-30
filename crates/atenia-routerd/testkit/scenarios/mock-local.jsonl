@@ -1,0 +1,3 @@
+{"events":[{"type":"text","text":"Answered by the mock provider on the local route."},{"type":"usage","input_tokens":14,"output_tokens":9},{"type":"stop","reason":"end_turn"}]}
+{"events":[{"type":"text","text":"This is not the JSON the schema asks for."},{"type":"usage","input_tokens":20,"output_tokens":10},{"type":"stop","reason":"end_turn"}]}
+{"events":[{"type":"text","text":"{\"answer\":\"mock\"}"},{"type":"usage","input_tokens":20,"output_tokens":5},{"type":"stop","reason":"end_turn"}]}

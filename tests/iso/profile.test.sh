@@ -95,9 +95,14 @@ if command -v pacman-conf >/dev/null 2>&1; then
 fi
 
 t "the live system installs the [atenia] packages and its keyring"
-for pkg in atenia-common atenia-keyring atenia-capd atenia-taskd atenia-agent atenia-agent-testkit atenia-llm atenia-llama-server atenia-session wayland-utils polkit; do
+for pkg in atenia-common atenia-keyring atenia-capd atenia-taskd atenia-routerd atenia-agent atenia-agent-testkit atenia-llm atenia-llama-server atenia-session wayland-utils polkit; do
     grep -qxF "${pkg}" "${ISO}/packages.x86_64" || fail "${pkg} is not in packages.x86_64"
 done
+
+t "the live system does not install the router's mock provider (atenia-routerd-testkit)"
+# Only a test installs it, from the medium's repository (T044).
+assert_eq "" "$(grep -E '^[[:space:]]*atenia-routerd-testkit[[:space:]]*$' "${ISO}/packages.x86_64" || true)" \
+    "atenia-routerd-testkit in packages.x86_64"
 
 t "staging writes the same date into the live system's mirror list"
 mirrors="${WORK}/staged/airootfs/etc/pacman.d/mirrorlist"

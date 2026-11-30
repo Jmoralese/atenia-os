@@ -14,7 +14,11 @@ resolver = "3"
 # crates/atenia-tools/testkit holds the HTTPS test server of the built-in
 # tools' tests and VM scenario (T021); it ships only in the
 # atenia-tools-testkit package, which only the test image installs.
-members = ["crates/*", "crates/atenia-agent/testkit", "crates/atenia-taskd/testkit", "crates/atenia-toolhost/testkit", "crates/atenia-tools/testkit", "tests/vm/harness"]
+# crates/atenia-routerd/testkit holds atenia-test-routerd, the router with the
+# mock provider as its local model (T044); it ships only in the
+# atenia-routerd-testkit package, which no image installs: the routerd VM
+# scenario installs it from the medium's [atenia] repository.
+members = ["crates/*", "crates/atenia-agent/testkit", "crates/atenia-routerd/testkit", "crates/atenia-taskd/testkit", "crates/atenia-toolhost/testkit", "crates/atenia-tools/testkit", "tests/vm/harness"]
 
 # Metadata every member inherits with `<field>.workspace = true`.
 [workspace.package]

@@ -28,8 +28,11 @@ fn the_unit_forbids_core_dumps_and_names_the_bus() {
         "UMask=0077",
         "NoNewPrivileges=yes",
         "Type=notify",
+        "NotifyAccess=main",
         "BusName=org.atenia.Router1",
         "ExecStart=/usr/bin/atenia-routerd",
+        // capd's caller identity (ADR-0005).
+        "Slice=app.slice",
     ] {
         assert!(lines.contains(&required), "{required} missing");
     }
@@ -37,9 +40,15 @@ fn the_unit_forbids_core_dumps_and_names_the_bus() {
 
 #[test]
 fn activation_starts_the_unit() {
-    let file = data("dbus-1/services/org.atenia.Router1.service");
+    let file = data("dbus/services/org.atenia.Router1.service");
     let lines = lines(&file);
-    assert_eq!(lines[0], "[D-BUS Service]");
-    assert!(lines.contains(&"Name=org.atenia.Router1"));
-    assert!(lines.contains(&"SystemdService=atenia-routerd.service"));
+    assert_eq!(
+        lines,
+        [
+            "[D-BUS Service]",
+            "Name=org.atenia.Router1",
+            "Exec=/bin/false",
+            "SystemdService=atenia-routerd.service",
+        ]
+    );
 }

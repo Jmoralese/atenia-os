@@ -1,0 +1,35 @@
+[package]
+name = "atenia-routerd-testkit"
+description = "The test build of the AtenIA OS model router, with the mock provider as the local model (T044). Installed only on test systems."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# One program, packaged as atenia-routerd-testkit, which no image installs:
+# atenia-test-routerd, the daemon of atenia-routerd with the mock provider in
+# place of the local model, reading its replies from a JSON Lines script. A
+# VM scenario installs the package from the medium's [atenia] repository and
+# points atenia-routerd.service at the program with the drop-in the package
+# ships (tests/vm/scenarios/routerd.toml). atenia-routerd itself has no
+# setting that runs the mock.
+[[bin]]
+name = "atenia-test-routerd"
+path = "src/main.rs"
+
+[dependencies]
+atenia-routerd = { path = ".." }
+tracing = { workspace = true }
+
+[dev-dependencies]
+atenia-common = { path = "../../atenia-common" }
+atenia-proto = { path = "../../atenia-proto" }
+futures-util = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["rt", "macros", "io-util"] }
+
+[lints]
+workspace = true

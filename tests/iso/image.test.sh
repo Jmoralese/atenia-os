@@ -261,10 +261,30 @@ for desc in "${local_descs[@]}"; do
     [[ ",${validation}," == *,pgp,* ]] || not_pgp+=" ${desc#var/lib/pacman/local/}(${validation:-none})"
 done
 assert_eq "" "${not_pgp}" "packages not validated by signature"
-for pkg in atenia-common atenia-keyring atenia-capd atenia-taskd atenia-agent atenia-agent-testkit atenia-llm atenia-llama-server; do
+for pkg in atenia-common atenia-keyring atenia-capd atenia-taskd atenia-routerd atenia-agent atenia-agent-testkit atenia-llm atenia-llama-server; do
     grep -qE "^var/lib/pacman/local/${pkg}-[^/-]+-[^/-]+/desc$" < <(printf '%s\n' "${local_descs[@]}") ||
         fail "${pkg} is not in the image's local database"
 done
+
+t "atenia-routerd's binary, user unit, activation file and interface are on the live system"
+for path in /usr/bin/atenia-routerd /usr/lib/systemd/user/atenia-routerd.service \
+    /usr/share/dbus-1/services/org.atenia.Router1.service \
+    /usr/share/dbus-1/interfaces/org.atenia.Router1.xml; do
+    grep -qE " ${path}$" <<<"${LISTING}" || fail "${path} is not in the image"
+done
+assert_contains "$(root_file usr/share/dbus-1/services/org.atenia.Router1.service)" \
+    "SystemdService=atenia-routerd.service" "org.atenia.Router1.service in the image"
+
+t "the router's mock provider is not on the live system, only in the medium's repository"
+# atenia-routerd-testkit is built and signed like every package, so that a
+# test can install it (tests/vm/scenarios/routerd.toml); the image itself
+# must not have it installed (T044).
+assert_eq "" "$(grep -E '^var/lib/pacman/local/atenia-routerd-testkit-' < <(printf '%s\n' "${local_descs[@]}") || true)" \
+    "atenia-routerd-testkit in the image's local database"
+assert_eq "" "$(grep -E ' /usr/(lib|share)/atenia/test/(atenia-test-routerd|routerd)(/|$)' <<<"${LISTING}" || true)" \
+    "files of atenia-routerd-testkit in the image"
+grep -qE ' /usr/share/atenia-repo/atenia-routerd-testkit-[^/]+\.pkg\.tar\.zst$' <<<"${LISTING}" ||
+    fail "atenia-routerd-testkit is not in the medium's repository"
 
 t "atenia-taskd's binary, user unit and D-Bus activation files are on the live system"
 for path in /usr/bin/atenia-taskd /usr/lib/systemd/user/atenia-taskd.service \

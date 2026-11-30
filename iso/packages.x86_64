@@ -6,6 +6,7 @@ atenia-common
 atenia-keyring
 atenia-llama-server
 atenia-llm
+atenia-routerd
 atenia-session
 atenia-taskd
 atenia-taskd-testkit

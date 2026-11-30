@@ -1,0 +1,180 @@
+# atenia-routerd on the live system (T044). Part 1, the default image: the
+# package is installed, its test build is not, D-Bus activation starts the
+# hardened user service in app.slice, and no setting of routerd.toml can put
+# the mock provider in place of the local model. Part 2, a test system made
+# from it: the scenario installs atenia-routerd-testkit from the medium's
+# signed [atenia] repository, points the same unit at the test build with the
+# package's drop-in (in /run, so only until the next boot), and a Complete
+# call over the session bus starts org.atenia.Router1 by D-Bus activation and
+# is answered on the local route by the mock provider. The script and the
+# requests are the package's (crates/atenia-routerd/testkit/scenarios/;
+# tests/fixtures.rs there checks the same answers on the host). The format is
+# the one in ADR-0013; run it with scripts/dev.sh vm (tests/vm/README.md).
+#
+# The live system logs root in on the console, so root has a user manager and
+# a session bus (/run/user/0/bus); each step sets the two variables busctl
+# --user and systemctl --user read, in case the harness's shell lacks them.
+# Router1.Complete takes the stream as a file descriptor: busctl passes the
+# descriptor it is given by number (`h 3`), here the write end of a FIFO that
+# cat drains into a file.
+schema = 1
+name = "routerd"
+description = "atenia-routerd starts by D-Bus activation; on a test system its test build answers with the mock provider."
+
+[vm]
+image = "out/atenia-*.iso"
+firmware = "uefi"
+memory_mib = 2048
+cpus = 2
+timeout_factor_tcg = 5
+
+[[step]]
+name = "reach the root shell"
+wait_for = "root@atenia"
+timeout_s = 180
+
+[[step]]
+name = "root's user manager is running"
+run = "for i in $(seq 60); do s=$(systemctl is-active user@0.service); [ \"$s\" = active ] && break; sleep 1; done; echo \"$s\""
+expect_stdout = "^active$"
+timeout_s = 90
+
+[[step]]
+name = "the image has atenia-routerd but not its test build"
+run = '''pacman -Qq atenia-routerd
+pacman -Q atenia-routerd-testkit >/dev/null 2>&1 && echo testkit-installed || echo no-testkit
+ls /usr/lib/atenia/test/atenia-test-routerd /usr/share/atenia/test/routerd 2>/dev/null | wc -l
+ls /usr/share/atenia-repo/ | grep -c '^atenia-routerd-testkit-.*\.pkg\.tar\.zst$' '''
+expect_stdout = '^atenia-routerd\nno-testkit\n0\n1$'
+
+[[step]]
+name = "routerd is not running before anything asks for it"
+run = "export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus; systemctl --user is-active atenia-routerd.service"
+expect_exit = 3
+expect_stdout = "^inactive$"
+
+[[step]]
+name = "busctl --user introspect shows org.atenia.Router1 (activating routerd)"
+run = '''export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus
+busctl --user introspect org.atenia.Router1 /org/atenia/Router1 | awk '$2 == "interface" { print $1 }' | grep '^org\.atenia\.'
+busctl --user get-property org.atenia.Router1 /org/atenia/Router1 org.atenia.Router1 LocalStatus'''
+expect_stdout = '^org\.atenia\.Router1\ns "absent"$'
+timeout_s = 60
+
+[[step]]
+name = "the service is active, in app.slice, runs /usr/bin/atenia-routerd and was started by activation"
+run = '''export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus
+systemctl --user is-active atenia-routerd.service
+systemctl --user show -p Type -p NotifyAccess -p BusName -p ControlGroup --value atenia-routerd.service | paste -sd' '
+readlink /proc/$(systemctl --user show -p MainPID --value atenia-routerd.service)/exe
+journalctl -q --no-pager _UID=0 | grep -c "Activating via systemd: service name='org.atenia.Router1' unit='atenia-routerd.service'"'''
+expect_stdout = '^active\nnotify main org\.atenia\.Router1 /user\.slice/user-0\.slice/user@0\.service/app\.slice/atenia-routerd\.service\n/usr/bin/atenia-routerd\n[1-9][0-9]*$'
+
+[[step]]
+name = "the hardening applies to the running router: no new privileges, a seccomp filter, no core dumps, umask 0077"
+run = '''export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus
+pid=$(systemctl --user show -p MainPID --value atenia-routerd.service)
+grep -E '^(NoNewPrivs|Seccomp):' /proc/$pid/status | tr -s ' \t' ' '
+awk '/^Max core file size/ { print $5, $6 }' /proc/$pid/limits
+awk '/^Umask:/ { print $2 }' /proc/$pid/status'''
+expect_stdout = '^NoNewPrivs: 1\nSeccomp: 2\n0 0\n0077$'
+
+# The setting of earlier builds that put the mock in place of the local model
+# is refused: routerd does not start with it, so activation fails.
+[[step]]
+name = "atenia-routerd refuses [local] mock_script and does not start with it"
+run = '''export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus
+mkdir -p /root/.config/atenia
+printf '[local]\nmock_script = "/usr/share/atenia/test/routerd/mock-local.jsonl"\n' >/root/.config/atenia/routerd.toml
+systemctl --user stop atenia-routerd.service
+if busctl --user get-property org.atenia.Router1 /org/atenia/Router1 org.atenia.Router1 LocalStatus >/dev/null 2>&1; then echo answered; else echo not-answered; fi
+journalctl -q --no-pager _UID=0 SYSLOG_IDENTIFIER=atenia-routerd -p err -o verbose | grep -q 'mock_script' && echo refused-mock_script
+rm /root/.config/atenia/routerd.toml
+systemctl --user stop atenia-routerd.service; systemctl --user reset-failed atenia-routerd.service 2>/dev/null
+systemctl --user is-active atenia-routerd.service'''
+expect_exit = 3
+expect_stdout = '^not-answered\nrefused-mock_script\ninactive$'
+timeout_s = 90
+
+[[step]]
+name = "the pacman keyring of the live system is ready"
+run = "for i in $(seq 100); do s=$(systemctl is-active atenia-pacman-keyring.service); [ \"$s\" = activating ] || break; sleep 1; done; echo \"$s\""
+expect_stdout = "^active$"
+timeout_s = 120
+
+# From here on this live system is a test system. /tmp/atenia.conf is the
+# live pacman.conf with [atenia] only: the VM has no route to Arch's mirrors.
+[[step]]
+name = "pacman installs atenia-routerd-testkit from the medium's repository, checking its signature"
+run = '''sed '/^\[core\]$/,/^\[atenia\]$/{/^\[atenia\]$/!d}' /etc/pacman.conf >/tmp/atenia.conf
+pacman --config /tmp/atenia.conf -Sy --noconfirm >/dev/null
+pacman --config /tmp/atenia.conf -S --noconfirm atenia-routerd-testkit 2>&1 | grep -c -e 'checking keyring' -e 'checking package integrity'
+pacman -Qi atenia-routerd-testkit | awk -F': ' '/^Validated By/ { print (($2 ~ /(^| )Signature( |$)/) ? "Signature" : $2) }' '''
+expect_stdout = '^2\nSignature$'
+timeout_s = 120
+
+[[step]]
+name = "the package's drop-in points atenia-routerd.service at the test build until the next boot"
+run = '''export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus
+install -D -m 0644 /usr/share/atenia/test/routerd/50-mock.conf /run/systemd/user/atenia-routerd.service.d/50-mock.conf
+systemctl --user daemon-reload
+systemctl --user show -p DropInPaths --value atenia-routerd.service | tr ' ' '\n' | grep atenia-routerd
+systemctl --user show -p ExecStart --value atenia-routerd.service | grep -o 'argv\[\]=[^;]*;' | tr -s ' '
+systemctl --user is-active atenia-routerd.service'''
+expect_exit = 3
+expect_stdout = '^/run/systemd/user/atenia-routerd\.service\.d/50-mock\.conf\nargv\[\]=/usr/lib/atenia/test/atenia-test-routerd /usr/share/atenia/test/routerd/mock-local\.jsonl ;\ninactive$'
+
+[[step]]
+name = "a Complete call starts org.atenia.Router1 by D-Bus activation and the mock answers on the local route"
+run = '''export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus
+rm -f /tmp/routerd-stream /tmp/routerd-events; mkfifo /tmp/routerd-stream
+cat /tmp/routerd-stream >/tmp/routerd-events & reader=$!
+busctl --user call org.atenia.Router1 /org/atenia/Router1 org.atenia.Router1 Complete 'ssha{sv}' 01jdq3v6m8x9k2c4t7w0yzab50 "$(cat /usr/share/atenia/test/routerd/request.json)" 3 0 3>/tmp/routerd-stream | tee /tmp/routerd-call
+wait $reader
+sed 's/^{"type":"\([a-z_]*\)".*/\1/' /tmp/routerd-events | paste -sd' '
+head -1 /tmp/routerd-events | grep -o '"\(rule\|outcome\|model\)":"[^"]*"' | paste -sd' '
+sed -n 's/^{"type":"delta","text":"\(.*\)"}$/\1/p' /tmp/routerd-events
+tail -1 /tmp/routerd-events'''
+expect_stdout = '^s "[0-9a-z]{26}"\nrouting delta usage done\n"rule":"prefer_local\.local" "outcome":"local" "model":"mock-local"\nAnswered by the mock provider on the local route\.\n\{"type":"done","stop_reason":"end_turn"\}$'
+timeout_s = 60
+
+[[step]]
+name = "GetRoutingDecision returns the stored decision of that call, with its usage"
+run = '''export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus
+call=$(sed -n 's/^s "\([0-9a-z]*\)"$/\1/p' /tmp/routerd-call)
+busctl --user call org.atenia.Router1 /org/atenia/Router1 org.atenia.Router1 GetRoutingDecision s "$call" | tr -d '\\' | grep -o '"\(task_id\|outcome\|model\|input_tokens\|output_tokens\)":"*[0-9a-z-]*' | paste -sd' ' '''
+expect_stdout = '^"task_id":"01jdq3v6m8x9k2c4t7w0yzab50 "outcome":"local "model":"mock-local "input_tokens":14 "output_tokens":9$'
+
+[[step]]
+name = "a local answer that fails the self-check is retried on the mock, and only the good answer is written"
+run = '''export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus
+rm -f /tmp/routerd-stream /tmp/routerd-events; mkfifo /tmp/routerd-stream
+cat /tmp/routerd-stream >/tmp/routerd-events & reader=$!
+busctl --user call org.atenia.Router1 /org/atenia/Router1 org.atenia.Router1 Complete 'ssha{sv}' 01jdq3v6m8x9k2c4t7w0yzab50 "$(cat /usr/share/atenia/test/routerd/request-schema.json)" 3 0 3>/tmp/routerd-stream >/dev/null
+wait $reader
+sed 's/^{"type":"\([a-z_]*\)".*/\1/' /tmp/routerd-events | paste -sd' '
+sed -n 's/^{"type":"delta","text":"\(.*\)"}$/\1/p' /tmp/routerd-events
+grep -c 'not the JSON' /tmp/routerd-events || true'''
+expect_stdout = '^routing delta usage done\n\{\\"answer\\":\\"mock\\"\}\n0$'
+timeout_s = 60
+
+[[step]]
+name = "the test build runs in the real unit: app.slice and the same hardening"
+run = '''export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus
+pid=$(systemctl --user show -p MainPID --value atenia-routerd.service)
+readlink /proc/$pid/exe
+systemctl --user show -p ControlGroup --value atenia-routerd.service
+grep -E '^(NoNewPrivs|Seccomp):' /proc/$pid/status | tr -s ' \t' ' ' | paste -sd' '
+awk '/^Umask:/ { print $2 }' /proc/$pid/status'''
+expect_stdout = '^/usr/lib/atenia/test/atenia-test-routerd\n/user\.slice/user-0\.slice/user@0\.service/app\.slice/atenia-routerd\.service\nNoNewPrivs: 1 Seccomp: 2\n0077$'
+
+[[step]]
+name = "the test build says in the journal that the mock is its local model, and logged no error"
+run = '''journalctl -q --no-pager -o cat _UID=0 SYSLOG_IDENTIFIER=atenia-test-routerd | grep -c 'test build: the local model is the mock provider'
+journalctl -q --no-pager -o cat _UID=0 SYSLOG_IDENTIFIER=atenia-test-routerd | grep -c 'atenia-routerd ready'
+journalctl -q --no-pager -p err _UID=0 SYSLOG_IDENTIFIER=atenia-test-routerd | wc -l'''
+expect_stdout = '^1\n1\n0$'
+
+[[step]]
+name = "power off"
+poweroff = true

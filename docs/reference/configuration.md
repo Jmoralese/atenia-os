@@ -135,9 +135,13 @@ atenia-routerd (ADR-0007) runs as the person and reads three layers.
 | `remote_preferred` | `["plan", "draft"]` | The task classes `prefer-remote` sends to the remote provider first. |
 | `[local] socket` | `"/run/atenia-llm/llm.sock"` | The local model's socket. |
 | `[local] model` | `"local"` | The model name sent to the local server. |
-| `[local] mock_script` | none | A JSON Lines file of scripted replies that replaces the local model, for tests and VM scenarios only. |
 | `[remote] provider` | the first provider, by ID, with a key | The remote provider to use. |
 | `[remote] model` | the provider's first model | The model to use, if the provider lists it. |
+
+An unknown key stops routerd from starting. That includes `[local]
+mock_script` of earlier builds: no setting puts the mock provider in place of
+the local model; only the test build in `atenia-routerd-testkit` runs it
+([routerd.md](routerd.md)).
 
 Providers are the configuration directory `providers`: one
 `<provider-id>.toml` per provider in the `atenia.provider/1` format

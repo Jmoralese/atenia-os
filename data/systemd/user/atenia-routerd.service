@@ -9,10 +9,14 @@ PartOf=atenia-session.target
 
 [Service]
 Type=notify
+NotifyAccess=main
 BusName=org.atenia.Router1
 ExecStart=/usr/bin/atenia-routerd
 Restart=on-failure
 RestartSec=2s
+# capd identifies routerd by this exact cgroup (ADR-0005, "Caller identity"):
+# .../user@<uid>.service/app.slice/atenia-routerd.service.
+Slice=app.slice
 
 # Threat model C49: no core dump of a process that holds decrypted keys
 # (the binary also clears its dumpable flag before reading any key).

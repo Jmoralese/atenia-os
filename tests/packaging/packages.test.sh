@@ -76,7 +76,7 @@ done
 for file in atenia.db atenia.db.sig atenia.files atenia.files.sig; do
     [[ -f "${REPO}/${file}" && ! -L "${REPO}/${file}" ]] || fail "${file} is missing or a link"
 done
-assert_eq "atenia-agent atenia-agent-testkit atenia-capd atenia-common atenia-keyring atenia-llama-server atenia-llama-server-vulkan atenia-llm atenia-session atenia-taskd atenia-taskd-testkit atenia-toolhost atenia-toolhost-testkit atenia-tools atenia-tools-testkit" \
+assert_eq "atenia-agent atenia-agent-testkit atenia-capd atenia-common atenia-keyring atenia-llama-server atenia-llama-server-vulkan atenia-llm atenia-routerd atenia-routerd-testkit atenia-session atenia-taskd atenia-taskd-testkit atenia-toolhost atenia-toolhost-testkit atenia-tools atenia-tools-testkit" \
     "$(bsdtar -tf "${REPO}/atenia.db" | sed -n 's|-[^-]*-[^-]*/desc$||p' | sort | paste -sd' ')" \
     "packages in the database"
 
@@ -100,7 +100,7 @@ assert_eq 0 "${RUN_STATUS}" "pacman -Sy (${RUN_OUT} ${RUN_ERR})"
 # Only [atenia] is configured, so dependencies on Arch packages (pacman)
 # cannot resolve; -dd skips that check, not the signature checks.
 pm "${WORK}/good.conf" good -Swdd atenia-capd atenia-common atenia-keyring atenia-llm atenia-llama-server atenia-llama-server-vulkan atenia-session atenia-taskd \
-    atenia-taskd-testkit atenia-toolhost atenia-toolhost-testkit atenia-tools atenia-tools-testkit atenia-agent atenia-agent-testkit
+    atenia-taskd-testkit atenia-toolhost atenia-toolhost-testkit atenia-tools atenia-tools-testkit atenia-agent atenia-agent-testkit atenia-routerd atenia-routerd-testkit
 assert_eq 0 "${RUN_STATUS}" "pacman -Sw (${RUN_OUT} ${RUN_ERR})"
 assert_contains "${RUN_OUT}" "checking package integrity" "pacman -Sw"
 
@@ -253,6 +253,39 @@ taskd_testkit_pkg="$(printf '%s\n' "${PACKAGES[@]}" | grep '^atenia-taskd-testki
 assert_eq "usr/lib/atenia/test/atenia-test-agent" \
     "$(bsdtar -tf "${REPO}/${taskd_testkit_pkg}" | grep -vE '^\.(PKGINFO|BUILDINFO|MTREE)$' | grep -v '/$' | sort | paste -sd' ')" \
     "files of ${taskd_testkit_pkg}"
+
+t "atenia-routerd ships its binary, its user unit, its activation file, its interface and its reference"
+routerd_pkg="$(printf '%s\n' "${PACKAGES[@]}" | grep '^atenia-routerd-[0-9]')"
+assert_eq "usr/bin/atenia-routerd usr/lib/systemd/user/atenia-routerd.service usr/share/dbus-1/interfaces/org.atenia.Router1.xml usr/share/dbus-1/services/org.atenia.Router1.service usr/share/doc/atenia/routerd.md" \
+    "$(bsdtar -tf "${REPO}/${routerd_pkg}" | grep -vE '^\.(PKGINFO|BUILDINFO|MTREE)$' | grep -v '/$' | LC_ALL=C sort | paste -sd' ')" \
+    "files of ${routerd_pkg}"
+for file in usr/lib/systemd/user/atenia-routerd.service:data/systemd/user/atenia-routerd.service \
+    usr/share/dbus-1/services/org.atenia.Router1.service:data/dbus/services/org.atenia.Router1.service \
+    usr/share/dbus-1/interfaces/org.atenia.Router1.xml:data/dbus/org.atenia.Router1.xml; do
+    assert_eq "$(sha256sum <"${REPO_ROOT}/${file#*:}")" \
+        "$(bsdtar -xOf "${REPO}/${routerd_pkg}" "${file%%:*}" | sha256sum)" "${file%%:*}"
+done
+assert_eq "-rwxr-xr-x usr/bin/atenia-routerd" \
+    "$(bsdtar -tvf "${REPO}/${routerd_pkg}" | awk '$1 ~ /^-..x/ { print $1, $NF }' | paste -sd'|')" \
+    "executable files of ${routerd_pkg}"
+routerd_info="$(bsdtar -xOf "${REPO}/${routerd_pkg}" .PKGINFO)"
+for dep in atenia-common ca-certificates glibc libgcc systemd; do
+    assert_contains "${routerd_info}" "depend = ${dep}" ".PKGINFO of ${routerd_pkg}"
+done
+assert_contains "${routerd_info}" "optdepend = atenia-llm: " ".PKGINFO of ${routerd_pkg}"
+
+t "atenia-routerd-testkit ships only the test build, its drop-in and its scripts, below test directories"
+routerd_testkit_pkg="$(printf '%s\n' "${PACKAGES[@]}" | grep '^atenia-routerd-testkit-')"
+assert_eq "usr/lib/atenia/test/atenia-test-routerd usr/share/atenia/test/routerd/50-mock.conf usr/share/atenia/test/routerd/mock-local.jsonl usr/share/atenia/test/routerd/request-schema.json usr/share/atenia/test/routerd/request.json" \
+    "$(bsdtar -tf "${REPO}/${routerd_testkit_pkg}" | grep -vE '^\.(PKGINFO|BUILDINFO|MTREE)$' | grep -v '/$' | LC_ALL=C sort | paste -sd' ')" \
+    "files of ${routerd_testkit_pkg}"
+assert_contains "$(bsdtar -xOf "${REPO}/${routerd_testkit_pkg}" .PKGINFO)" "depend = atenia-routerd" \
+    ".PKGINFO of ${routerd_testkit_pkg}"
+mkdir -p "${WORK}/routerd"
+bsdtar -xf "${REPO}/${routerd_testkit_pkg}" -C "${WORK}/routerd" usr/lib/atenia/test/atenia-test-routerd
+run "${WORK}/routerd/usr/lib/atenia/test/atenia-test-routerd"
+assert_eq 2 "${RUN_STATUS}" "exit status of atenia-test-routerd without a script"
+assert_contains "${RUN_ERR}" "usage: atenia-test-routerd <mock script>" "stderr of atenia-test-routerd"
 
 t "atenia-agent ships the agent program outside PATH and its reference, and no unit file"
 agent_pkg="$(printf '%s\n' "${PACKAGES[@]}" | grep '^atenia-agent-[0-9]')"

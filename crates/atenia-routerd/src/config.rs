@@ -73,10 +73,10 @@ pub struct LocalConfig {
     /// property while it is ready.
     #[serde(default = "default_local_model")]
     pub model: String,
-    /// A mock script (JSON Lines of scripted replies) that replaces the
-    /// local model, for tests and VM scenarios. Never set on a real system.
-    #[serde(default)]
-    pub mock_script: Option<PathBuf>,
+    // No setting puts the mock provider in place of the local model: only
+    // the test build atenia-test-routerd (package atenia-routerd-testkit)
+    // runs the mock (T044). The `mock_script` key of earlier builds is
+    // therefore unknown, and routerd refuses a file that has it.
 }
 
 impl Default for LocalConfig {
@@ -84,7 +84,6 @@ impl Default for LocalConfig {
         Self {
             socket: default_socket(),
             model: default_local_model(),
-            mock_script: None,
         }
     }
 }
@@ -243,6 +242,15 @@ models = [{ model = "m", input_micros_per_mtok = 1, output_micros_per_mtok = 2 }
         let http = good.replace("https://", "http://");
         assert!(parse_provider(&http).unwrap_err().contains("https"));
         assert!(parse_provider("adapter = \"mock\"").is_err());
+    }
+
+    #[test]
+    fn no_setting_puts_the_mock_in_place_of_the_local_model() {
+        let err = toml::from_str::<RouterConfig>("[local]\nmock_script = \"/tmp/replies.jsonl\"\n")
+            .unwrap_err();
+        assert!(err.message().contains("mock_script"), "{err}");
+        let c: RouterConfig = toml::from_str("[local]\nmodel = \"m\"\n").unwrap();
+        assert_eq!(c.local.model, "m");
     }
 
     #[test]

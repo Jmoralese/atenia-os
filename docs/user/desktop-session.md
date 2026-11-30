@@ -81,7 +81,7 @@ calls them over D-Bus (which also starts them):
 | Service | State |
 |---|---|
 | `atenia-taskd.service` | Tasks and decisions (`org.atenia.Tasks1`, `org.atenia.Decisions1`). Installed by the `atenia-taskd` package; on the live medium. |
-| `atenia-routerd.service` | The model router (`org.atenia.Router1`). Not packaged yet; the target's `Wants=` on it does nothing until its package is installed. |
+| `atenia-routerd.service` | The model router (`org.atenia.Router1`). Installed by the `atenia-routerd` package; on the live medium ([routerd.md](../reference/routerd.md)). |
 
 The memory service and atenia-shell join the list when they exist.
 

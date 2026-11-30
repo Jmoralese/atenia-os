@@ -1,4 +1,5 @@
 [D-BUS Service]
 Name=org.atenia.Router1
+# Started by the user manager, never by the bus itself.
 Exec=/bin/false
 SystemdService=atenia-routerd.service

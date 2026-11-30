@@ -13,7 +13,8 @@
 # share at run time rather than code: the NOTICE that Apache-2.0 asks to ship
 # with the binaries and the configuration reference. Each daemon gets its own
 # package_<name>() as its crate appears: atenia-capd, the capability broker;
-# atenia-taskd, the task service; atenia-llm, the local model (its helper is
+# atenia-taskd, the task service; atenia-routerd, the model router;
+# atenia-llm, the local model (its helper is
 # the binary of the atenia-models crate); atenia-toolhost, the tool host, its
 # sandbox launcher and the egress proxy; atenia-agent, the agent loop that
 # taskd runs in each task's agent unit; atenia-tools, the built-in tool
@@ -22,10 +23,13 @@
 # atenia-agent-testkit a stand-in for taskd's agent side, and
 # atenia-taskd-testkit the stand-in agent of the task-units VM scenario, and
 # atenia-tools-testkit the HTTPS test server of the built-in tools' VM
-# scenario; only test images install them.
+# scenario; only test images install them. atenia-routerd-testkit holds the
+# test build of the router with the mock provider as its local model; no
+# image installs it, the routerd VM scenario installs it from the medium's
+# repository (the mock never runs on the default ISO).
 
 pkgbase=atenia
-pkgname=(atenia-common atenia-capd atenia-taskd atenia-llm atenia-toolhost atenia-toolhost-testkit atenia-tools atenia-tools-testkit atenia-agent atenia-agent-testkit atenia-taskd-testkit)
+pkgname=(atenia-common atenia-capd atenia-taskd atenia-routerd atenia-routerd-testkit atenia-llm atenia-toolhost atenia-toolhost-testkit atenia-tools atenia-tools-testkit atenia-agent atenia-agent-testkit atenia-taskd-testkit)
 # The workspace version in /Cargo.toml; tests/packaging/build.test.sh checks
 # that the two agree.
 pkgver=0.0.0
@@ -61,23 +65,24 @@ prepare() {
 # tool that no package ships, so the package build neither builds nor tests
 # it. atenia-toolhost-testkit (crates/atenia-toolhost/testkit),
 # atenia-agent-testkit (crates/atenia-agent/testkit), atenia-taskd-testkit
-# (crates/atenia-taskd/testkit) and atenia-tools-testkit
-# (crates/atenia-tools/testkit) are built on their own below, for their
+# (crates/atenia-taskd/testkit), atenia-tools-testkit
+# (crates/atenia-tools/testkit) and atenia-routerd-testkit
+# (crates/atenia-routerd/testkit) are built on their own below, for their
 # test-only packages. tests/packaging/build.test.sh checks
 # that every member outside crates/* is excluded from the workspace commands.
 build() {
     cd atenia-workspace
     # In makepkg's build directory, whatever CARGO_TARGET_DIR the caller has.
     export CARGO_TARGET_DIR="${srcdir}/target"
-    cargo build --frozen --release --workspace --exclude atenia-vmtest --exclude atenia-toolhost-testkit --exclude atenia-agent-testkit --exclude atenia-taskd-testkit --exclude atenia-tools-testkit
+    cargo build --frozen --release --workspace --exclude atenia-vmtest --exclude atenia-toolhost-testkit --exclude atenia-agent-testkit --exclude atenia-taskd-testkit --exclude atenia-tools-testkit --exclude atenia-routerd-testkit
     # The test programs: packages of their own that only test images install.
-    cargo build --frozen --release -p atenia-toolhost-testkit -p atenia-agent-testkit -p atenia-taskd-testkit -p atenia-tools-testkit
+    cargo build --frozen --release -p atenia-toolhost-testkit -p atenia-agent-testkit -p atenia-taskd-testkit -p atenia-tools-testkit -p atenia-routerd-testkit
 }
 
 check() {
     cd atenia-workspace
     export CARGO_TARGET_DIR="${srcdir}/target"
-    cargo test --frozen --release --workspace --exclude atenia-vmtest --exclude atenia-toolhost-testkit --exclude atenia-agent-testkit --exclude atenia-taskd-testkit --exclude atenia-tools-testkit
+    cargo test --frozen --release --workspace --exclude atenia-vmtest --exclude atenia-toolhost-testkit --exclude atenia-agent-testkit --exclude atenia-taskd-testkit --exclude atenia-tools-testkit --exclude atenia-routerd-testkit
 }
 
 package_atenia-common() {
@@ -141,6 +146,49 @@ package_atenia-taskd() {
         "${pkgdir}/usr/share/dbus-1/interfaces/org.atenia.Decisions1.xml"
     install -Dm644 data/dbus/org.atenia.Decision1.xml \
         "${pkgdir}/usr/share/dbus-1/interfaces/org.atenia.Decision1.xml"
+}
+
+package_atenia-routerd() {
+    pkgdesc="AtenIA OS model router: providers, routing policy and provider keys, Router1 on the session bus (pre-alpha)"
+    # ca-certificates: the CA store of the HTTPS connections to providers.
+    # systemd: the user manager runs the unit, and routerd runs
+    # /usr/bin/systemd-creds to encrypt and decrypt provider keys. namcap
+    # sees neither from the binary. atenia-common carries the NOTICE the
+    # binary ships under. The local model is optional: without atenia-llm,
+    # Router1.LocalStatus is absent and every call needs a remote provider.
+    depends=(atenia-common ca-certificates glibc libgcc systemd)
+    optdepends=('atenia-llm: the local model, which routerd prefers for private content')
+    cd atenia-workspace
+    # The path the unit's ExecStart= names.
+    install -Dm755 "${srcdir}/target/release/atenia-routerd" "${pkgdir}/usr/bin/atenia-routerd"
+    install -Dm644 data/systemd/user/atenia-routerd.service \
+        "${pkgdir}/usr/lib/systemd/user/atenia-routerd.service"
+    # D-Bus activation through the user manager (dbus/README.md).
+    install -Dm644 data/dbus/services/org.atenia.Router1.service \
+        "${pkgdir}/usr/share/dbus-1/services/org.atenia.Router1.service"
+    install -Dm644 data/dbus/org.atenia.Router1.xml \
+        "${pkgdir}/usr/share/dbus-1/interfaces/org.atenia.Router1.xml"
+    install -Dm644 docs/reference/routerd.md "${pkgdir}/usr/share/doc/atenia/routerd.md"
+}
+
+package_atenia-routerd-testkit() {
+    pkgdesc="AtenIA OS test build of the model router, with the mock provider as the local model, for test systems only (pre-alpha)"
+    depends=(atenia-routerd glibc libgcc)
+    cd atenia-workspace
+    install -Dm755 "${srcdir}/target/release/atenia-test-routerd" \
+        "${pkgdir}/usr/lib/atenia/test/atenia-test-routerd"
+    # Listed one by one, so that tests/packaging/build.test.sh can check
+    # that each exists. The drop-in is below /usr/share/atenia/test/, where
+    # systemd never reads it: installing the package changes nothing until a
+    # test copies it into a drop-in directory of atenia-routerd.service.
+    install -Dm644 crates/atenia-routerd/testkit/scenarios/50-mock.conf \
+        "${pkgdir}/usr/share/atenia/test/routerd/50-mock.conf"
+    install -Dm644 crates/atenia-routerd/testkit/scenarios/mock-local.jsonl \
+        "${pkgdir}/usr/share/atenia/test/routerd/mock-local.jsonl"
+    install -Dm644 crates/atenia-routerd/testkit/scenarios/request.json \
+        "${pkgdir}/usr/share/atenia/test/routerd/request.json"
+    install -Dm644 crates/atenia-routerd/testkit/scenarios/request-schema.json \
+        "${pkgdir}/usr/share/atenia/test/routerd/request-schema.json"
 }
 
 package_atenia-llm() {

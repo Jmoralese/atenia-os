@@ -19,6 +19,7 @@
 //! | [`capd`] | `atenia.model` checks and charges. |
 //! | [`local`] | The local runtime. |
 //! | [`config`] | `routerd.toml` and provider definitions. |
+//! | [`daemon`] | The daemon from start to stop, with the local model as a parameter. |
 //! | [`service`] | The D-Bus service. |
 //!
 //! Pre-alpha: written against the providers' public API documentation and
@@ -26,6 +27,7 @@
 
 pub mod capd;
 pub mod config;
+pub mod daemon;
 pub mod egress;
 pub mod http;
 pub mod ids;
