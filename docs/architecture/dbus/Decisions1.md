@@ -11,11 +11,19 @@ interfaces, and withdraws a task's pending decisions when the task ends or is
 interrupted (T012). T024 adds the decision flow in `atenia_taskd::decisions`:
 raising `grant`, `action` and `escalation` decisions with fixed-template text,
 the notification, `Decide` with its binding and caller checks, the
-ADR-0015 §6 limits, and expiry. Nothing in taskd raises them yet: the agent's
-`ToolCall` (T013) and the planner (T014) are the callers, and `undo_conflict`
-is raised by undo (T022). Approved escalations are kept in memory for the
-model call to use once, for the provider and model they name (follow-up #74);
-a restart forgets them, so the task asks again.
+ADR-0015 §6 limits, and expiry. Tests drive all of it over D-Bus on a
+private bus, with taskd in process, a recording capd and a mock notification
+server (`crates/atenia-taskd/tests/decision_flow.rs`).
+
+Nothing a running task does raises a decision yet. `ToolCall` and
+`WaitDecision` on `TaskRuntime1` are not served (internal.md), so the agent
+cannot reach the flow; serving them, and the VM scenario where a task pauses
+on a decision, is approved with `atenia-ctl` and completes, is T043 (issue
+#150). Nothing submits a plan either, so no `grant` decision is raised from a
+planning task (issue #149). `undo_conflict` is raised by undo (T022).
+Approved escalations are kept in memory for the model call to use once, for
+the provider and model they name (follow-up #74); a restart forgets them, so
+the task asks again.
 
 A decision is a question to the person with options, a recommendation and,
 when it concerns an action, a **binding** to the exact call it would allow
@@ -125,9 +133,12 @@ from `RecordApproval` or `Issue`.
 ### Grant roots (ADR-0005, threat model C28)
 
 Before a `grant` decision is raised, taskd resolves every path and public
-directory of the request one component at a time with `openat2(2)` without
-following links, and records each root's `(dev, ino, mount_id)` in the
-request the decision shows. A root with a symbolic link component raises no
+directory of the request one component at a time from `/`, each with
+`openat(2)` and `O_PATH | O_NOFOLLOW` relative to the component before it, so
+no link is followed, and records each root's `(dev, ino, mount_id)` in the
+request the decision shows. It does not use the `openat2(2)` that ADR-0005
+names: taskd's unit sets `RestrictSUIDSGID=yes`, under which `openat2` fails
+with `ENOSYS` (issue #161, for the architect to amend ADR-0005 and C36). A root with a symbolic link component raises no
 decision: taskd refuses the grant, naming the link and its target (bytes that
 are not UTF-8 as `\x..`), so the planner can propose the target instead.
 

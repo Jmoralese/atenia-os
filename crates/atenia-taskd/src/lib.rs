@@ -9,10 +9,10 @@
 //! answers and expires decisions ([`decisions`]).
 //!
 //! It runs each task's agent in transient units of the person's user
-//! manager ([`exec`], ADR-0004). The agent's `WaitDecision` on
-//! `TaskRuntime1`, which raises and waits on a decision from inside a running
-//! task, is not served yet (T043); until then decisions are raised through
-//! [`service::Taskd`]'s `raise_*` methods.
+//! manager ([`exec`], ADR-0004). `ToolCall` and `WaitDecision` on
+//! `TaskRuntime1`, through which a running task raises a decision and waits
+//! for it, are not served yet (T043); until then only taskd's tests raise
+//! decisions, through [`service::Taskd`]'s `raise_*` methods.
 
 pub mod config;
 pub mod daemon;

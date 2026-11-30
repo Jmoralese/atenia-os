@@ -4,9 +4,11 @@
 //!
 //! # Raising
 //!
-//! The parts of taskd that run a task raise decisions through
-//! [`Taskd::raise_action`], [`Taskd::raise_grant`] and
-//! [`Taskd::raise_escalation`]. Each builds the decision from a fixed
+//! Decisions are raised through [`Taskd::raise_action`],
+//! [`Taskd::raise_grant`] and [`Taskd::raise_escalation`]. The parts of
+//! taskd that will call them, `TaskRuntime1.ToolCall` and the model call
+//! of a running task, are not served yet (T043); today only tests call
+//! them. Each builds the decision from a fixed
 //! template ([`templates`]), with the exact bytes it binds as `Arguments`,
 //! and stores it in one transaction with the task's move to its waiting
 //! state (`waiting_decision`, or `awaiting_approval` for a grant). The limits
@@ -51,7 +53,10 @@
 //! # Waiting
 //!
 //! [`Taskd::wait_decision`] blocks until a decision is final or a timeout
-//! passes; it serves `TaskRuntime1.WaitDecision` (internal interfaces).
+//! passes, and refuses a decision of another task as `NotFound`. It is
+//! what `TaskRuntime1.WaitDecision` (internal interfaces) is to call once
+//! taskd serves that method (T043); until then that method answers
+//! `UnknownMethod`.
 
 pub mod broker;
 pub mod caller;
