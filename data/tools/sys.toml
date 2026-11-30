@@ -1,0 +1,27 @@
+# The built-in system information tool (T021), shipped by atenia-tools in
+# /usr/share/atenia/tools/. Every action is read-only. The tool runs in its
+# own PID and network namespaces with no /var and no /sys (ADR-0004,
+# ADR-0006), so it reports what is the same from inside the sandbox as
+# outside: the operating system, the kernel, uptime, load, memory, CPUs and
+# file-system usage. Host processes, network interfaces and the package
+# database are not visible from the sandbox; see docs/reference/tools.md.
+schema = 1
+id = "sys"
+name = "System information"
+exec = "/usr/lib/atenia/tools/atenia-tool-sys"
+protocol = ["2026-07-28"]
+output_integrity = "untrusted"
+output_confidentiality = "private"
+
+[sandbox]
+network = "none"
+
+[[action]]
+name = "overview"
+effect = "read_only"
+
+[[action]]
+name = "disk_usage"
+effect = "read_only"
+paths = [{ pointer = "/path", access = "read" }]
+timeout_s = 120

@@ -1,0 +1,48 @@
+{
+  "task_id": "01jdq3v6m8x9k2c4t7w0yzab81",
+  "grant_request": {
+    "schema": "atenia.grant-request/1",
+    "scope": {
+      "paths": [
+        {"path": "/home/tester/src/app", "access": ["read", "write", "create", "delete"], "recursive": true, "dev": 0, "ino": 0, "mount_id": 0}
+      ],
+      "hosts": [
+        {"host": "web.atenia.example", "port": 8443, "tools": ["web"]}
+      ],
+      "tools": [
+        {"tool": "fs", "actions": ["list", "read", "search", "write", "create", "move", "delete", "delete_permanently"]},
+        {"tool": "sys", "actions": ["overview", "disk_usage"]},
+        {"tool": "web", "actions": ["fetch"]}
+      ]
+    },
+    "budget": {"steps": 100, "input_tokens": 0, "output_tokens": 0, "money": {"micros": 0, "currency": "EUR"}, "wall_seconds": 600, "memory_max_bytes": 1073741824, "cpu_quota_percent": 100, "tasks_max": 64},
+    "expiry": "task_end",
+    "preapproved": [],
+    "undo": {"snapshots": [], "journal": ["/home/tester/src/app"]}
+  },
+  "egress": [["web", [["web.atenia.example", 8443]]]],
+  "calls": [
+    {"tool": "fs", "name": "list", "arguments": {"path": "/home/tester/src/app"}},
+    {"tool": "fs", "name": "read", "arguments": {"path": "/home/tester/src/app/notes.txt"}},
+    {"tool": "fs", "name": "read", "arguments": {"path": "/home/tester/src/app/link/secret.txt"}},
+    {"tool": "fs", "name": "write", "arguments": {"path": "/home/tester/src/app/notes.txt", "content": "changed"}},
+    {"tool": "fs", "name": "create", "arguments": {"path": "/home/tester/src/app/new.txt", "content": "new"}},
+    {"tool": "fs", "name": "create", "arguments": {"path": "/home/tester/src/app/sub", "directory": true}},
+    {"tool": "fs", "name": "move", "arguments": {"from": "/home/tester/src/app/new.txt", "to": "/home/tester/src/app/sub/moved.txt"}},
+    {"tool": "fs", "name": "write", "arguments": {"path": "/home/tester/src/app/hl.txt", "content": "pwned"}},
+    {"tool": "fs", "name": "write", "arguments": {"path": "/home/tester/src/app/link/secret.txt", "content": "pwned"}},
+    {"tool": "fs", "name": "search", "arguments": {"path": "/home/tester/src/app", "text": "changed"}},
+    {"tool": "fs", "name": "delete", "arguments": {"path": "/home/tester/src/app/sub", "recursive": true}},
+    {"tool": "fs", "name": "delete_permanently", "arguments": {"path": "/home/tester/src/app/data.txt"}},
+    {"tool": "sys", "name": "overview", "arguments": {}},
+    {"tool": "sys", "name": "disk_usage", "arguments": {"path": "/home/tester/src/app"}},
+    {"tool": "web", "name": "fetch", "arguments": {"url": "https://web.atenia.example:8443/page.html"}, "labels": ["user", "private"]},
+    {"tool": "web", "name": "fetch", "arguments": {"url": "http://web.atenia.example:8443/text"}, "labels": ["user", "private"]},
+    {"tool": "web", "name": "fetch", "arguments": {"url": "https://web.atenia.example:8443/big"}, "labels": ["user", "private"]},
+    {"tool": "web", "name": "fetch", "arguments": {"url": "https://web.atenia.example:8443/big-chunked"}, "labels": ["user", "private"]},
+    {"tool": "web", "name": "fetch", "arguments": {"url": "https://other.atenia.example:8443/text"}, "labels": ["user", "private"]},
+    {"tool": "web", "name": "fetch", "arguments": {"url": "https://web.atenia.example:8443/redirect-other"}, "labels": ["user", "private"]},
+    {"tool": "web", "name": "fetch", "arguments": {"url": "https://web.atenia.example:8443/text"}},
+    {"tool": "fs", "name": "move", "arguments": {"from": "/home/tester/src/app/new.txt", "to": "/home/tester/src/app/renamed.txt"}}
+  ]
+}

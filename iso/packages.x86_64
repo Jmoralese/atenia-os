@@ -13,6 +13,8 @@ atenia-taskd
 atenia-taskd-testkit
 atenia-toolhost
 atenia-toolhost-testkit
+atenia-tools
+atenia-tools-testkit
 base
 btrfs-progs
 intel-ucode
