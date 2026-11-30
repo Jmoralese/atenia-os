@@ -290,7 +290,7 @@ pub struct Store {
     /// every lock the process holds on it (fcntl(2)), and so the lock
     /// SQLite keeps on the database and the ones it keeps in the `-shm` to
     /// tell other programs memd is using the log.
-    held: Vec<std::fs::File>,
+    held: Vec<fs::File>,
 }
 
 impl Store {
@@ -1272,7 +1272,7 @@ fn companion(path: &Path, suffix: &str) -> PathBuf {
 /// Sets the file at `path` to mode `0600` if it exists; a symbolic link
 /// there is refused, as for the database itself. Returns the descriptor it
 /// opened, which the caller keeps open ([`Store::held`]).
-fn tighten_if_present(path: &Path) -> Result<Option<std::fs::File>, StoreError> {
+fn tighten_if_present(path: &Path) -> Result<Option<fs::File>, StoreError> {
     let failed = |source| StoreError::Io {
         path: path.to_owned(),
         source,
