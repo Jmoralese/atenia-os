@@ -36,7 +36,7 @@ use atenia_proto::dbus::memory::{ExportOptions, FactMetadata, Memory1Proxy, Reme
 use atenia_proto::dbus::{Dict, owned_value, string_value};
 use atenia_proto::id::TaskId;
 use atenia_proto::label::{Confidentiality, Integrity, Label};
-use common::{Bus, Home, Memd, code, memory, wait_status};
+use common::{Bus, ForeignReader, Home, Memd, code, memory, wait_status};
 
 fn task() -> TaskId {
     TaskId::parse(&format!("01{}", "1".repeat(24))).unwrap()
@@ -639,11 +639,9 @@ async fn a_scrub_pending_at_a_crash_is_reported_and_completed_after_restart() {
     let id = memory.remember(&text, &Dict::new()).await.unwrap();
     wait_status(&memory, "ready").await;
 
-    let reader = rusqlite::Connection::open(home.store()).unwrap();
-    reader.execute_batch("BEGIN").unwrap();
-    let _: i64 = reader
-        .query_row("SELECT count(*) FROM facts", [], |r| r.get(0))
-        .unwrap();
+    // In another process, so that reading the store files below does not
+    // drop its locks (ForeignReader).
+    let reader = ForeignReader::hold(&home.store());
     assert_eq!(
         code(memory.forget(&[id.as_str()]).await),
         Code::ScrubPending
@@ -658,14 +656,56 @@ async fn a_scrub_pending_at_a_crash_is_reported_and_completed_after_restart() {
         !traces(&home, marker, &text).is_empty(),
         "control: nothing was left to scrub"
     );
+    // Status tries the scrub again: the reader still blocks it after the
+    // scan read the store files.
+    assert_eq!(memory.status().await.unwrap(), "scrub_pending");
     assert_eq!(code(memory.get_fact(&id).await), Code::NotFound);
     assert_eq!(memory.fact_count().await.unwrap(), 0);
 
-    reader.execute_batch("COMMIT").unwrap();
-    drop(reader);
+    reader.release();
     wait_status(&memory, "ready").await;
     assert_eq!(traces(&home, marker, &text), Vec::new());
     assert_eq!(wal_bytes(&home), 0);
+    assert!(memd.stop().success());
+}
+
+/// memd started again on a store in WAL mode keeps its locks on it: a
+/// program of the person's that opens the store, reads and closes it while
+/// memd runs does not take memd for gone, so it neither checkpoints and
+/// removes the log memd writes to nor resets its index, and what memd
+/// stores afterwards survives a crash. memd lost those locks when it closed
+/// its own descriptors of the store files (fcntl(2)).
+#[tokio::test(flavor = "multi_thread")]
+async fn another_program_closing_the_store_leaves_memd_its_log() {
+    let bus = Bus::start();
+    let home = Home::new();
+    let _embedder = home.serve_embeddings(Settings::default());
+    let memd = Memd::start(&home, &bus, "info").await;
+    let conn = bus.connect().await;
+    let memory = memory(&conn).await;
+    let before = "LOCKS-BEFORE-3a91 the fact";
+    let before_id = memory.remember(before, &Dict::new()).await.unwrap();
+    wait_status(&memory, "ready").await;
+    assert!(memd.stop().success());
+
+    // The store is in WAL mode: memd opens the log as it starts.
+    let mut memd = Memd::start(&home, &bus, "info").await;
+    wait_status(&memory, "ready").await;
+    ForeignReader::hold(&home.store()).release();
+    assert!(
+        std::path::Path::new(&format!("{}-wal", home.store().display())).exists(),
+        "the other program's close removed memd's log"
+    );
+    let after = "LOCKS-AFTER-3a91 the fact";
+    let after_id = memory.remember(after, &Dict::new()).await.unwrap();
+    memd.child.kill().unwrap();
+    memd.child.wait().unwrap();
+    drop(memd);
+
+    let memd = Memd::start(&home, &bus, "info").await;
+    assert_eq!(memory.get_fact(&after_id).await.unwrap().0, after);
+    assert_eq!(memory.get_fact(&before_id).await.unwrap().0, before);
+    assert_eq!(memory.fact_count().await.unwrap(), 2);
     assert!(memd.stop().success());
 }
 

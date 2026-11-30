@@ -280,9 +280,17 @@ struct Scrub {
 /// The memory store.
 #[derive(Debug)]
 pub struct Store {
+    /// Declared first, so it closes before [`Store::held`].
     conn: Connection,
     path: PathBuf,
     scrub: Scrub,
+    /// The descriptors [`Store::open`] opened itself on the database and
+    /// its companions, kept open until the connection has closed. Record
+    /// locks belong to the process: closing any descriptor of a file drops
+    /// every lock the process holds on it (fcntl(2)), and so the lock
+    /// SQLite keeps on the database and the ones it keeps in the `-shm` to
+    /// tell other programs memd is using the log.
+    held: Vec<std::fs::File>,
 }
 
 impl Store {
@@ -324,16 +332,22 @@ impl Store {
             conn,
             path: path.to_owned(),
             scrub: Scrub::default(),
+            held: Vec::new(),
         };
         store.configure_connection()?;
         vector::register(&store.conn)?;
+        // Reading the version opens the log of a store already in WAL mode,
+        // so from here on the connection holds locks on these files and
+        // memd's own descriptors stay open (Store::held).
         let applied = store.applied_version()?;
         // Only now is the file known to be memd's (or new).
         file.set_permissions(fs::Permissions::from_mode(0o600))
             .map_err(io)?;
-        drop(file);
+        store.held.push(file);
         for companion in [store.wal_path(), store.shm_path()] {
-            tighten_if_present(&companion)?;
+            if let Some(file) = tighten_if_present(&companion)? {
+                store.held.push(file);
+            }
         }
         store.expect_pragma("journal_mode", "WAL", "wal")?;
         store.migrate(applied)?;
@@ -1256,8 +1270,9 @@ fn companion(path: &Path, suffix: &str) -> PathBuf {
 }
 
 /// Sets the file at `path` to mode `0600` if it exists; a symbolic link
-/// there is refused, as for the database itself.
-fn tighten_if_present(path: &Path) -> Result<(), StoreError> {
+/// there is refused, as for the database itself. Returns the descriptor it
+/// opened, which the caller keeps open ([`Store::held`]).
+fn tighten_if_present(path: &Path) -> Result<Option<std::fs::File>, StoreError> {
     let failed = |source| StoreError::Io {
         path: path.to_owned(),
         source,
@@ -1267,10 +1282,12 @@ fn tighten_if_present(path: &Path) -> Result<(), StoreError> {
         .custom_flags(rustix::fs::OFlags::NOFOLLOW.bits().cast_signed())
         .open(path)
     {
-        Ok(file) => file
-            .set_permissions(fs::Permissions::from_mode(0o600))
-            .map_err(failed),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        Ok(file) => {
+            file.set_permissions(fs::Permissions::from_mode(0o600))
+                .map_err(failed)?;
+            Ok(Some(file))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(failed(e)),
     }
 }

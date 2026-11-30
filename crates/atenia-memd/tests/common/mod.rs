@@ -273,3 +273,114 @@ pub async fn wait_status(memory: &Memory1Proxy<'_>, want: &str) {
 pub fn code<T: std::fmt::Debug>(r: Result<T, atenia_proto::Error>) -> atenia_proto::Code {
     r.unwrap_err().code().unwrap()
 }
+
+/// The database [`foreign_reader_process`] opens.
+const READER_DB: &str = "ATENIA_MEMD_TEST_READER_DB";
+
+/// The line [`foreign_reader_process`] prints once its transaction holds.
+const READER_HOLDING: &str = "foreign reader: holding a read transaction";
+
+/// A read transaction on the store held by another process, as a program
+/// of the person's would hold one.
+///
+/// It must be another process: record locks belong to the process, and
+/// closing any descriptor of a file drops every lock the process holds on
+/// it (fcntl(2)). A reader in the test process would lose its locks the
+/// moment the test reads the store files to look for traces, and memd's
+/// next scrub attempt would no longer be blocked.
+pub struct ForeignReader {
+    child: Child,
+    stdin: Option<std::process::ChildStdin>,
+    stdout: Option<BufReader<std::process::ChildStdout>>,
+}
+
+impl ForeignReader {
+    /// Starts this test binary again, running only
+    /// [`foreign_reader_process`] on `db`, and returns once that process
+    /// holds its read transaction.
+    pub fn hold(db: &Path) -> Self {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "common::foreign_reader_process",
+                "--ignored",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(READER_DB, db)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut seen = String::new();
+        loop {
+            let mut line = String::new();
+            assert_ne!(
+                stdout.read_line(&mut line).unwrap(),
+                0,
+                "the reader process ended before its transaction held:\n{seen}"
+            );
+            if line.trim_end() == READER_HOLDING {
+                break;
+            }
+            seen.push_str(&line);
+        }
+        Self {
+            child,
+            stdin,
+            stdout: Some(stdout),
+        }
+    }
+
+    /// Ends the transaction, closes the connection and waits for the
+    /// process, which must succeed.
+    pub fn release(mut self) {
+        drop(self.stdin.take());
+        let mut rest = String::new();
+        self.stdout
+            .take()
+            .unwrap()
+            .read_to_string(&mut rest)
+            .unwrap();
+        let status = self.child.wait().unwrap();
+        assert!(status.success(), "the reader process failed:\n{rest}");
+    }
+}
+
+impl Drop for ForeignReader {
+    /// Only reached without [`ForeignReader::release`], when the test
+    /// failed: the process is killed.
+    fn drop(&mut self) {
+        if self.stdout.is_some() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
+/// The other process of [`ForeignReader::hold`]: opens the database named
+/// by `ATENIA_MEMD_TEST_READER_DB`, holds a read transaction until its
+/// standard input ends, then commits and closes the connection. Run alone,
+/// without that variable, it does nothing.
+#[test]
+#[ignore = "the reader process that ForeignReader::hold starts"]
+fn foreign_reader_process() {
+    use std::io::Write as _;
+
+    let Some(db) = std::env::var_os(READER_DB) else {
+        return;
+    };
+    let reader = rusqlite::Connection::open(db).unwrap();
+    reader.execute_batch("BEGIN").unwrap();
+    let _: i64 = reader
+        .query_row("SELECT count(*) FROM facts", [], |r| r.get(0))
+        .unwrap();
+    let mut out = std::io::stdout();
+    writeln!(out, "{READER_HOLDING}").unwrap();
+    out.flush().unwrap();
+    std::io::copy(&mut std::io::stdin(), &mut std::io::sink()).unwrap();
+    reader.execute_batch("COMMIT").unwrap();
+    reader.close().map_err(|(_, e)| e).unwrap();
+}
