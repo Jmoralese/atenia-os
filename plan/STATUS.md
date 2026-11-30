@@ -7,8 +7,8 @@ yet: publishing one, and announcing the project, are Javier's calls.
 ## Now
 
 - Phase: F1 core services.
-- Paused after wave 7: the WSL disk that holds the build environment has ext4 errors (see wave 7). The loop resumes after Javier runs the disk check. Next: T026 gates on its final head, T017 and T024 to review and merge, T044 routerd package, T022 undo, T018 benchmark; then T043, which completes a task end to end.
-- GitHub Actions stopped starting jobs on 2026-11-29 (the private repository had used its minutes). Javier made the repository public the same day, which lifts the limit; merges made in between rely on the local gates recorded on each PR.
+- Wave 8 running (2026-11-30): T026, T017 and T024 resume, T044 packages routerd. The WSL disk passed e2fsck clean on 2026-11-30. Next: T022 undo, then T043, which completes a task end to end. T018 (model benchmark) waits for more RAM: the host has 16 GB and WSL is capped at 8 GB.
+- GitHub Actions runs again since the repository went public on 2026-11-29. Checks marked as failed before then with "the job was not started" never ran and are re-run.
 
 ## How the loop works
 

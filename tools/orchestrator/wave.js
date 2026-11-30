@@ -11,14 +11,14 @@ export const meta = {
 
 const REPO = 'C:/code/atenia-os'
 const COMMON = `
-Repository: ${REPO} (GitHub: Jmoralese/atenia-os, private). Always use absolute paths.
+Repository: ${REPO} (GitHub: Jmoralese/atenia-os, public since 2026-11-29). Always use absolute paths.
 Before anything else read ${REPO}/CLAUDE.md and ${REPO}/docs/process/ENGINEERING.md; they are binding (gates, Git flow, commit trailers, dev environment via WSL Ubuntu-24.04 + Docker, scripts/dev.sh).
 Task definitions live in ${REPO}/plan/backlog.yaml. Never edit anything under plan/.
 Architecture decisions: ${REPO}/docs/adr/ on main. ${args.adr_note || ''}
 A gate or tool that does not exist yet is skipped and you say so explicitly; never pretend a gate ran.
 Open GitHub issues labelled "follow-up" (gh issue list --label follow-up --state open) record real problems raised in earlier reviews. Builders: resolve the ones that belong to your task's area and reference them with "Closes #N" in the PR. Reviewers: an unresolved follow-up that this task was the right place to fix counts as a missing acceptance check.
-The WSL VM has 8 GB of RAM (the Windows host has 16 GB and froze twice when WSL took more) shared by up to four parallel tasks: give QEMU guests at most 2 GB, never run more than one ISO or packages build at a time (check docker ps and pgrep qemu first and wait if another is running), and keep cargo at its configured 4 jobs. If a build crashes with a corrupted incremental cache, delete /target/debug/incremental and retry.
-GitHub Actions does not run at the moment (the account's spending limit; Javier decides). Until it does, the local gates are the CI: every PR description and merge states the exact scripts/dev.sh check and VM scenario results it relies on, run on the final head.
+The WSL VM has 8 GB of RAM (the Windows host has 16 GB and froze twice when WSL took more) shared by up to four parallel tasks: give QEMU guests at most 2 GB, never run more than one ISO or packages build at a time (check docker ps and pgrep qemu first and wait if another is running), and keep cargo at its configured 4 jobs. If a build crashes with a corrupted incremental cache, delete /target/debug/incremental and retry. Filesystem race and stress tests run only on a tmpfs such as /dev/shm, never on the WSL ext4 disk: on 2026-11-29 such races made the WSL kernel report a corrupt directory and remount the disk read-only. If the kernel log shows an EXT4-fs error, stop the wave and report it.
+GitHub Actions runs again (the repository is public since 2026-11-29). A PR merges only with green CI on its final head plus the local gates its task requires; state in the PR the exact scripts/dev.sh check and VM scenario results you ran.
 Write files with the editor tools rather than shell heredocs (Windows host; backslashes in heredocs get mangled). Keep LF line endings.`
 
 const FINDING = { type: 'object', properties: { file: { type: 'string' }, line: { type: 'number' }, problem: { type: 'string' }, fix: { type: 'string' } }, required: ['problem', 'fix'] }
@@ -141,7 +141,7 @@ ${conv}`, { label: `security${rounds}:${t.id}`, phase: 'Review', schema: VERDICT
 
 Act as the role defined in ${REPO}/.claude/agents/integrator.md — read it and follow it.
 Integrate PR ${r.build.pr_url} (task ${t.id}, branch ${r.build.branch}, worktree ${r.build.worktree || REPO + '/.worktrees/' + t.id}). The review${t.security_review ? ' and security' : ''} verdicts approved it.
-If the PR has no CI checks, or its jobs were not started because of GitHub billing, say so and proceed only after re-running scripts/dev.sh check on the final head (after any rebase) and, when the task has a VM scenario and the rebase changed code, that scenario too; post the results as a PR comment before merging. A job that ran and failed is red: never merge it. Other tasks of this wave may merge before you: rebase as needed.
+A check that failed before 2026-11-29 18:00 UTC with the annotation that the job was not started (GitHub billing) never ran: re-run it with gh run rerun and wait for the result. If the PR still has no CI checks, say so and proceed only after re-running scripts/dev.sh check on the final head (after any rebase) and, when the task has a VM scenario and the rebase changed code, that scenario too; post the results as a PR comment before merging. A job that ran and failed is red: never merge it. Other tasks of this wave may merge before you: rebase as needed.
 Squash-merge with a Conventional Commits subject ending in "(${t.id})" and the trailers from ENGINEERING.md.
 ${fu.length ? `After merging, file each of these follow-ups as a GitHub issue (gh issue create, label "follow-up", create the label if missing; title prefixed with the area; body with problem, suggested fix, and "Raised in review of ${t.id}"). Merge near-duplicates into one issue:\n${JSON.stringify(fu, null, 1)}` : ''}
 Finally: git -C ${REPO} checkout main && git -C ${REPO} pull --ff-only (the main checkout must stay clean).`, { label: `merge:${t.id}`, phase: 'Integrate', schema: MERGE_SCHEMA })
