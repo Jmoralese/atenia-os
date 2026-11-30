@@ -314,23 +314,41 @@ impl ForeignReader {
             .unwrap();
         let stdin = child.stdin.take();
         let mut stdout = BufReader::new(child.stdout.take().unwrap());
-        let mut seen = String::new();
-        loop {
-            let mut line = String::new();
-            assert_ne!(
-                stdout.read_line(&mut line).unwrap(),
-                0,
-                "the reader process ended before its transaction held:\n{seen}"
-            );
-            if line.trim_end() == READER_HOLDING {
-                break;
+        // Read on a thread, so that a reader that never holds fails the
+        // test instead of hanging it.
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut seen = String::new();
+            loop {
+                let mut line = String::new();
+                if !matches!(stdout.read_line(&mut line), Ok(n) if n > 0) {
+                    let _ = tx.send(Err(seen));
+                    return;
+                }
+                // libtest prints "test <name> ... " with no newline before
+                // the test runs, so the line ends with the marker.
+                if line.trim_end().ends_with(READER_HOLDING) {
+                    let _ = tx.send(Ok(stdout));
+                    return;
+                }
+                seen.push_str(&line);
             }
-            seen.push_str(&line);
-        }
-        Self {
-            child,
-            stdin,
-            stdout: Some(stdout),
+        });
+        match rx.recv_timeout(Duration::from_secs(30)) {
+            Ok(Ok(stdout)) => Self {
+                child,
+                stdin,
+                stdout: Some(stdout),
+            },
+            Ok(Err(seen)) => {
+                let _ = child.wait();
+                panic!("the reader process ended before its transaction held:\n{seen}");
+            }
+            Err(_) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                panic!("the reader process did not hold its transaction within 30 s");
+            }
         }
     }
 
