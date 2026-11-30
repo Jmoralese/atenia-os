@@ -2,9 +2,10 @@
 //! the `org.atenia.Task1` and `org.atenia.Decision1` object of each task and
 //! decision, over [`Taskd`].
 //!
-//! Until task execution exists (T013), a task stays `created` until the
-//! person cancels it: `Resume` and `Undo` answer `Unavailable` where the
-//! state machine would allow them, and their state checks already apply.
+//! Task execution (`Create` starting planning, `Cancel` stopping the units,
+//! `Resume`) is in [`crate::exec`] and [`Taskd`]. Undo (ADR-0009) is not
+//! there yet: `Undo` answers `Unavailable` where the state machine would
+//! allow it, and its state check already applies.
 
 use std::os::fd::OwnedFd;
 use std::sync::Arc;
@@ -112,11 +113,12 @@ impl TaskObject {
     }
 }
 
-/// The answer for a method that needs task execution (T013).
-fn needs_execution(what: &str) -> Error {
-    Error::Unavailable(format!(
-        "{what} needs task execution, which this version of atenia-taskd does not have"
-    ))
+/// The answer of `Undo`, which needs snapshots and undo (ADR-0009).
+fn needs_undo() -> Error {
+    Error::Unavailable(
+        "Undo needs snapshots and undo, which this version of atenia-taskd does not have"
+            .to_owned(),
+    )
 }
 
 impl Task1Service for TaskObject {
@@ -144,13 +146,7 @@ impl Task1Service for TaskObject {
     }
 
     async fn resume(&self, _caller: Caller) -> Result<(), Error> {
-        let state = self.taskd.task(&self.id).await?.task.state;
-        if state != TaskState::Interrupted {
-            return Err(Error::IllegalTransition(format!(
-                "only an interrupted task resumes; this one is {state}"
-            )));
-        }
-        Err(needs_execution("Resume"))
+        self.taskd.resume(&self.id).await
     }
 
     async fn undo(&self, _caller: Caller, _options: UndoOptions) -> Result<(), Error> {
@@ -160,7 +156,7 @@ impl Task1Service for TaskObject {
                 "only a finished task is undone; this one is {state}"
             )));
         }
-        Err(needs_execution("Undo"))
+        Err(needs_undo())
     }
 
     async fn get_trace(

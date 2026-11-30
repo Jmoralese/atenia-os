@@ -15,7 +15,7 @@
 
 use std::collections::HashMap;
 use std::os::fd::OwnedFd;
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use atenia_proto::Code;
@@ -36,6 +36,7 @@ use zbus::object_server::SignalEmitter;
 
 use crate::config::Config;
 use crate::decisions::{Dependencies, Flow};
+use crate::exec::Executor;
 use crate::export::DescriptorWriter;
 use crate::id::IdGenerator;
 use crate::objects::{DecisionObject, DecisionsRoot, TaskObject, TasksRoot};
@@ -74,6 +75,8 @@ pub struct Taskd {
     exports: Arc<Semaphore>,
     /// The decision flow (`crate::decisions`).
     flow: Flow,
+    /// Task execution, when the user manager is reachable ([`Taskd::set_executor`]).
+    exec: OnceLock<Arc<Executor>>,
 }
 
 /// The `TraceAppended` rate limit of one task: a one-second window.
@@ -137,6 +140,7 @@ impl Taskd {
             trace_signals: Mutex::new(HashMap::new()),
             exports: Arc::new(Semaphore::new(CONCURRENT_EXPORTS)),
             flow: Flow::new(deps, connection),
+            exec: OnceLock::new(),
         })
     }
 
@@ -166,6 +170,18 @@ impl Taskd {
     #[must_use]
     pub const fn config(&self) -> &Config {
         &self.config
+    }
+
+    /// Gives taskd task execution; without it tasks stay `created` (a bus
+    /// without a service manager). Only the first call has an effect.
+    pub fn set_executor(&self, exec: Arc<Executor>) {
+        let _ = self.exec.set(exec);
+    }
+
+    /// Task execution, if taskd has it.
+    #[must_use]
+    pub fn executor(&self) -> Option<&Arc<Executor>> {
+        self.exec.get()
     }
 
     /// The identifier generator, for decisions raised by other parts of
@@ -236,11 +252,13 @@ impl Taskd {
     // -----------------------------------------------------------------
     // Changes
 
-    /// `Tasks1.Create`: stores a task in state `created` and exports its
-    /// object before returning.
+    /// `Tasks1.Create`: stores a task in state `created`, exports its object
+    /// and, with task execution, starts planning it: the task becomes
+    /// `planning` and its units are started before this returns (ADR-0004).
+    /// A task whose units cannot be started fails; `Create` still succeeds.
     ///
-    /// Until task execution exists (T013), nothing moves a task on from
-    /// `created`; the person can cancel and delete it.
+    /// Without task execution the task stays `created`; the person can
+    /// cancel and delete it.
     ///
     /// # Errors
     ///
@@ -287,7 +305,103 @@ impl Taskd {
             "task created"
         );
         self.export_task(&task.id).await?;
+        match self.start_planning(&id, 0).await {
+            // A client that saw the new object cancelled the task before it
+            // could plan: it exists, cancelled.
+            Err(Error::IllegalTransition(_)) => {}
+            started => started?,
+        }
         Ok(id)
+    }
+
+    /// Moves a `created` or `interrupted` task to `planning` and starts its
+    /// units, when taskd has task execution. `resume_seq` is the last trace
+    /// event of a resumed task, else 0. Units that cannot be started fail the
+    /// task with the reason of the failure.
+    ///
+    /// The units are claimed before the transition, so a Cancel that comes
+    /// at any point after it stops them, or keeps them from being created
+    /// ([`Executor::claim`]).
+    async fn start_planning(&self, id: &TaskId, resume_seq: u64) -> Result<(), Error> {
+        let Some(exec) = self.executor() else {
+            return Ok(());
+        };
+        let Some(claim) = exec.claim(id) else {
+            return Err(Error::IllegalTransition(
+                "the task's units are already being started".to_owned(),
+            ));
+        };
+        self.transition(id, TaskState::Planning, None).await?;
+        let record = self.task(id).await?;
+        if let Err(e) = exec.start(claim, &record, resume_seq).await {
+            let Some(reason) = e.reason() else {
+                tracing::info!(atenia_task = %id, "task ended while its units were being started");
+                return Ok(());
+            };
+            tracing::warn!(atenia_task = %id, error = %e, "task units not started");
+            if let Err(e) = self.transition(id, TaskState::Failed, Some(reason)).await {
+                tracing::warn!(atenia_task = %id, error = %e, "task not failed");
+            }
+        }
+        Ok(())
+    }
+
+    /// `Task1.Resume`: an `interrupted` task without a grant plans again
+    /// (Tasks1.md, "Task states").
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::IllegalTransition`] for a task that is not
+    /// interrupted, and [`Error::Unavailable`] without task execution or for
+    /// a task that already has a grant: it would run with its tools unit,
+    /// which this version of taskd does not start.
+    pub async fn resume(&self, id: &TaskId) -> Result<(), Error> {
+        let record = self.task(id).await?;
+        let state = record.task.state;
+        if state != TaskState::Interrupted {
+            return Err(Error::IllegalTransition(format!(
+                "only an interrupted task resumes; this one is {state}"
+            )));
+        }
+        if self.executor().is_none() {
+            return Err(Error::Unavailable(
+                "Resume needs task execution, which this atenia-taskd does not have: no service \
+                 manager on its bus"
+                    .to_owned(),
+            ));
+        }
+        if record.task.grant_id.is_some() {
+            return Err(Error::Unavailable(
+                "a task with a grant resumes into its tools unit, which this version of \
+                 atenia-taskd does not start"
+                    .to_owned(),
+            ));
+        }
+        self.start_planning(id, record.last_seq).await
+    }
+
+    /// Records the end of an active period of a task's units (ADR-0004):
+    /// the wall time it used, the result when it is `done`, and its new
+    /// state; then publishes the change.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::NotFound`] or [`Error::IllegalTransition`].
+    pub async fn end_run(
+        &self,
+        id: &TaskId,
+        to: TaskState,
+        reason: Option<Code>,
+        result: Option<String>,
+        wall_seconds: u32,
+    ) -> Result<(), Error> {
+        let at = now()?;
+        let task = id.clone();
+        let t = self
+            .with_store(move |s| s.end_run(&task, to, reason, result.as_deref(), wall_seconds, at))
+            .await?;
+        self.published(&t, reason).await;
+        Ok(())
     }
 
     /// Moves a task to `to` with `reason` (the lifecycle's one entry point
@@ -311,13 +425,17 @@ impl Taskd {
         Ok(())
     }
 
-    /// `Task1.Cancel`: the task becomes `cancelled` (reason `cancelled`) and
+    /// `Task1.Cancel`: stops the task's slice, and with it every process of
+    /// the task, then the task becomes `cancelled` (reason `cancelled`) and
     /// its pending decisions are withdrawn.
     ///
     /// # Errors
     ///
     /// Returns [`Error::IllegalTransition`] for a final task.
     pub async fn cancel(&self, id: &TaskId) -> Result<(), Error> {
+        if let Some(exec) = self.executor() {
+            exec.cancel(id).await;
+        }
         self.transition(id, TaskState::Cancelled, Some(Code::Cancelled))
             .await
     }
@@ -592,6 +710,10 @@ impl Taskd {
     /// Publishes a transition: `TaskStateChanged`, the task's changed
     /// properties, the counts, the trace events and the withdrawn decisions.
     /// Failures to signal are logged; the change is stored either way.
+    ///
+    /// Every transition passes here, so this is where a task that became
+    /// final has its units stopped (ADR-0004, ADR-0015 §7): a final task has
+    /// no running units, however it ended.
     pub(crate) async fn published(&self, t: &Transition, reason: Option<Code>) {
         tracing::info!(
             atenia_task = %t.task,
@@ -609,6 +731,11 @@ impl Taskd {
         }
         for d in &t.withdrawn {
             self.flow.wake(d, DecisionState::Withdrawn);
+        }
+        if t.to.is_final()
+            && let Some(exec) = self.executor()
+        {
+            exec.end(&t.task).await;
         }
         let Some(conn) = self.conn() else {
             return;

@@ -8,12 +8,16 @@
 //! and `org.atenia.Decisions1` on the session bus ([`daemon`]), and raises,
 //! answers and expires decisions ([`decisions`]).
 //!
-//! Task execution (the agent and tools units) is T013's; until then the
-//! methods that need it answer `Unavailable`.
+//! It runs each task's agent in transient units of the person's user
+//! manager ([`exec`], ADR-0004). The agent's `WaitDecision` on
+//! `TaskRuntime1`, which raises and waits on a decision from inside a running
+//! task, is not served yet (T043); until then decisions are raised through
+//! [`service::Taskd`]'s `raise_*` methods.
 
 pub mod config;
 pub mod daemon;
 pub mod decisions;
+pub mod exec;
 pub mod export;
 pub mod id;
 pub mod objects;

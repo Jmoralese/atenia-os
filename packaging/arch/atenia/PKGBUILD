@@ -12,12 +12,20 @@
 # library that the daemons link statically, so its package carries what they
 # share at run time rather than code: the NOTICE that Apache-2.0 asks to ship
 # with the binaries and the configuration reference. Each daemon gets its own
-# package_<name>() as its crate appears: atenia-capd, the capability broker,
-# atenia-taskd, and atenia-llm, the local model (its helper is the binary of
-# the atenia-models crate).
+# package_<name>() as its crate appears: atenia-capd, the capability broker;
+# atenia-taskd, the task service; atenia-llm, the local model (its helper is
+# the binary of the atenia-models crate); atenia-toolhost, the tool host, its
+# sandbox launcher and the egress proxy; atenia-agent, the agent loop that
+# taskd runs in each task's agent unit; atenia-tools, the built-in tool
+# servers fs, sys and web and their manifests. atenia-toolhost-testkit holds the
+# sandbox test tool and a taskd stand-in for the VM scenarios, and
+# atenia-agent-testkit a stand-in for taskd's agent side, and
+# atenia-taskd-testkit the stand-in agent of the task-units VM scenario, and
+# atenia-tools-testkit the HTTPS test server of the built-in tools' VM
+# scenario; only test images install them.
 
 pkgbase=atenia
-pkgname=(atenia-common atenia-capd atenia-taskd atenia-llm)
+pkgname=(atenia-common atenia-capd atenia-taskd atenia-llm atenia-toolhost atenia-toolhost-testkit atenia-tools atenia-tools-testkit atenia-agent atenia-agent-testkit atenia-taskd-testkit)
 # The workspace version in /Cargo.toml; tests/packaging/build.test.sh checks
 # that the two agree.
 pkgver=0.0.0
@@ -29,7 +37,7 @@ license=(Apache-2.0)
 # rustup provides cargo; the toolchain is the one rust-toolchain.toml pins.
 # namcap asks a split PKGBUILD to name the run-time dependencies of its
 # packages here too; the dev container has all of them.
-makedepends=(cargo dbus libgcc systemd)
+makedepends=(bubblewrap cargo dbus libgcc systemd)
 # taskd's integration tests run it on a private dbus-daemon.
 checkdepends=(dbus)
 # makepkg's LTO flags make gcc write GCC IR objects for the C code that
@@ -51,19 +59,25 @@ prepare() {
 # The product crates only: atenia-vmtest (tests/vm/harness) is a workspace
 # member so that it goes through the gates (ADR-0013), but it is a developer
 # tool that no package ships, so the package build neither builds nor tests
-# it. tests/packaging/build.test.sh checks that every member outside crates/
-# is excluded here.
+# it. atenia-toolhost-testkit (crates/atenia-toolhost/testkit),
+# atenia-agent-testkit (crates/atenia-agent/testkit), atenia-taskd-testkit
+# (crates/atenia-taskd/testkit) and atenia-tools-testkit
+# (crates/atenia-tools/testkit) are built on their own below, for their
+# test-only packages. tests/packaging/build.test.sh checks
+# that every member outside crates/* is excluded from the workspace commands.
 build() {
     cd atenia-workspace
     # In makepkg's build directory, whatever CARGO_TARGET_DIR the caller has.
     export CARGO_TARGET_DIR="${srcdir}/target"
-    cargo build --frozen --release --workspace --exclude atenia-vmtest
+    cargo build --frozen --release --workspace --exclude atenia-vmtest --exclude atenia-toolhost-testkit --exclude atenia-agent-testkit --exclude atenia-taskd-testkit --exclude atenia-tools-testkit
+    # The test programs: packages of their own that only test images install.
+    cargo build --frozen --release -p atenia-toolhost-testkit -p atenia-agent-testkit -p atenia-taskd-testkit -p atenia-tools-testkit
 }
 
 check() {
     cd atenia-workspace
     export CARGO_TARGET_DIR="${srcdir}/target"
-    cargo test --frozen --release --workspace --exclude atenia-vmtest
+    cargo test --frozen --release --workspace --exclude atenia-vmtest --exclude atenia-toolhost-testkit --exclude atenia-agent-testkit --exclude atenia-taskd-testkit --exclude atenia-tools-testkit
 }
 
 package_atenia-common() {
@@ -102,11 +116,13 @@ package_atenia-capd() {
 }
 
 package_atenia-taskd() {
-    pkgdesc="AtenIA OS task service: task store, lifecycle, Tasks1 and Decisions1 on the session bus (pre-alpha)"
+    pkgdesc="AtenIA OS task service: task store, lifecycle, task units, Tasks1 and Decisions1 on the session bus (pre-alpha)"
     # The user manager that runs the unit is systemd, which every Arch system
     # has (base); a dependency on it would only make namcap ask for it in
-    # makedepends. atenia-common carries the NOTICE the binary ships under.
-    depends=(atenia-common glibc libgcc)
+    # makedepends. atenia-common carries the NOTICE the binary ships under;
+    # atenia-toolhost has atenia-sandbox-exec, which every task unit starts
+    # under (ADR-0004), and atenia-agent the program every agent unit runs.
+    depends=(atenia-agent atenia-common atenia-toolhost glibc libgcc)
     cd atenia-workspace
     install -Dm755 "${srcdir}/target/release/atenia-taskd" "${pkgdir}/usr/bin/atenia-taskd"
     install -Dm644 data/systemd/user/atenia-taskd.service \
@@ -155,4 +171,98 @@ package_atenia-llm() {
     install -Dm644 data/models/catalog.toml "${pkgdir}/usr/share/atenia/models/catalog.toml"
     install -Dm644 data/config/llm.toml "${pkgdir}/usr/share/atenia/llm.toml"
     install -Dm644 docs/reference/llm.md "${pkgdir}/usr/share/doc/atenia/llm.md"
+}
+
+package_atenia-toolhost() {
+    pkgdesc="AtenIA OS tool host: MCP tool servers under bubblewrap, Landlock and seccomp, and the egress proxy (pre-alpha)"
+    # bubblewrap builds every tool sandbox (ADR-0006); taskd starts the
+    # programs in task units, so they have no unit files of their own.
+    depends=(atenia-common bubblewrap glibc libgcc)
+    cd atenia-workspace
+    for bin in atenia-toolhost atenia-sandbox-exec atenia-egress; do
+        install -Dm755 "${srcdir}/target/release/${bin}" "${pkgdir}/usr/lib/atenia/${bin}"
+    done
+    install -Dm644 docs/reference/toolhost.md "${pkgdir}/usr/share/doc/atenia/toolhost.md"
+}
+
+package_atenia-toolhost-testkit() {
+    pkgdesc="AtenIA OS sandbox test tool and taskd stand-in, for test images only (pre-alpha)"
+    depends=(atenia-toolhost glibc libgcc systemd)
+    cd atenia-workspace
+    for bin in atenia-test-probe atenia-test-drive; do
+        install -Dm755 "${srcdir}/target/release/${bin}" "${pkgdir}/usr/lib/atenia/test/${bin}"
+    done
+    # Listed one by one, so that tests/packaging/build.test.sh can check
+    # that each exists.
+    install -Dm644 crates/atenia-toolhost/testkit/scenarios/toolhost-a.json \
+        "${pkgdir}/usr/share/atenia/test/toolhost/toolhost-a.json"
+    install -Dm644 crates/atenia-toolhost/testkit/scenarios/toolhost-b.json \
+        "${pkgdir}/usr/share/atenia/test/toolhost/toolhost-b.json"
+    install -Dm644 crates/atenia-toolhost/testkit/scenarios/toolhost-c.json \
+        "${pkgdir}/usr/share/atenia/test/toolhost/toolhost-c.json"
+    install -Dm644 crates/atenia-toolhost/testkit/scenarios/toolhost-d.json \
+        "${pkgdir}/usr/share/atenia/test/toolhost/toolhost-d.json"
+    install -Dm644 data/tools/test/probe.toml "${pkgdir}/usr/share/atenia/test/tools/probe.toml"
+    install -Dm644 data/tools/test/probe-net.toml "${pkgdir}/usr/share/atenia/test/tools/probe-net.toml"
+}
+
+package_atenia-tools() {
+    pkgdesc="AtenIA OS built-in tools: files (fs), system information (sys) and HTTPS fetch (web), as MCP servers (pre-alpha)"
+    # The toolhost starts them in their sandboxes; web trusts the system's
+    # CA certificates, which its sandbox binds read-only.
+    depends=(atenia-toolhost ca-certificates glibc libgcc)
+    cd atenia-workspace
+    # The manifest's exec names /usr/lib/atenia/tools/<program>.
+    for bin in atenia-tool-fs atenia-tool-sys atenia-tool-web; do
+        install -Dm755 "${srcdir}/target/release/${bin}" "${pkgdir}/usr/lib/atenia/tools/${bin}"
+    done
+    # Listed one by one, so that tests/packaging/build.test.sh can check
+    # that each exists.
+    install -Dm644 data/tools/fs.toml "${pkgdir}/usr/share/atenia/tools/fs.toml"
+    install -Dm644 data/tools/sys.toml "${pkgdir}/usr/share/atenia/tools/sys.toml"
+    install -Dm644 data/tools/web.toml "${pkgdir}/usr/share/atenia/tools/web.toml"
+    install -Dm644 docs/reference/tools.md "${pkgdir}/usr/share/doc/atenia/tools.md"
+}
+
+package_atenia-tools-testkit() {
+    pkgdesc="AtenIA OS HTTPS test server for the built-in tools, for test images only (pre-alpha)"
+    depends=(atenia-tools atenia-toolhost-testkit glibc libgcc)
+    cd atenia-workspace
+    install -Dm755 "${srcdir}/target/release/atenia-test-https" "${pkgdir}/usr/lib/atenia/test/atenia-test-https"
+    # Listed one by one, so that tests/packaging/build.test.sh can check
+    # that each exists.
+    install -Dm644 crates/atenia-tools/testkit/scenarios/tools-a.json \
+        "${pkgdir}/usr/share/atenia/test/builtin-tools/tools-a.json"
+    install -Dm644 crates/atenia-tools/testkit/scenarios/tools-b.json \
+        "${pkgdir}/usr/share/atenia/test/builtin-tools/tools-b.json"
+}
+
+package_atenia-agent() {
+    pkgdesc="AtenIA OS agent loop, run by taskd in each task's agent unit (pre-alpha)"
+    # taskd starts the program in a transient unit, so it has no unit file of
+    # its own. atenia-common carries the NOTICE the binary ships under.
+    depends=(atenia-common glibc libgcc)
+    cd atenia-workspace
+    install -Dm755 "${srcdir}/target/release/atenia-agent" "${pkgdir}/usr/lib/atenia/atenia-agent"
+    install -Dm644 docs/reference/agent.md "${pkgdir}/usr/share/doc/atenia/agent.md"
+}
+
+package_atenia-agent-testkit() {
+    pkgdesc="AtenIA OS stand-in for taskd's agent side, for test images only (pre-alpha)"
+    depends=(atenia-agent glibc libgcc systemd)
+    cd atenia-workspace
+    install -Dm755 "${srcdir}/target/release/atenia-agent-drive" "${pkgdir}/usr/lib/atenia/test/atenia-agent-drive"
+    # Listed one by one, so that tests/packaging/build.test.sh can check
+    # that each exists.
+    install -Dm644 crates/atenia-agent/testkit/scenarios/agent-a.json \
+        "${pkgdir}/usr/share/atenia/test/agent/agent-a.json"
+    install -Dm644 crates/atenia-agent/testkit/scenarios/agent-b.json \
+        "${pkgdir}/usr/share/atenia/test/agent/agent-b.json"
+}
+
+package_atenia-taskd-testkit() {
+    pkgdesc="AtenIA OS stand-in agent that tests task units, for test images only (pre-alpha)"
+    depends=(atenia-taskd glibc libgcc)
+    install -Dm755 "${srcdir}/target/release/atenia-test-agent" \
+        "${pkgdir}/usr/lib/atenia/test/atenia-test-agent"
 }

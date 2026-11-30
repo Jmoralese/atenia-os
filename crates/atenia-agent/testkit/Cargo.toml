@@ -1,0 +1,40 @@
+[package]
+name = "atenia-agent-testkit"
+description = "A stand-in for taskd's agent side that runs the AtenIA OS agent loop end to end on a real system (T014). Installed only on test images."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+# One program, packaged as atenia-agent-testkit, which no production image
+# installs:
+#   atenia-agent-drive  a stand-in for what taskd does around the agent
+#                       (T013): it stores the task with taskd's own store
+#                       and serves Tasks1 while it runs, starts the agent
+#                       unit with the ADR-0004 properties, serves
+#                       TaskRuntime1 on its socket, routes model calls
+#                       through routerd's router and its mock provider, and
+#                       answers tool calls from its spec in place of capd and
+#                       the toolhost (T019, T020).
+[[bin]]
+name = "atenia-agent-drive"
+path = "src/main.rs"
+
+[dependencies]
+atenia-agent = { path = ".." }
+atenia-common = { path = "../../atenia-common" }
+atenia-proto = { path = "../../atenia-proto" }
+atenia-routerd = { path = "../../atenia-routerd" }
+atenia-taskd = { path = "../../atenia-taskd" }
+futures-util = { workspace = true, features = ["std"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util", "process", "time", "macros"] }
+zbus = { workspace = true, features = ["p2p"] }
+
+[lints]
+workspace = true

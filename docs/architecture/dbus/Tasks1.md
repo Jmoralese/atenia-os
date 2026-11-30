@@ -9,10 +9,34 @@
 * **Store**: `$XDG_STATE_HOME/atenia/tasks.sqlite` (ADR-0016), with its limits
   and scrub rules.
 
-**Implemented so far (T012).** The store, the state machine, crash recovery
-and every method and signal below. Task execution is T013's: until it exists
-a task stays `created` until the person cancels it, and `Resume` and `Undo`
-answer `Unavailable` where the state machine would allow them. The
+**Implemented so far (T012, T013).** The store, the state machine, crash
+recovery and every method and signal below, and task execution (T013,
+ADR-0004): `Create` returns with the task `planning` in its own slice
+`app-atenia-task-<id>.slice` and agent service `atenia-agent-<id>.service`,
+under the planning limits of `taskd.toml` ([configuration
+reference](../../reference/configuration.md#taskdtoml)); `Units` names them
+while they run. `Cancel` stops the slice and returns once it has stopped,
+also when it comes while the units are still being created (none is created
+after it). A task that ends any other way, such as the trace limit
+(`failed`, `trace_limit`), has its slice stopped too: a final task has no
+running units. When the agent service ends, its
+systemd result decides the end: `timeout` (`RuntimeMaxSec=` reached) is
+`timed_out` with reason `wall_time_exceeded`, `oom-kill` is `failed` with
+`oom`, and the agent's exit status and its `TaskRuntime1.Finish` outcome give
+only the reasons an agent may report (`agent_failed`, `plan_invalid`,
+`provider_error`, `protocol_mismatch`, `internal`, `unavailable`); any other
+code is `agent_failed`, so an agent cannot make its task look `cancelled` or
+refused a grant, and when the two name different reasons the reason is
+`agent_failed` ([internal.md](internal.md#orgateniataskruntime1-served-by-taskd-to-the-agent)).
+An agent's report never gives a budget reason, so an agent that stops at its
+step budget ends `failed` with `agent_failed`; taskd logs the outcome the agent
+claimed next to the reason it stored. A planning
+task never ends `done`: it goes on only with a plan, and submitting one is
+T024's. `Resume` of an `interrupted` task without a grant plans it again in
+new units. Without a service manager on the bus (`org.freedesktop.systemd1`)
+taskd stores tasks but does not run them: they stay `created`. The tools and
+egress units, `Resume` of a task with a grant, and `Undo` are not there yet
+and answer `Unavailable` where the state machine would allow them. The
 `privacy_mode` option is stored; checking that it is stricter than the
 person's policy needs routerd's policy and is not done yet, so `Create` does
 not answer `PolicyDenied` today.

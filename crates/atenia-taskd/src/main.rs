@@ -13,7 +13,9 @@ use tokio::signal::unix::{SignalKind, signal};
 
 /// Environment variable naming a bus address to serve on instead of the
 /// session bus, for tests against a private bus that accepts `ANONYMOUS`
-/// ([`Bus::Address`]).
+/// ([`Bus::Address`]). Only a socket in a directory of taskd's own user with
+/// mode 0700 is accepted ([`Bus::private`], issue #92); anything else stops
+/// taskd before it serves.
 const BUS_VARIABLE: &str = "ATENIA_TASKD_BUS_ADDRESS";
 
 fn main() -> ExitCode {
@@ -46,7 +48,10 @@ async fn run() -> Result<(), String> {
         .load(config::NAME)
         .map_err(|e| e.to_string())?;
     config.validate().map_err(|e| e.to_string())?;
-    let bus = std::env::var(BUS_VARIABLE).map_or(Bus::Session, Bus::Address);
+    let bus = match std::env::var(BUS_VARIABLE) {
+        Ok(address) => Bus::private(&address).map_err(|e| format!("{BUS_VARIABLE}: {e}"))?,
+        Err(_) => Bus::Session,
+    };
     let notifier = Notifier::from_env().map_err(|e| e.to_string())?;
     let watchdog = Watchdog::from_env().map_err(|e| e.to_string())?;
     let mut term = signal(SignalKind::terminate()).map_err(|e| e.to_string())?;

@@ -6,6 +6,11 @@ decision-makers: architect agent (reviewed in the T002 pull request)
 
 # ADR-0004: Each task runs in its own slice of transient systemd user units
 
+Amended by [ADR-0018](0018-tools-unit-settings-for-bubblewrap.md): the tools
+unit has none of `RestrictSUIDSGID=yes`, `ProtectKernelTunables=yes`,
+`ProtectKernelLogs=yes` and `ProtectHostname=yes` of the baseline below, and
+keeps their effect by other means.
+
 ## Context and Problem Statement
 
 A task (OVERVIEW §1) runs an agent loop that calls models and tools for minutes

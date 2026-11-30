@@ -1,0 +1,46 @@
+[package]
+name = "atenia-agent"
+description = "The AtenIA OS agent loop: one task's model calls and tool calls under its budget, through taskd only."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "atenia-agent"
+path = "src/main.rs"
+
+[dependencies]
+atenia-common = { path = "../atenia-common" }
+atenia-proto = { path = "../atenia-proto" }
+# openat(2) with O_PATH and statx(2) for the second layer of a result's
+# label (taint::paths): whether a read path resolves without links (ADR-0012).
+rustix = { workspace = true, features = ["fs"] }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+# A current-thread runtime: the agent does one thing at a time. "net" for
+# the pipe that carries a model call's stream, "signal" for SIGTERM (the
+# agent is PID 1 of its namespace and must handle it, ADR-0004).
+tokio = { workspace = true, features = ["rt", "net", "io-util", "time", "signal", "macros"] }
+tracing = { workspace = true }
+# Peer-to-peer D-Bus with taskd on standard input and output (ADR-0003,
+# ADR-0004); "p2p" for the connection without a bus.
+zbus = { workspace = true, features = ["proxy", "service", "p2p"] }
+
+[dev-dependencies]
+# The taint tests check every call with capd's own service and policy, as
+# taskd does (ADR-0005, ADR-0012).
+atenia-capd = { path = "../atenia-capd" }
+# The tests route model calls through the real router with its mock
+# provider, as taskd forwards them to routerd (ADR-0007).
+atenia-routerd = { path = "../atenia-routerd" }
+futures-util = { workspace = true, features = ["std"] }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util", "time", "signal", "macros", "process", "sync"] }
+
+[lints]
+workspace = true

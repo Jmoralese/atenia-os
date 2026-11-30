@@ -2,7 +2,19 @@
 resolver = "3"
 # tests/vm/harness is the VM test harness (ADR-0013): a workspace member so it
 # goes through the same gates as the product crates.
-members = ["crates/*", "tests/vm/harness"]
+# crates/atenia-agent/testkit holds the stand-in for taskd that the agent
+# loop's VM scenario uses (T014); it ships only in the atenia-agent-testkit
+# package, which only the test image installs.
+# crates/atenia-toolhost/testkit holds the test tool and the stand-in for
+# taskd that the toolhost's VM scenario uses (T020); it ships only in the
+# atenia-toolhost-testkit package, which only the test image installs.
+# crates/atenia-taskd/testkit holds the stand-in agent that the task-units VM
+# scenario uses (T013); it ships only in the atenia-taskd-testkit package,
+# which only the test image installs.
+# crates/atenia-tools/testkit holds the HTTPS test server of the built-in
+# tools' tests and VM scenario (T021); it ships only in the
+# atenia-tools-testkit package, which only the test image installs.
+members = ["crates/*", "crates/atenia-agent/testkit", "crates/atenia-taskd/testkit", "crates/atenia-toolhost/testkit", "crates/atenia-tools/testkit", "tests/vm/harness"]
 
 # Metadata every member inherits with `<field>.workspace = true`.
 [workspace.package]
@@ -27,6 +39,14 @@ futures-util = { version = "0.3.34", default-features = false }
 getrandom = "0.4.3"
 http = "1.5.0"
 http-body-util = "0.1.5"
+# io_uring_setup through a safe constructor, in the toolhost's sandbox tests
+# and its test tool only: they prove that io_uring is refused (ADR-0015 §4).
+io-uring = { version = "0.7.16", default-features = false }
+# Landlock through its safe wrapper (ADR-0002, ADR-0006), in atenia-toolhost.
+landlock = "0.4.8"
+# System call numbers and socket constants for the seccomp profile
+# (atenia-toolhost); already in the lock file through rustix and tokio.
+libc = { version = "0.2.191", default-features = false }
 # HTTP/1.1 client only, driven by hand over TLS or a UNIX socket (routerd).
 hyper = { version = "1.13.0", default-features = false, features = ["client", "http1"] }
 hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }
@@ -36,8 +56,9 @@ nix = { version = "0.32.0", default-features = false, features = ["user"] }
 # Property tests (atenia-capd); without the fork and timeout features, which
 # pull in process-spawning helpers the tests do not need.
 proptest = { version = "1.12.0", default-features = false, features = ["std"] }
-# Test only (atenia-models): a CA and server certificates made when a test
-# runs, so no key is ever in the repository; with ring, like rustls.
+# Test only (atenia-models, atenia-tools-testkit): a CA and server
+# certificates made when a test runs, so no key is ever in the repository;
+# with ring, like rustls.
 rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "ring"] }
 regex = { version = "1.13.2", default-features = false, features = ["std", "perf", "unicode"] }
 # Grants in /var/lib/atenia-capd/grants.sqlite (ADR-0002, ADR-0005), with the
@@ -50,6 +71,9 @@ rustix = { version = "1.1.6", default-features = false, features = ["std"] }
 # parsed by Rust code (threat model C62) and no OpenSSL is linked.
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8.5"
+# The tool servers' seccomp filters, compiled to classic BPF for bubblewrap
+# (ADR-0002, ADR-0006), in atenia-toolhost.
+seccompiler = "0.5.0"
 serde = { version = "1.0.229", default-features = false, features = ["std"] }
 serde_json = { version = "1.0.154", default-features = false, features = ["std"] }
 serde_path_to_error = "0.1.20"
