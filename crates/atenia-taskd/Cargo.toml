@@ -35,6 +35,10 @@ zbus = { workspace = true, features = ["proxy", "service", "object-manager", "p2
 
 [dev-dependencies]
 futures-util = { workspace = true }
+# libc and seccompiler: the filter systemd's RestrictSUIDSGID=yes loads for
+# openat2, in a test of decisions::roots (issue #161).
+libc = { workspace = true }
+seccompiler = { workspace = true }
 rustix = { workspace = true, features = ["fs", "pipe", "process"] }
 tempfile = { workspace = true }
 toml = { workspace = true }

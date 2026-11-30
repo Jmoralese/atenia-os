@@ -6,10 +6,13 @@
 //! request the decision shows, and resolves them again just before `Issue`:
 //!
 //! * the walk starts at a descriptor of `/` and opens one component at a time
-//!   with `openat2(2)` (`O_PATH | O_NOFOLLOW`, `RESOLVE_BENEATH |
-//!   RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS`), so a symbolic link is
-//!   never followed: for a link the kernel returns a descriptor of the link
-//!   itself, which taskd recognises with `statx(2)`;
+//!   with `openat(2)` and `O_PATH | O_NOFOLLOW`, relative to the descriptor
+//!   of the component before it, so a symbolic link is never followed: each
+//!   component is the last one of its own call, and for a link (a `/proc`
+//!   magic link included) the kernel returns a descriptor of the link
+//!   itself, which taskd recognises with `statx(2)`. A [`GrantPath`] has no
+//!   `.` or `..` component and a component has no `/`, so the walk cannot
+//!   leave the path it names;
 //! * **a path with a link component is refused**, naming the component and
 //!   the link's target, so the planner can propose the target instead;
 //! * the identity is the root's `(st_dev, st_ino)` and its mount ID
@@ -17,12 +20,20 @@
 //! * at `Issue` the identity must be unchanged, so a link or another
 //!   directory swapped in after the person decided is refused rather than
 //!   granted.
+//!
+//! It does not use `openat2(2)`, although ADR-0005 names it: taskd's unit
+//! sets `RestrictSUIDSGID=yes`, and systemd implements that by making
+//! `openat2` fail with `ENOSYS`, because seccomp cannot read the mode inside
+//! its `struct open_how` (`seccomp_restrict_suid_sgid()` in systemd's
+//! `seccomp-util.c`). The per-component walk gives the guarantee of
+//! `RESOLVE_NO_SYMLINKS | RESOLVE_NO_MAGICLINKS` with `openat` alone, as
+//! the built-in tools and the second taint layer do (issues #156, #161).
 
 use std::fmt::Write as _;
 use std::os::fd::{AsFd, OwnedFd};
 
 use atenia_proto::capability::{GrantPath, GrantRequest};
-use rustix::fs::{AtFlags, FileType, Mode, OFlags, ResolveFlags, StatxFlags};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, StatxFlags};
 use rustix::io::Errno;
 
 /// What identifies a resolved root.
@@ -102,12 +113,11 @@ pub fn identify(path: &GrantPath) -> Result<Identity, RootError> {
     for component in path.components() {
         walked.push('/');
         walked.push_str(component);
-        let next = rustix::fs::openat2(
+        let next = rustix::fs::openat(
             dir.as_fd(),
             component,
             OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::empty(),
-            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
         )
         .map_err(unreadable)?;
         let stat = rustix::fs::statx(&next, "", AtFlags::EMPTY_PATH, StatxFlags::TYPE)
@@ -227,6 +237,43 @@ mod tests {
                 other => panic!("{}: {other:?}", p.display()),
             }
         }
+    }
+
+    /// taskd's unit sets `RestrictSUIDSGID=yes`, under which systemd makes
+    /// `openat2` fail with `ENOSYS` (issue #161). Under the same filter,
+    /// loaded on a thread of its own, roots still resolve and links are
+    /// still refused.
+    #[test]
+    fn roots_resolve_where_openat2_fails_with_enosys() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("project");
+        std::fs::create_dir(&root).unwrap();
+        let link = dir.path().join("proj");
+        symlink(&root, &link).unwrap();
+        let (root, link) = (grant_path(&root), grant_path(&link));
+        std::thread::spawn(move || {
+            let filter = seccompiler::SeccompFilter::new(
+                [(libc::SYS_openat2, Vec::new())].into_iter().collect(),
+                seccompiler::SeccompAction::Allow,
+                seccompiler::SeccompAction::Errno(libc::ENOSYS as u32),
+                seccompiler::TargetArch::x86_64,
+            )
+            .unwrap();
+            let program: seccompiler::BpfProgram = filter.try_into().unwrap();
+            seccompiler::apply_filter(&program).unwrap();
+            let how = rustix::fs::openat2(
+                rustix::fs::CWD,
+                "/",
+                rustix::fs::OFlags::PATH,
+                rustix::fs::Mode::empty(),
+                rustix::fs::ResolveFlags::empty(),
+            );
+            assert_eq!(how.err(), Some(rustix::io::Errno::NOSYS));
+            identify(&root).unwrap();
+            assert!(matches!(identify(&link), Err(RootError::Link { .. })));
+        })
+        .join()
+        .unwrap();
     }
 
     #[test]
