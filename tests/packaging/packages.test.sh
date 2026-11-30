@@ -76,7 +76,7 @@ done
 for file in atenia.db atenia.db.sig atenia.files atenia.files.sig; do
     [[ -f "${REPO}/${file}" && ! -L "${REPO}/${file}" ]] || fail "${file} is missing or a link"
 done
-assert_eq "atenia-agent atenia-agent-testkit atenia-capd atenia-common atenia-ctl atenia-keyring atenia-llama-server atenia-llama-server-vulkan atenia-llm atenia-session atenia-taskd atenia-taskd-testkit atenia-toolhost atenia-toolhost-testkit" \
+assert_eq "atenia-agent atenia-agent-testkit atenia-capd atenia-common atenia-ctl atenia-keyring atenia-llama-server atenia-llama-server-vulkan atenia-llm atenia-session atenia-taskd atenia-taskd-testkit atenia-toolhost atenia-toolhost-testkit atenia-tools atenia-tools-testkit" \
     "$(bsdtar -tf "${REPO}/atenia.db" | sed -n 's|-[^-]*-[^-]*/desc$||p' | sort | paste -sd' ')" \
     "packages in the database"
 
@@ -100,7 +100,7 @@ assert_eq 0 "${RUN_STATUS}" "pacman -Sy (${RUN_OUT} ${RUN_ERR})"
 # Only [atenia] is configured, so dependencies on Arch packages (pacman)
 # cannot resolve; -dd skips that check, not the signature checks.
 pm "${WORK}/good.conf" good -Swdd atenia-capd atenia-common atenia-ctl atenia-keyring atenia-llm atenia-llama-server atenia-llama-server-vulkan atenia-session atenia-taskd \
-    atenia-taskd-testkit atenia-toolhost atenia-toolhost-testkit atenia-agent atenia-agent-testkit
+    atenia-taskd-testkit atenia-toolhost atenia-toolhost-testkit atenia-tools atenia-tools-testkit atenia-agent atenia-agent-testkit
 assert_eq 0 "${RUN_STATUS}" "pacman -Sw (${RUN_OUT} ${RUN_ERR})"
 assert_contains "${RUN_OUT}" "checking package integrity" "pacman -Sw"
 
@@ -278,6 +278,28 @@ testkit_pkg="$(printf '%s\n' "${PACKAGES[@]}" | grep '^atenia-toolhost-testkit-'
 assert_eq "usr/lib/atenia/test/atenia-test-drive usr/lib/atenia/test/atenia-test-probe usr/share/atenia/test/toolhost/toolhost-a.json usr/share/atenia/test/toolhost/toolhost-b.json usr/share/atenia/test/toolhost/toolhost-c.json usr/share/atenia/test/toolhost/toolhost-d.json usr/share/atenia/test/tools/probe-net.toml usr/share/atenia/test/tools/probe.toml" \
     "$(bsdtar -tf "${REPO}/${testkit_pkg}" | grep -vE '^\.(PKGINFO|BUILDINFO|MTREE)$' | grep -v '/$' | sort | paste -sd' ')" \
     "files of ${testkit_pkg}"
+
+t "atenia-tools ships the three tool servers where their manifests point, and the manifests as in the source"
+tools_pkg="$(printf '%s\n' "${PACKAGES[@]}" | grep '^atenia-tools-[0-9]')"
+assert_eq "usr/lib/atenia/tools/atenia-tool-fs usr/lib/atenia/tools/atenia-tool-sys usr/lib/atenia/tools/atenia-tool-web usr/share/atenia/tools/fs.toml usr/share/atenia/tools/sys.toml usr/share/atenia/tools/web.toml usr/share/doc/atenia/tools.md" \
+    "$(bsdtar -tf "${REPO}/${tools_pkg}" | grep -vE '^\.(PKGINFO|BUILDINFO|MTREE)$' | grep -v '/$' | LC_ALL=C sort | paste -sd' ')" \
+    "files of ${tools_pkg}"
+for tool in fs sys web; do
+    assert_eq "$(sha256sum <"${REPO_ROOT}/data/tools/${tool}.toml")" \
+        "$(bsdtar -xOf "${REPO}/${tools_pkg}" "usr/share/atenia/tools/${tool}.toml" | sha256sum)" "${tool}.toml"
+    assert_contains "$(bsdtar -xOf "${REPO}/${tools_pkg}" "usr/share/atenia/tools/${tool}.toml")" \
+        "exec = \"/usr/lib/atenia/tools/atenia-tool-${tool}\"" "exec of ${tool}.toml"
+done
+tools_info="$(bsdtar -xOf "${REPO}/${tools_pkg}" .PKGINFO)"
+for dep in atenia-toolhost ca-certificates; do
+    assert_contains "${tools_info}" "depend = ${dep}" ".PKGINFO of ${tools_pkg}"
+done
+
+t "atenia-tools-testkit ships only the HTTPS test server and its specs, below test directories"
+tools_testkit_pkg="$(printf '%s\n' "${PACKAGES[@]}" | grep '^atenia-tools-testkit-')"
+assert_eq "usr/lib/atenia/test/atenia-test-https usr/share/atenia/test/builtin-tools/tools-a.json usr/share/atenia/test/builtin-tools/tools-b.json" \
+    "$(bsdtar -tf "${REPO}/${tools_testkit_pkg}" | grep -vE '^\.(PKGINFO|BUILDINFO|MTREE)$' | grep -v '/$' | LC_ALL=C sort | paste -sd' ')" \
+    "files of ${tools_testkit_pkg}"
 
 t "atenia-session ships the session, greetd and labwc files, executable where they are scripts"
 session_pkg="$(printf '%s\n' "${PACKAGES[@]}" | grep '^atenia-session-')"

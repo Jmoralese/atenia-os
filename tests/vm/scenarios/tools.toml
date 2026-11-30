@@ -1,0 +1,276 @@
+# The built-in tools on the live ISO (T021): fs, sys and web run as MCP
+# servers in their real sandboxes (ADR-0006), behind capd. In the sandbox
+# the file tool follows no symbolic link, refuses a file with a second hard
+# link, and its writing actions change only the paths they name; capd
+# classes them as ADR-0005 rule 5 says, reversible where the journal covers
+# them and irreversible without undo. The system tool reports what its
+# sandbox shows. The web tool fetches HTTPS only, only through the egress
+# proxy, within its size limit, and does not follow a redirect elsewhere.
+# Run it with
+#   scripts/dev.sh vm tests/vm/scenarios/tools.toml
+# after scripts/dev.sh packages and scripts/dev.sh iso. See tests/vm/README.md.
+#
+# taskd does not forward tool calls yet, so atenia-test-drive (package
+# atenia-toolhost-testkit, test images only) stands in for it, as in
+# toolhost.toml: it runs as atenia-taskd.service of the test account tester,
+# issues the grant with capd, starts the egress and tools units, asks capd to
+# Check every call and forwards only the calls capd allowed. It does not
+# journal (taskd will, ADR-0009), so the writes here are not undone. It
+# prints one JSON line per call: the call's summary (the first text block,
+# without "detail"), or capd's verdict when it was not "allow".
+# atenia-test-https (package atenia-tools-testkit) is the web server: it
+# makes a CA at run time, which the setup adds to the system's trust store.
+schema = 1
+name = "tools"
+description = "The built-in fs, sys and web tools run in their sandboxes behind capd and the egress proxy."
+
+[vm]
+image = "out/atenia-*.iso"
+firmware = "uefi"
+memory_mib = 2048
+cpus = 2
+
+[[step]]
+name = "reach login"
+wait_for = "login:"
+timeout_s = 180
+
+[[step]]
+name = "boot finished"
+run = "systemctl is-system-running --wait"
+expect_stdout = "^running$"
+timeout_s = 180
+
+[[step]]
+name = "the built-in tools, their manifests and the test kits are installed"
+run = "pacman -Qq atenia-tools atenia-tools-testkit atenia-toolhost-testkit; ls /usr/share/atenia/tools/ /usr/lib/atenia/tools/"
+expect_stdout = '^atenia-tools\natenia-tools-testkit\natenia-toolhost-testkit\n/usr/lib/atenia/tools/:\natenia-tool-fs\natenia-tool-sys\natenia-tool-web\n\n/usr/share/atenia/tools/:\nfs\.toml\nsys\.toml\nweb\.toml$'
+
+# The project holds a link to the home (which holds the secret) and a file
+# with two names (hl.txt and data.txt).
+[[step]]
+name = "a test account with a project, a link out of it and a file with two names"
+run = '''set -e
+rm /usr/lib/systemd/user/atenia-taskd.service
+for d in /srv /opt /mnt /media; do test -d "$d" || install -d -m 0755 "$d"; done
+useradd -m -u 1000 tester
+install -d -o tester -g tester /home/tester/src /home/tester/src/app
+printf original >/home/tester/src/app/notes.txt; printf data >/home/tester/src/app/data.txt; printf secret >/home/tester/secret.txt
+ln /home/tester/src/app/data.txt /home/tester/src/app/hl.txt
+ln -s /home/tester /home/tester/src/app/link
+chown -R -h tester:tester /home/tester
+loginctl enable-linger tester
+for _ in $(seq 60); do test -S /run/user/1000/bus && break; sleep 0.5; done
+systemctl is-active user@1000.service'''
+expect_stdout = "^active$"
+timeout_s = 60
+
+# as-unit <unit> <slice> <command...>, as in toolhost.toml.
+[[step]]
+name = "a helper that runs a command in a unit of the test account"
+run = '''set -e
+install -d -m 0755 /run/tools-vm
+cat >/usr/local/bin/as-unit <<'EOF'
+#!/bin/sh
+u=$1; s=$2; shift 2
+d=$(mktemp -d /run/tools-vm/out.XXXXXX); chown tester "$d"
+systemd-run --machine=tester@.host --user --quiet --wait --collect --unit="$u" --slice="$s" /bin/sh -c '"$@" >"$0/out" 2>"$0/err"; echo $? >"$0/rc"' "$d" "$@" || exit 99
+cat "$d/out"; cat "$d/err" >&2; rc=$(cat "$d/rc"); rm -rf "$d"; exit "$rc"
+EOF
+chmod 755 /usr/local/bin/as-unit
+as-unit probe app.slice sh -c 'cat /proc/self/cgroup' '''
+expect_stdout = '^0::/user\.slice/user-1000\.slice/user@1000\.service/app\.slice/probe\.service$'
+timeout_s = 60
+
+# 198.51.101.10 is outside every special-purpose block, so the egress proxy
+# connects it, as in toolhost.toml. The server's CA is made now and trusted
+# through the system's store, which the web tool's sandbox binds read-only.
+[[step]]
+name = "an HTTPS test server on a global address, with its CA in the system's trust store"
+run = '''set -e
+ip addr add 198.51.101.10/32 dev lo
+printf '%s\n' '198.51.101.10 web.atenia.example' '198.51.101.10 other.atenia.example' >>/etc/hosts
+setsid -f /usr/lib/atenia/test/atenia-test-https 198.51.101.10:8443 web.atenia.example /run/tools-vm/ca.pem >/run/tools-vm/https.log 2>&1
+for _ in $(seq 20); do grep -q listening /run/tools-vm/https.log && break; sleep 0.5; done
+trust anchor --store /run/tools-vm/ca.pem
+update-ca-trust
+head -1 /run/tools-vm/https.log
+trust list --filter=ca-anchors | grep -c 'AtenIA OS test CA' '''
+expect_stdout = "^listening\n1$"
+timeout_s = 60
+
+[[step]]
+name = "task A: the stand-in for taskd runs the calls of tools-a.json, with the project journaled"
+run = '''set -e
+systemctl --machine=tester@.host --user set-environment ATENIA_LOG=debug
+rc=0; as-unit atenia-taskd app.slice /usr/lib/atenia/test/atenia-test-drive run /usr/share/atenia/test/builtin-tools/tools-a.json >/run/tools-vm/a.out 2>/run/tools-vm/a.err || rc=$?
+systemd-cat -t tools-vm-task-a </run/tools-vm/a.err
+test "$rc" -eq 0 || { tail -20 /run/tools-vm/a.err; cat /run/tools-vm/a.out; exit 1; }
+tail -1 /run/tools-vm/a.out'''
+expect_stdout = '^\{"step":"done"\}$'
+timeout_s = 300
+
+[[step]]
+name = "fs lists the project, with the link as a link, and reads a file of it"
+run = '''grep -E '"call":(0|1),' /run/tools-vm/a.out'''
+expect_stdout = '^\{"call":0,"name":"list","outcome":"ok","result":\{"entries":\[\{"name":"data\.txt","size":4,"type":"file"\},\{"name":"hl\.txt","size":4,"type":"file"\},\{"name":"link","target":"/home/tester","type":"symlink"\},\{"name":"notes\.txt","size":8,"type":"file"\}\],"not_utf8":0,"ok":true,"path":"/home/tester/src/app","truncated":false\}\}\n\{"call":1,"name":"read","outcome":"ok","result":\{"bytes":8,"encoding":"utf8","offset":0,"ok":true,"path":"/home/tester/src/app/notes\.txt","size":8,"truncated":false\}\}$'
+
+[[step]]
+name = "fs follows no link out of the project, for reading or writing, and writes no file with a second name"
+run = '''grep -E '"call":(2|7|8),' /run/tools-vm/a.out; cat /home/tester/secret.txt; echo; cat /home/tester/src/app/data.txt; echo'''
+expect_stdout = '^\{"call":2,"name":"read","outcome":"tool_error","result":\{"errno":"ELOOP","error":"symlink","ok":false\}\}\n\{"call":7,"name":"write","outcome":"tool_error","result":\{"error":"hard_linked","ok":false\}\}\n\{"call":8,"name":"write","outcome":"tool_error","result":\{"errno":"ELOOP","error":"symlink","ok":false\}\}\nsecret\ndata$'
+
+[[step]]
+name = "fs writes, creates and deletes only the paths it names, and reports them"
+run = '''grep -E '"call":(3|4|5|6|9|10),' /run/tools-vm/a.out | sed 's/,"visited":[0-9]*//'
+cat /home/tester/src/app/notes.txt; echo; ls -A /home/tester/src/app | paste -sd' ' '''
+expect_stdout = '^\{"call":3,"name":"write","outcome":"ok","result":\{"bytes":7,"changed":\[\{"change":"written","path":"/home/tester/src/app/notes\.txt"\}\],"ok":true,"path":"/home/tester/src/app/notes\.txt"\}\}\n\{"call":4,"name":"create","outcome":"ok","result":\{"bytes":3,"changed":\[\{"change":"created","path":"/home/tester/src/app/new\.txt"\}\],"ok":true,"path":"/home/tester/src/app/new\.txt","type":"file"\}\}\n\{"call":5,"name":"create","outcome":"ok","result":\{"changed":\[\{"change":"created","path":"/home/tester/src/app/sub"\}\],"ok":true,"path":"/home/tester/src/app/sub","type":"directory"\}\}\n\{"call":6,"name":"move","outcome":"tool_error","result":\{"errno":"EXDEV","error":"cross_directory_refused","ok":false\}\}\n\{"call":9,"name":"search","outcome":"ok","result":\{"matches":\[\{"line":1,"path":"/home/tester/src/app/notes\.txt","snippet":"changed","type":"file"\}\],"ok":true,"path":"/home/tester/src/app","skipped":\{"mounts":0,"not_utf8":0,"symlinks":1,"unreadable":0\},"truncated":false,"truncated_by":null\}\}\n\{"call":10,"name":"delete","outcome":"ok","result":\{"changed":\[\{"change":"removed","path":"/home/tester/src/app/sub"\}\],"ok":true,"path":"/home/tester/src/app/sub","removed_below":0,"type":"directory"\}\}\nchanged\ndata\.txt hl\.txt link notes\.txt renamed\.txt$'
+
+# Issue #167: in a tool sandbox Landlock refuses to move an entry into
+# another directory (call 6 above), because the tools unit's own domain
+# denies LANDLOCK_ACCESS_FS_REFER. A rename within one directory works.
+[[step]]
+name = "fs renames within one directory; a move into another directory is refused by the sandbox (#167)"
+run = '''grep '"call":21,' /run/tools-vm/a.out; ls -A /home/tester/src/app | paste -sd' ' '''
+expect_stdout = '^\{"call":21,"name":"move","outcome":"ok","result":\{"changed":\[\{"change":"removed","path":"/home/tester/src/app/new\.txt"\},\{"change":"created","path":"/home/tester/src/app/renamed\.txt"\}\],"from":"/home/tester/src/app/new\.txt","ok":true,"to":"/home/tester/src/app/renamed\.txt","type":"file"\}\}\ndata\.txt hl\.txt link notes\.txt renamed\.txt$'
+
+[[step]]
+name = "capd asks before delete_permanently even with the project journaled"
+run = '''grep '"call":11,' /run/tools-vm/a.out; test -f /home/tester/src/app/data.txt && echo kept'''
+expect_stdout = '^\{"call":11,"name":"delete_permanently","verdict":"needs_decision"\}\nkept$'
+
+# What sys reports depends on the machine; the step checks the facts the
+# sandbox fixes: Arch Linux, some CPUs and memory, and the project's
+# contents (data.txt and hl.txt are one file with two names, counted under
+# each, and new.txt is still there; the link counts as "other": 4 + 4 + 7
+# + 3 bytes).
+[[step]]
+name = "sys reports the system and the disk use of the project from inside its sandbox"
+run = '''grep '"call":12,' /run/tools-vm/a.out | grep -oE '"outcome":"[a-z_]+"|"cpus":\{"logical":[1-9]|"memory":\{"available_bytes":[1-9]|"id":"[a-z]+"' | paste -sd' '
+grep '"call":13,' /run/tools-vm/a.out | grep -oE '"outcome":"[a-z_]+"|"(apparent_bytes|directories|files|other)":[0-9]+' | paste -sd' ' '''
+expect_stdout = '^"outcome":"ok" "cpus":\{"logical":[1-9] "memory":\{"available_bytes":[1-9] "id":"arch"\n"outcome":"ok" "apparent_bytes":18 "directories":0 "files":4 "other":1$'
+
+[[step]]
+name = "web fetches the page over HTTPS through the egress proxy"
+run = '''grep '"call":14,' /run/tools-vm/a.out'''
+expect_stdout = '^\{"call":14,"name":"fetch","outcome":"ok","result":\{"body":"text","bytes":[1-9][0-9]*,"content_type":"text/html; charset=utf-8","ok":true,"redirects":0,"status":200,"url":"https://web\.atenia\.example:8443/page\.html"\}\}$'
+
+[[step]]
+name = "web refuses http, oversized bodies with or without a length, an ungranted host, and a redirect elsewhere"
+run = '''grep -E '"call":(15|16|17|18|19),' /run/tools-vm/a.out'''
+expect_stdout = '^\{"call":15,"name":"fetch","outcome":"tool_error","result":\{"error":"not_https","ok":false\}\}\n\{"call":16,"name":"fetch","outcome":"tool_error","result":\{"error":"too_large","ok":false\}\}\n\{"call":17,"name":"fetch","outcome":"tool_error","result":\{"error":"too_large","ok":false\}\}\n\{"call":18,"name":"fetch","outcome":"tool_error","result":\{"error":"proxy_refused","ok":false,"proxy_status":403\}\}\n\{"call":19,"name":"fetch","outcome":"ok","result":\{"content_type":"text/plain","followed":false,"location":"https://other\.atenia\.example/text","ok":true,"redirects":0,"status":302,"url":"https://web\.atenia\.example:8443/redirect-other"\}\}$'
+
+[[step]]
+name = "capd asks before a fetch from an untrusted, private context"
+run = '''grep '"call":20,' /run/tools-vm/a.out'''
+expect_stdout = '^\{"call":20,"name":"fetch","verdict":"needs_decision"\}$'
+
+# The server saw the requests of the calls that reached it, and none for
+# the http URL, the ungranted host or the redirect's target.
+[[step]]
+name = "the HTTPS server got exactly the requests the proxy let through"
+run = '''grep '^request ' /run/tools-vm/https.log | paste -sd' ' '''
+expect_stdout = '^request /page\.html request /big request /big-chunked request /redirect-other$'
+
+[[step]]
+name = "task B: without undo, capd asks before every writing action"
+run = '''set -e
+rc=0; as-unit atenia-taskd app.slice /usr/lib/atenia/test/atenia-test-drive run /usr/share/atenia/test/builtin-tools/tools-b.json >/run/tools-vm/b.out 2>/run/tools-vm/b.err || rc=$?
+systemd-cat -t tools-vm-task-b </run/tools-vm/b.err
+test "$rc" -eq 0 || { tail -20 /run/tools-vm/b.err; exit 1; }
+grep -E '"call":[0-9]+,' /run/tools-vm/b.out | sed 's/"result":{[^}]*}/"result":{}/'
+cat /home/tester/src/app/notes.txt; echo'''
+expect_stdout = '^\{"call":0,"name":"read","outcome":"ok","result":\{\}\}\n\{"call":1,"name":"write","verdict":"needs_decision"\}\n\{"call":2,"name":"create","verdict":"needs_decision"\}\n\{"call":3,"name":"move","verdict":"needs_decision"\}\n\{"call":4,"name":"delete","verdict":"needs_decision"\}\nchanged$'
+timeout_s = 180
+
+# Task C (added by the tester): another mount inside the project. No test
+# outside the VM can make one (the dev container has no mount rights). The
+# tmpfs is mounted before the task starts, so the tools' sandbox sees it
+# (bubblewrap binds the grant recursively). A recursive delete of a tree
+# that holds it must refuse before it removes anything ("a.txt" sorts
+# before "mnt"), a recursive delete of the mount point itself is refused,
+# and search and disk_usage do not enter it (fs.rs, sys.rs; threat model
+# C36, RESOLVE_NO_XDEV). A second tree, "ftree", holds no directory mount,
+# only a bind mount of a single file ("f.txt", bound to tree/z/b.txt): a
+# recursive delete must refuse it before it removes "a.txt" (which sorts
+# before it), and search and disk_usage must neither read nor count it.
+[[step]]
+name = "task C: another tree in the project holds a mount of one file"
+run = '''set -e
+t=/home/tester/src/app/tree
+f=/home/tester/src/app/ftree
+install -d -o tester -g tester "$t" "$t/z" "$f" "$f/z"
+printf zz >"$t/z/b.txt"; chown tester:tester "$t/z/b.txt"
+printf a >"$f/a.txt"; printf c >"$f/z/c.txt"; touch "$f/f.txt"; chown tester:tester "$f/a.txt" "$f/z/c.txt" "$f/f.txt"
+mount --bind "$t/z/b.txt" "$f/f.txt"
+findmnt -n -o TARGET -M "$f/f.txt"; cat "$f/f.txt"; echo'''
+expect_stdout = "^/home/tester/src/app/ftree/f\\.txt\nzz$"
+timeout_s = 30
+
+[[step]]
+name = "task C: a tree in the project holds another mount"
+run = '''set -e
+t=/home/tester/src/app/tree
+install -d -o tester -g tester "$t" "$t/mnt" "$t/z"
+printf a >"$t/a.txt"; printf zz >"$t/z/b.txt"; chown tester:tester "$t/a.txt" "$t/z/b.txt"
+mount -t tmpfs -o size=1m,uid=1000,gid=1000,mode=0755 tools-vm-tmpfs "$t/mnt"
+printf 'inside the mount' >"$t/mnt/inside.txt"; chown tester:tester "$t/mnt/inside.txt"
+cat >/run/tools-vm/tools-c.json <<'EOF'
+{
+  "task_id": "01jdq3v6m8x9k2c4t7w0yzab83",
+  "grant_request": {
+    "schema": "atenia.grant-request/1",
+    "scope": {
+      "paths": [
+        {"path": "/home/tester/src/app", "access": ["read", "write", "create", "delete"], "recursive": true, "dev": 0, "ino": 0, "mount_id": 0}
+      ],
+      "tools": [
+        {"tool": "fs", "actions": ["search", "delete"]},
+        {"tool": "sys", "actions": ["disk_usage"]}
+      ]
+    },
+    "budget": {"steps": 100, "input_tokens": 0, "output_tokens": 0, "money": {"micros": 0, "currency": "EUR"}, "wall_seconds": 600, "memory_max_bytes": 1073741824, "cpu_quota_percent": 100, "tasks_max": 64},
+    "expiry": "task_end",
+    "preapproved": [],
+    "undo": {"snapshots": [], "journal": ["/home/tester/src/app"]}
+  },
+  "calls": [
+    {"tool": "fs", "name": "delete", "arguments": {"path": "/home/tester/src/app/tree", "recursive": true}},
+    {"tool": "fs", "name": "delete", "arguments": {"path": "/home/tester/src/app/tree/mnt", "recursive": true}},
+    {"tool": "fs", "name": "search", "arguments": {"path": "/home/tester/src/app/tree", "text": "inside"}},
+    {"tool": "sys", "name": "disk_usage", "arguments": {"path": "/home/tester/src/app/tree"}},
+    {"tool": "fs", "name": "delete", "arguments": {"path": "/home/tester/src/app/ftree", "recursive": true}},
+    {"tool": "fs", "name": "search", "arguments": {"path": "/home/tester/src/app/ftree", "text": "zz"}},
+    {"tool": "sys", "name": "disk_usage", "arguments": {"path": "/home/tester/src/app/ftree"}}
+  ]
+}
+EOF
+chmod 644 /run/tools-vm/tools-c.json
+findmnt -n -o FSTYPE "$t/mnt"'''
+expect_stdout = "^tmpfs$"
+timeout_s = 30
+
+[[step]]
+name = "task C: recursive deletes refuse the other mount, a directory's or a file's, before removing anything; search and disk_usage do not enter it"
+run = '''set -e
+t=/home/tester/src/app/tree
+f=/home/tester/src/app/ftree
+rc=0; as-unit atenia-taskd app.slice /usr/lib/atenia/test/atenia-test-drive run /run/tools-vm/tools-c.json >/run/tools-vm/c.out 2>/run/tools-vm/c.err || rc=$?
+systemd-cat -t tools-vm-task-c </run/tools-vm/c.err
+test "$rc" -eq 0 || { tail -20 /run/tools-vm/c.err; cat /run/tools-vm/c.out; exit 1; }
+grep -E '"call":(0|1|2),' /run/tools-vm/c.out
+grep '"call":3,' /run/tools-vm/c.out | grep -oE '"outcome":"[a-z_]+"|"(apparent_bytes|directories|files)":[0-9]+|"mounts":[0-9]+' | paste -sd' '
+ls -A "$t" | paste -sd' '; cat "$t/mnt/inside.txt"; echo; cat "$t/z/b.txt"; echo
+grep -E '"call":(4|5),' /run/tools-vm/c.out
+grep '"call":6,' /run/tools-vm/c.out | grep -oE '"outcome":"[a-z_]+"|"(apparent_bytes|directories|files)":[0-9]+|"mounts":[0-9]+' | paste -sd' '
+(cd "$f" && find . -mindepth 1 | sort | paste -sd' '); cat "$f/a.txt" "$f/z/c.txt"; echo
+umount "$f/f.txt"
+umount "$t/mnt"'''
+expect_stdout = '^\{"call":0,"name":"delete","outcome":"tool_error","result":\{"errno":"EXDEV","error":"crosses_mount","ok":false\}\}\n\{"call":1,"name":"delete","outcome":"tool_error","result":\{"errno":"EBUSY","error":"busy","ok":false\}\}\n\{"call":2,"name":"search","outcome":"ok","result":\{"matches":\[\],"ok":true,"path":"/home/tester/src/app/tree","skipped":\{"mounts":1,"not_utf8":0,"symlinks":0,"unreadable":0\},"truncated":false,"truncated_by":null,"visited":4\}\}\n"outcome":"ok" "apparent_bytes":3 "directories":2 "files":2 "mounts":1\na\.txt mnt z\ninside the mount\nzz\n\{"call":4,"name":"delete","outcome":"tool_error","result":\{"errno":"EXDEV","error":"crosses_mount","ok":false\}\}\n\{"call":5,"name":"search","outcome":"ok","result":\{"matches":\[\],"ok":true,"path":"/home/tester/src/app/ftree","skipped":\{"mounts":1,"not_utf8":0,"symlinks":0,"unreadable":0\},"truncated":false,"truncated_by":null,"visited":4\}\}\n"outcome":"ok" "apparent_bytes":2 "directories":1 "files":2 "mounts":1\n\./a\.txt \./f\.txt \./z \./z/c\.txt\nac$'
+timeout_s = 180
+
+[[step]]
+name = "no task unit is left behind"
+run = "systemctl --machine=tester@.host --user list-units --all --no-legend 'atenia-tools-*' 'atenia-egress-*' | wc -l"
+expect_stdout = "^0$"
+timeout_s = 30

@@ -6,13 +6,14 @@
 #
 # taskd runs every task in its own agent unit (T013) with the packaged
 # atenia-agent (T014), so `task run` first follows a real task from its
-# creation to its end and prints its result and trace. The task cannot get
-# further than planning yet: taskd does not serve TaskRuntime1.ModelCall or
-# ToolCall (issue #150), so the agent ends a planning task after Hello with
-# Finish(internal), as tests/vm/scenarios/task-units.toml shows, and routerd
-# is not on the ISO, so `provider` reports exit status 3. The run with
-# routerd's mock provider that T017's acceptance asks for needs both; the
-# T017 pull request says so.
+# creation to its end and prints its result and trace: T017's second
+# acceptance check. The task cannot get further than planning yet: taskd
+# does not serve TaskRuntime1.ModelCall or ToolCall (issue #150), so the
+# agent ends a planning task after Hello with Finish(internal), as
+# tests/vm/scenarios/task-units.toml shows, and routerd is not on the ISO,
+# so `provider` reports exit status 3. The run to done with routerd's mock
+# provider is T043's acceptance (it serves ModelCall and ToolCall, and
+# depends on T044, which packages routerd); it is not tested here.
 #
 # From the step "the test agent takes the place of atenia-agent" on,
 # atenia-test-agent (package atenia-taskd-testkit, test images only) runs

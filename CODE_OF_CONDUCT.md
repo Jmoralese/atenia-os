@@ -36,7 +36,7 @@ This Code of Conduct applies within all community spaces, and also applies when 
 
 ## Enforcement
 
-Instances of abusive, harassing, or otherwise unacceptable behavior may be reported to the community leaders responsible for enforcement, who are the maintainers listed in the [MAINTAINERS](MAINTAINERS) file. While the repository is private, reach them directly through the channel you were invited by; a dedicated private reporting address will be published in this section before the repository opens to the public. All complaints will be reviewed and investigated promptly and fairly.
+Instances of abusive, harassing, or otherwise unacceptable behavior may be reported to the community leaders responsible for enforcement, who are the maintainers listed in the [MAINTAINERS](MAINTAINERS) file. To report privately, use the repository's private reporting form: open the **Security** tab, choose **Report a vulnerability**, and start the title with "Conduct report". Only the maintainers can see it. The project has no dedicated e-mail address for reports yet; when it has one, it will be listed here. All complaints will be reviewed and investigated promptly and fairly.
 
 All community leaders are obligated to respect the privacy and security of the reporter of any incident.
 

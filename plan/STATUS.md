@@ -1,13 +1,14 @@
 # Status
 
 Target: **0.1.0** — installable ISO, agent layer working end to end in a VM.
-Repository private until Javier says "launch".
+Repository public since 2026-11-29 (Javier's decision). There is no release
+yet: publishing one, and announcing the project, are Javier's calls.
 
 ## Now
 
 - Phase: F1 core services.
-- Wave: 7 (T017 resumed, T021 built-in tools, T023 taint and irreversibility, T026 memd). T024 waits for T017.
-- GitHub Actions jobs do not start (account spending limit, since 2026-11-29). Until Javier settles it, the local gates and VM scenarios on the final head are the CI, and each merge records them on its PR.
+- Wave 8 running (2026-11-30): T026, T017 and T024 resume, T044 packages routerd. The WSL disk passed e2fsck clean on 2026-11-30. Next: T022 undo, then T043, which completes a task end to end. T018 (model benchmark) waits for more RAM: the host has 16 GB and WSL is capped at 8 GB.
+- GitHub Actions runs again since the repository went public on 2026-11-29. Checks marked as failed before then with "the job was not started" never ran and are re-run.
 
 ## How the loop works
 
@@ -36,3 +37,4 @@ where required) → fix up to three rounds → integrate. After the wave it upda
 | 4 | 2026-11-28 | T009, T012, T015, T019, T038 | Four merged: main CI (packages, ISO, QEMU boot), routerd (OpenAI-compatible and Anthropic adapters, routing policy), capd (capability broker), run-vm.sh. T012 taskd still open (PR #60) after its fix round; resumes next wave. Main workflow red on the history-key scan gaps. 34 agents, about 2 h 45 min. |
 | 5 | 2026-11-29 | T012, T016, T020, T028 | Three merged: taskd (task store, lifecycle, Tasks1/Decisions1 on D-Bus), local model service (atenia-models crate, pinned llama.cpp, catalog of eight Apache-2.0 models with SHA-256, hardware tiers), graphical session (labwc, greetd with ReGreet, no autologin on the installed system). T020 toolhost passes its 31-step VM scenario but needs ADR-0017 (proposed): on the pinned stack bubblewrap cannot start under four of ADR-0004's unit settings, so the tools unit drops them and compensates with seccomp. Main went green again without a fix. The 5-hour watch fired at 90 % but its notice arrived after the reset; the watch now fires at 87 %. 28 agents, about 5 h 55 min. |
 | 6 | 2026-11-29 | T013, T014, T017, T020, T024 | Three merged: toolhost (MCP host, bubblewrap/Landlock/seccomp sandbox, egress proxy; the unit-hardening change was accepted as ADR-0018 after architecture and security review), task units (each task in its own systemd slice; the VM found and fixed three real taskd bugs), agent loop (a task completes with a tool call; the step budget stops it). T017 atenia-ctl open (PR #121): tester failures to fix and its end-to-end VM check needed T013 and T014, now merged. T024 decision flow open (PR #112): its VM check needs T017. The host froze twice from memory: WSL is now capped at 8 GB and cargo at 4 jobs. GitHub Actions stopped starting jobs (billing); merges rely on local gates. 40 agents, about 6 h 30 min. |
+| 7 | 2026-11-29 | T017, T021, T023, T026 | Two merged: built-in tools fs, sys and web (every action declares whether it can be undone; web only through the egress proxy) and taint tracking with the irreversibility table of ADR-0012 in capd (all 96 cases tested). T017 atenia-ctl and T024 decision flow are done except their end-to-end VM runs, which need taskd to serve ModelCall, ToolCall and WaitDecision (no task owned it, issue #150) and a routerd package: added as T043 and T044, and those VM checks moved there. T026 memd open (PR #158): the gates on its final head could not finish. A race test run on ext4 made the WSL kernel report a corrupt directory and remount the disk read-only, twice; the disk now mounts with errors and needs e2fsck before more builds. The repository became public and CI runs again. 24 agents, about 4 h 25 min. |

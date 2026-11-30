@@ -71,10 +71,12 @@ dependencies = [
 name = "atenia-agent"
 version = "0.0.0"
 dependencies = [
+ "atenia-capd",
  "atenia-common",
  "atenia-proto",
  "atenia-routerd",
  "futures-util",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",
@@ -295,6 +297,42 @@ dependencies = [
  "serde_json",
  "tokio",
  "zbus",
+]
+
+[[package]]
+name = "atenia-tools"
+version = "0.0.0"
+dependencies = [
+ "atenia-capd",
+ "atenia-proto",
+ "atenia-toolhost",
+ "atenia-tools-testkit",
+ "base64",
+ "bytes",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rustix",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-rustls",
+]
+
+[[package]]
+name = "atenia-tools-testkit"
+version = "0.0.0"
+dependencies = [
+ "base64",
+ "rcgen",
+ "rustls",
+ "tokio",
+ "tokio-rustls",
 ]
 
 [[package]]

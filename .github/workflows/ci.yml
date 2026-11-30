@@ -3,7 +3,7 @@
 # the gates, on the runner, the tests of the workflows and of dev.sh
 # (tests/dev/run.sh) and of the Git history scan that main.yml runs.
 #
-# The repository is private and Actions minutes are limited, so the dev
+# To keep runs short and spare Actions minutes, the dev
 # container image is built at most once per set of image inputs and kept in
 # the Actions cache as a `docker save` tarball. A run with a cached image only
 # loads it and runs the gates.

@@ -164,10 +164,12 @@ The character properties are those of Unicode 18.0.0 (`unicode-properties`
   planning and prints that result and its trace
   (`tests/vm/scenarios/ctl.toml`). Decisions are answered by taskd from
   T024: until then `decision` commands find nothing to answer. A full run
-  to `done`, with approval, is tested against a fake taskd on a private bus
-  (`crates/atenia-ctl/tests/task.rs`).
-* routerd is not on the ISO yet, so `provider` commands report exit status
-  3 there.
+  to `done`, with approval, is tested only against a fake taskd on a
+  private bus (`crates/atenia-ctl/tests/task.rs`). The run to `done` on the
+  live system, with routerd's mock provider and a built-in tool, is a check
+  of T043, which serves those calls.
+* routerd is not on the ISO yet (T044 packages it), so `provider` commands
+  report exit status 3 there.
 * atenia-ctl trusts the service that owns a name on the session bus; any
   program of the person's session can own one first (threat model CT-1,
   residual risk R17).
