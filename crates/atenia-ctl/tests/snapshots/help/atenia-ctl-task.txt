@@ -1,0 +1,16 @@
+Run tasks, follow them, cancel or undo them
+
+Usage: atenia-ctl task [OPTIONS] <COMMAND>
+
+Commands:
+  run     Create a task from your request and follow it to the end
+  list    List tasks, newest first
+  show    Show one task: state, plan, budget, usage and result
+  cancel  Cancel a task that has not ended
+  undo    Undo what a finished task changed
+  trace   Print a task's trace: every step, check and decision, in order
+
+Options:
+      --json     Print one JSON document on standard output instead of text for people
+  -h, --help     Print help
+  -V, --version  Print version

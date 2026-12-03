@@ -1,0 +1,3 @@
+Downloading smollm2-360m-instruct-q8_0 (368.5 MiB) with atenia-llm-pull@smollm2-360m-instruct-q8_0:Apache-2.0.service; this can take a while.
+atenia-ctl: the download of smollm2-360m-instruct-q8_0 failed: systemctl start atenia-llm-pull@smollm2-360m-instruct-q8_0:Apache-2.0.service failed (exit status: 1)
+hint: `journalctl -u atenia-llm-pull@smollm2-360m-instruct-q8_0:Apache-2.0.service` says why. Nothing partial or unverified is left in place.

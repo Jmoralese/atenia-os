@@ -1,0 +1,8 @@
+List the providers and whether each has a key
+
+Usage: atenia-ctl provider list [OPTIONS]
+
+Options:
+      --json     Print one JSON document on standard output instead of text for people
+  -h, --help     Print help
+  -V, --version  Print version

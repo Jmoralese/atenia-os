@@ -1,0 +1,5 @@
+error: the argument '--no-wait' cannot be used with '--timeout <SECONDS>'
+
+Usage: atenia-ctl task run --no-wait <REQUEST>...
+
+For more information, try '--help'.

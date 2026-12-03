@@ -1,0 +1,2 @@
+atenia-ctl: smollm2-360m-instruct-q8_0 (SmolLM2 360M Instruct, Q8_0, 368.5 MiB) is under the licence Apache-2.0: read it at https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF/blob/593b5a2e04c8f3e4ee880263f93e0bd2901ad47f/README.md; nothing was downloaded
+hint: To accept it and download the model, run: atenia-ctl model pull smollm2-360m-instruct-q8_0 --accept-licence Apache-2.0

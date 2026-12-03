@@ -1,0 +1,2 @@
+atenia-ctl: the key is empty; nothing was added
+hint: Type or paste the key when asked, or pipe it: atenia-ctl provider add <ID> --config <FILE> < key.txt

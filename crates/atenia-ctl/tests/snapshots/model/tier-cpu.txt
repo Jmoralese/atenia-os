@@ -1,0 +1,5 @@
+tier: minimum
+cpu: 8 cores, 16 threads
+memory: 15636 MiB
+package: atenia-llama-server
+next tier needs: 7372 MiB of GPU memory (has 0)

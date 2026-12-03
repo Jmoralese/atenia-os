@@ -1,0 +1,8 @@
+Show this machine's hardware and the tier it places it in
+
+Usage: atenia-ctl model tier [OPTIONS]
+
+Options:
+      --json     Print one JSON document on standard output instead of text for people
+  -h, --help     Print help
+  -V, --version  Print version

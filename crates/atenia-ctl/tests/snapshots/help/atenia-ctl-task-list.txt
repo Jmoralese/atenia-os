@@ -1,0 +1,10 @@
+List tasks, newest first
+
+Usage: atenia-ctl task list [OPTIONS]
+
+Options:
+      --json           Print one JSON document on standard output instead of text for people
+      --state <STATE>  Only tasks in this state; repeat for several states [possible values: created, planning, awaiting_approval, running, waiting_decision, done, failed, cancelled, timed_out, budget_exhausted, interrupted]
+      --limit <N>      At most this many tasks; 0 lists them all [default: 50]
+  -h, --help           Print help
+  -V, --version        Print version

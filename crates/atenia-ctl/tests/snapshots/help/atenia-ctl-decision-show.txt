@@ -1,0 +1,11 @@
+Show a decision exactly: what it asks, why, and what approving allows
+
+Usage: atenia-ctl decision show [OPTIONS] <DECISION_ID>
+
+Arguments:
+  <DECISION_ID>  The decision's ID, as `atenia-ctl decision list` shows it
+
+Options:
+      --json     Print one JSON document on standard output instead of text for people
+  -h, --help     Print help
+  -V, --version  Print version

@@ -1,0 +1,116 @@
+{
+  "task": {
+    "budget": {
+      "cpu_quota_percent": 50,
+      "currency": "USD",
+      "input_tokens": 100000,
+      "memory_max_bytes": 536870912,
+      "money_micros": 1500000,
+      "output_tokens": 20000,
+      "steps": 20,
+      "tasks_max": 32,
+      "wall_us": 600000000
+    },
+    "class": "summarise",
+    "created_at_us": 1795955697000000,
+    "finished_at_us": 1795955703000000,
+    "grant_id": null,
+    "id": "01jdq3v6m8x9k2c4t7w0yz0001",
+    "labels": {
+      "confidentiality": "public",
+      "integrity": "user"
+    },
+    "pending_decisions": [],
+    "plan": null,
+    "request": "Look it up",
+    "result": {
+      "blocks": [
+        {
+          "text": "Five lines of summary.",
+          "type": "text"
+        }
+      ],
+      "schema": "atenia.surface/1"
+    },
+    "state": "done",
+    "state_reason": null,
+    "title": "Look it up",
+    "undo": "unavailable",
+    "units": {},
+    "updated_at_us": 1795955703000000,
+    "usage": {
+      "currency": "USD",
+      "input_tokens": 1200,
+      "money_micros": 0,
+      "output_tokens": 80,
+      "steps": 2,
+      "wall_us": 3000000
+    }
+  },
+  "trace": [
+    {
+      "at_us": 1795955698000000,
+      "kind": "state",
+      "payload": {
+        "from": "created",
+        "schema": "atenia.trace/state/1",
+        "to": "planning"
+      },
+      "seq": 1,
+      "source": "taskd"
+    },
+    {
+      "at_us": 1795955699000000,
+      "kind": "note",
+      "payload": {
+        "schema": "atenia.trace/note/1",
+        "text": "Plan: read the file, then summarise it."
+      },
+      "seq": 2,
+      "source": "agent"
+    },
+    {
+      "at_us": 1795955700000000,
+      "kind": "state",
+      "payload": {
+        "from": "planning",
+        "schema": "atenia.trace/state/1",
+        "to": "awaiting_approval"
+      },
+      "seq": 3,
+      "source": "taskd"
+    },
+    {
+      "at_us": 1795955701000000,
+      "kind": "state",
+      "payload": {
+        "from": "awaiting_approval",
+        "schema": "atenia.trace/state/1",
+        "to": "running"
+      },
+      "seq": 4,
+      "source": "taskd"
+    },
+    {
+      "at_us": 1795955702000000,
+      "kind": "note",
+      "payload": {
+        "schema": "atenia.trace/note/1",
+        "text": "Read 1 file from a\\u{202E}txt.exe link at https://bücher.example/notes"
+      },
+      "seq": 5,
+      "source": "agent"
+    },
+    {
+      "at_us": 1795955703000000,
+      "kind": "state",
+      "payload": {
+        "from": "running",
+        "schema": "atenia.trace/state/1",
+        "to": "done"
+      },
+      "seq": 6,
+      "source": "taskd"
+    }
+  ]
+}

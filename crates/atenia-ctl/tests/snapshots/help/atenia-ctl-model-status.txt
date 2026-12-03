@@ -1,0 +1,8 @@
+Show the local model: the service, the selected model and which catalog models are downloaded
+
+Usage: atenia-ctl model status [OPTIONS]
+
+Options:
+      --json     Print one JSON document on standard output instead of text for people
+  -h, --help     Print help
+  -V, --version  Print version

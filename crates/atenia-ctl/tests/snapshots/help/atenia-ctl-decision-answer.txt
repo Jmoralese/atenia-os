@@ -1,0 +1,14 @@
+Answer a decision with one of its options (for decisions whose options are not just approve and deny, such as undo conflicts)
+
+Usage: atenia-ctl decision answer [OPTIONS] <DECISION_ID> <OPTION>
+
+Arguments:
+  <DECISION_ID>  The decision's ID, as `atenia-ctl decision list` shows it
+  <OPTION>       The option's ID, as `atenia-ctl decision show` lists it
+
+Options:
+      --json         Print one JSON document on standard output instead of text for people
+  -y, --yes          Do not ask for confirmation (the decision is still printed)
+      --note <TEXT>  A short comment, stored in the task's trace
+  -h, --help         Print help
+  -V, --version      Print version

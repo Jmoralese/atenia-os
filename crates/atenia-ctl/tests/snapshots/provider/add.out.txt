@@ -1,0 +1,1 @@
+Added provider example; its key is stored encrypted. Check it with: atenia-ctl provider test example

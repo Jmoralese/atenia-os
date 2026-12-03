@@ -1,0 +1,26 @@
+Add or replace a remote provider; its key is read from standard input.
+
+The definition is an atenia.provider/1 TOML file: adapter, HTTPS base URL,
+models and a dated price table. The key is never an argument, so it stays
+out of your shell history and the process list: type or paste it when asked
+(it is not shown), or pipe it in. atenia-routerd stores it encrypted with
+systemd-creds.
+
+Usage: atenia-ctl provider add [OPTIONS] --config <FILE> <PROVIDER_ID>
+
+Arguments:
+  <PROVIDER_ID>
+          The provider's ID (lower-case letters, digits and `-`)
+
+Options:
+      --config <FILE>
+          The provider's definition (atenia.provider/1 TOML)
+
+      --json
+          Print one JSON document on standard output instead of text for people
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version

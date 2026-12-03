@@ -1,0 +1,17 @@
+Run and supervise AtenIA OS tasks from a terminal (pre-alpha)
+
+Usage: atenia-ctl [OPTIONS] <COMMAND>
+
+Commands:
+  task      Run tasks, follow them, cancel or undo them
+  decision  See and answer the questions tasks ask you
+  model     The local model: status, hardware tier and downloads
+  provider  Remote model providers and their keys
+  config    The configuration AtenIA's components read
+
+Options:
+      --json     Print one JSON document on standard output instead of text for people
+  -h, --help     Print help (see more with '--help')
+  -V, --version  Print version
+
+Run `atenia-ctl --help` for the exit status and examples.

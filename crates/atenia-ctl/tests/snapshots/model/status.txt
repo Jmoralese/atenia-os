@@ -1,0 +1,15 @@
+Local model (atenia-llm)
+  Service:   atenia-llm.service is inactive
+  Tier:      minimum (atenia-ctl model tier says why)
+  Selected:  none (no model is selected: set model = "<id>" in /etc/atenia/llm.toml (pulled: none); the catalog names no default for the minimum tier)
+Catalog models:
+  ID                                    SIZE       LICENCE     TIERS                    DOWNLOADED  NAME
+  granite-4.2-3b-q4_k_m                 2.1 GiB    Apache-2.0  minimum                  no          Granite 4.2 3B, Q4_K_M
+  granite-4.2-8b-q4_k_m                 5.0 GiB    Apache-2.0  recommended,comfortable  no          Granite 4.2 8B, Q4_K_M
+  ministral-3-14b-instruct-2512-q4_k_m  7.7 GiB    Apache-2.0  comfortable              no          Ministral 3 14B Instruct 2512, Q4_K_M
+  qwen3-0.6b-q8_0                       609.8 MiB  Apache-2.0  minimum                  no          Qwen3 0.6B, Q8_0
+  qwen3-1.7b-q8_0                       1.7 GiB    Apache-2.0  minimum                  no          Qwen3 1.7B, Q8_0
+  qwen3-14b-q4_k_m                      8.4 GiB    Apache-2.0  comfortable              no          Qwen3 14B, Q4_K_M
+  qwen3-8b-q4_k_m                       4.7 GiB    Apache-2.0  recommended,comfortable  no          Qwen3 8B, Q4_K_M
+  smollm2-360m-instruct-q8_0            368.5 MiB  Apache-2.0  minimum                  no          SmolLM2 360M Instruct, Q8_0
+Download one with: atenia-ctl model pull <ID> --accept-licence <LICENCE>

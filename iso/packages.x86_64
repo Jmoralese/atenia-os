@@ -3,6 +3,7 @@ atenia-agent
 atenia-agent-testkit
 atenia-capd
 atenia-common
+atenia-ctl
 atenia-keyring
 atenia-llama-server
 atenia-llm

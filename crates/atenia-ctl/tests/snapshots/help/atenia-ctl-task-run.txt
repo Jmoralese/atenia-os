@@ -1,0 +1,49 @@
+Create a task from your request and follow it to the end.
+
+The task is planned, its plan and permissions are put to you as a decision,
+and once you approve it runs. atenia-ctl prints each change of state on
+standard error and, when the task ends, its result and its trace on standard
+output. When the task asks you something and standard input is a terminal,
+atenia-ctl shows the question and asks you; otherwise answer it with
+`atenia-ctl decision`.
+
+Interrupting atenia-ctl (Ctrl-C) does not stop the task: use
+`atenia-ctl task cancel`.
+
+Usage: atenia-ctl task run [OPTIONS] <REQUEST>...
+
+Arguments:
+  <REQUEST>...
+          What you want done. Several words are joined with spaces; `-` reads the request from standard input
+
+Options:
+      --class <CLASS>
+          A hint for the kind of task
+          
+          [possible values: classify, extract, summarise, draft, plan, tool_use]
+
+      --json
+          Print one JSON document on standard output instead of text for people
+
+      --privacy-mode <MODE>
+          A stricter privacy mode for this task only (local-only keeps every model call on this machine)
+          
+          [possible values: local-only, prefer-local, prefer-remote]
+
+      --plan-only
+          Stop after planning and wait for your approval, even if a standing rule would approve the plan
+
+      --public
+          State that the request holds nothing private, so the task may use a remote model without asking you first
+
+      --no-wait
+          Print the task's ID and return at once instead of following it
+
+      --timeout <SECONDS>
+          Stop following the task after this many seconds (exit status 4); the task goes on
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version

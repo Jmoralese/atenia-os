@@ -1,0 +1,2 @@
+atenia-ctl: cannot list providers: atenia-routerd is not running and could not be started (org.atenia.Router1 is not on your session bus: org.freedesktop.DBus.Error.ServiceUnknown: The name org.atenia.Router1 was not provided by any .service files)
+hint: Is the atenia-routerd package installed? `systemctl --user status atenia-routerd.service` and `journalctl --user -u atenia-routerd.service` say more.

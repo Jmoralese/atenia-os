@@ -60,7 +60,11 @@ curl --unix-socket /run/atenia-llm/llm.sock http://localhost/v1/chat/completions
     -d '{"messages":[{"role":"user","content":"Hello"}],"max_tokens":32}'
 ```
 
-`atenia-ctl model` (T017) will wrap steps 2 to 4.
+`atenia-ctl model tier` does step 2, `atenia-ctl model pull <ID> --accept-licence
+<SPDX-ID>` step 3 (it checks the model and the licence against the catalog,
+then starts the same unit), and `atenia-ctl model status` shows the service,
+the tier, the selected model and which catalog models are downloaded. Step 4
+stays a change to `/etc/atenia/llm.toml`; see `docs/reference/atenia-ctl.md`.
 
 The service does not start (`ConditionDirectoryNotEmpty=`) until the models
 directory has a file, and it fails with a message in the journal

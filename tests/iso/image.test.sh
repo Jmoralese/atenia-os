@@ -261,7 +261,7 @@ for desc in "${local_descs[@]}"; do
     [[ ",${validation}," == *,pgp,* ]] || not_pgp+=" ${desc#var/lib/pacman/local/}(${validation:-none})"
 done
 assert_eq "" "${not_pgp}" "packages not validated by signature"
-for pkg in atenia-common atenia-keyring atenia-capd atenia-taskd atenia-agent atenia-agent-testkit atenia-llm atenia-llama-server; do
+for pkg in atenia-common atenia-keyring atenia-capd atenia-taskd atenia-agent atenia-agent-testkit atenia-llm atenia-llama-server atenia-ctl; do
     grep -qE "^var/lib/pacman/local/${pkg}-[^/-]+-[^/-]+/desc$" < <(printf '%s\n' "${local_descs[@]}") ||
         fail "${pkg} is not in the image's local database"
 done
@@ -278,6 +278,12 @@ assert_contains "$(root_file usr/lib/systemd/user/atenia-taskd.service)" "Type=n
 t "the agent program and its test stand-in are on the live system"
 for path in /usr/lib/atenia/atenia-agent /usr/lib/atenia/test/atenia-agent-drive \
     /usr/share/atenia/test/agent/agent-a.json; do
+    grep -qE " ${path}$" <<<"${LISTING}" || fail "${path} is not in the image"
+done
+
+t "atenia-ctl, its man pages and its bash completion are on the live system"
+for path in /usr/bin/atenia-ctl /usr/share/man/man1/atenia-ctl.1.gz /usr/share/man/man1/atenia-ctl-task-run.1.gz \
+    /usr/share/bash-completion/completions/atenia-ctl; do
     grep -qE " ${path}$" <<<"${LISTING}" || fail "${path} is not in the image"
 done
 

@@ -1,0 +1,23 @@
+Decision 01jdq3v6m8x9k2c4t7w0de0002: Send this e-mail?
+  Kind:         action
+  State:        pending, expires 2026-11-30 12:35:06 UTC
+  Task:         01jdq3v6m8x9k2c4t7w0yz0001
+  Irreversible: YES: this action cannot be undone
+  Reasons:      grant_approval
+  Raised:       2026-11-29 12:35:06 UTC
+  Binds:        action send
+                args_digest 00c98ca2d46c4e64478b66d4d4b2ac8c8075607dd0bca96d5674e34eafcacff4
+                check_id 01jdq3v6m8x9k2c4t7w0ck0001
+                grant_id 01jdq3v6m8x9k2c4t7w0gr0001
+                tool mail
+Why:
+  The task wants to send an e-mail.
+Options:
+  approve   Approve  (recommended)
+            Issue the grant and start the task.
+  deny      Deny
+            Do not run the task.
+The call approving allows once (exact arguments):
+  {"body":"Hello","to":"ana@bücher.example"}
+Host names that are not plain ASCII (A-label in parentheses):
+  bücher.example (xn--bcher-kva.example)

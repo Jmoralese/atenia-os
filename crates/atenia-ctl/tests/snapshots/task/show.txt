@@ -1,0 +1,24 @@
+Task 01jdq3v6m8x9k2c4t7w0yz0001
+  Title:            Finish \u{202E}me
+  State:            done
+  Class:            plan
+  Created:          2026-11-29 12:34:57 UTC
+  Updated:          2026-11-29 12:35:03 UTC
+  Finished:         2026-11-29 12:35:03 UTC
+  Labels:           integrity user, confidentiality private
+  Grant:            none yet
+  Budget:           20 steps, 100000 input tokens, 20000 output tokens, 1.500000 USD, 600 s, 512.0 MiB memory, 50 % CPU, 32 processes
+  Used:             2 steps, 1200 input tokens, 80 output tokens, 0.000000 USD, 3 s
+  Undo:             unavailable
+Request:
+  Finish \u{202E}me
+Result:
+  {
+    "blocks": [
+      {
+        "text": "Five lines of summary.",
+        "type": "text"
+      }
+    ],
+    "schema": "atenia.surface/1"
+  }

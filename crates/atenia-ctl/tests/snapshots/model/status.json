@@ -1,0 +1,120 @@
+{
+  "models": [
+    {
+      "default_for": [],
+      "downloaded": false,
+      "id": "granite-4.2-3b-q4_k_m",
+      "licence": "Apache-2.0",
+      "licence_url": "https://huggingface.co/ibm-granite/granite-4.2-3b-GGUF/blob/c40945d71cd90f249a56985e8155551a9188dc30/README.md",
+      "name": "Granite 4.2 3B, Q4_K_M",
+      "publisher": "IBM (ibm-granite)",
+      "size": 2244011552,
+      "tiers": [
+        "minimum"
+      ]
+    },
+    {
+      "default_for": [],
+      "downloaded": false,
+      "id": "granite-4.2-8b-q4_k_m",
+      "licence": "Apache-2.0",
+      "licence_url": "https://huggingface.co/ibm-granite/granite-4.2-8b-GGUF/blob/93f3f6a8938ee922b784cf4e5b4203cd3428df8f/README.md",
+      "name": "Granite 4.2 8B, Q4_K_M",
+      "publisher": "IBM (ibm-granite)",
+      "size": 5347917952,
+      "tiers": [
+        "recommended",
+        "comfortable"
+      ]
+    },
+    {
+      "default_for": [],
+      "downloaded": false,
+      "id": "ministral-3-14b-instruct-2512-q4_k_m",
+      "licence": "Apache-2.0",
+      "licence_url": "https://huggingface.co/mistralai/Ministral-3-14B-Instruct-2512-GGUF/blob/74fac473c43357d7fb2671713608183cc72496d0/README.md",
+      "name": "Ministral 3 14B Instruct 2512, Q4_K_M",
+      "publisher": "Mistral AI",
+      "size": 8239593024,
+      "tiers": [
+        "comfortable"
+      ]
+    },
+    {
+      "default_for": [],
+      "downloaded": false,
+      "id": "qwen3-0.6b-q8_0",
+      "licence": "Apache-2.0",
+      "licence_url": "https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/blob/23749fefcc72300e3a2ad315e1317431b06b590a/LICENSE",
+      "name": "Qwen3 0.6B, Q8_0",
+      "publisher": "Qwen (Alibaba Cloud)",
+      "size": 639446688,
+      "tiers": [
+        "minimum"
+      ]
+    },
+    {
+      "default_for": [],
+      "downloaded": false,
+      "id": "qwen3-1.7b-q8_0",
+      "licence": "Apache-2.0",
+      "licence_url": "https://huggingface.co/Qwen/Qwen3-1.7B-GGUF/blob/90862c4b9d2787eaed51d12237eafdfe7c5f6077/LICENSE",
+      "name": "Qwen3 1.7B, Q8_0",
+      "publisher": "Qwen (Alibaba Cloud)",
+      "size": 1834426016,
+      "tiers": [
+        "minimum"
+      ]
+    },
+    {
+      "default_for": [],
+      "downloaded": false,
+      "id": "qwen3-14b-q4_k_m",
+      "licence": "Apache-2.0",
+      "licence_url": "https://huggingface.co/Qwen/Qwen3-14B-GGUF/blob/530227a7d994db8eca5ab5ced2fb692b614357fd/LICENSE",
+      "name": "Qwen3 14B, Q4_K_M",
+      "publisher": "Qwen (Alibaba Cloud)",
+      "size": 9001752960,
+      "tiers": [
+        "comfortable"
+      ]
+    },
+    {
+      "default_for": [],
+      "downloaded": false,
+      "id": "qwen3-8b-q4_k_m",
+      "licence": "Apache-2.0",
+      "licence_url": "https://huggingface.co/Qwen/Qwen3-8B-GGUF/blob/7c41481f57cb95916b40956ab2f0b139b296d974/LICENSE",
+      "name": "Qwen3 8B, Q4_K_M",
+      "publisher": "Qwen (Alibaba Cloud)",
+      "size": 5027783488,
+      "tiers": [
+        "recommended",
+        "comfortable"
+      ]
+    },
+    {
+      "default_for": [],
+      "downloaded": false,
+      "id": "smollm2-360m-instruct-q8_0",
+      "licence": "Apache-2.0",
+      "licence_url": "https://huggingface.co/HuggingFaceTB/SmolLM2-360M-Instruct-GGUF/blob/593b5a2e04c8f3e4ee880263f93e0bd2901ad47f/README.md",
+      "name": "SmolLM2 360M Instruct, Q8_0",
+      "publisher": "Hugging Face (HuggingFaceTB)",
+      "size": 386404992,
+      "tiers": [
+        "minimum"
+      ]
+    }
+  ],
+  "selected": {
+    "id": null,
+    "reason": "no model is selected: set model = \"<id>\" in /etc/atenia/llm.toml (pulled: none); the catalog names no default for the minimum tier"
+  },
+  "service": {
+    "active_state": "inactive",
+    "load_state": "loaded",
+    "unit": "atenia-llm.service"
+  },
+  "tier": "minimum"
+}

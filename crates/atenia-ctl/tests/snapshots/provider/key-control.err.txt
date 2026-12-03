@@ -1,0 +1,2 @@
+atenia-ctl: the key holds a space, a control character or a character outside ASCII; nothing was added
+hint: A key is printable ASCII without spaces; check that only the key was pasted.

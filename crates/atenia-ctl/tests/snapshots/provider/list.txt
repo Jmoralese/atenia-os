@@ -1,0 +1,3 @@
+ID       ADAPTER            KEY  BASE URL
+example  openai-compatible  yes  https://api.bücher.example (api.xn--bcher-kva.example)
+other    openai-compatible  yes  https://api.bücher.example (api.xn--bcher-kva.example)

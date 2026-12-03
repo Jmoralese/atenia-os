@@ -1,0 +1,11 @@
+Show one task: state, plan, budget, usage and result
+
+Usage: atenia-ctl task show [OPTIONS] <TASK_ID>
+
+Arguments:
+  <TASK_ID>  The task's ID, as `atenia-ctl task list` shows it
+
+Options:
+      --json     Print one JSON document on standard output instead of text for people
+  -h, --help     Print help
+  -V, --version  Print version

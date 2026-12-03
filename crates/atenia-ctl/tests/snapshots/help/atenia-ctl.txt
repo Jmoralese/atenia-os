@@ -1,0 +1,50 @@
+Run and supervise AtenIA OS tasks from a terminal (pre-alpha).
+
+You say what you want done; agents do it under the permissions you approve.
+atenia-ctl talks to the AtenIA services of your login session over D-Bus:
+atenia-taskd (tasks and decisions) and atenia-routerd (model providers). The
+`model` commands read the local model's catalog and hardware tier directly
+and start downloads through systemd.
+
+Text that can come from a model, a tool, a file or the web (task titles,
+results, traces, decision arguments) is printed with control, bidirectional,
+invisible and private-use characters shown as escapes such as \u{202E}, so
+it cannot rewrite your terminal or hide what you approve. A backslash in
+such text is shown as \\.
+
+Usage: atenia-ctl [OPTIONS] <COMMAND>
+
+Commands:
+  task      Run tasks, follow them, cancel or undo them
+  decision  See and answer the questions tasks ask you
+  model     The local model: status, hardware tier and downloads
+  provider  Remote model providers and their keys
+  config    The configuration AtenIA's components read
+
+Options:
+      --json
+          Print one JSON document on standard output instead of text for people
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+  -V, --version
+          Print version
+
+Exit status:
+  0  Success. For `task run`: the task finished as done.
+  1  The operation failed, or the task ended in another state.
+  2  The command line is wrong (nothing was done).
+  3  A service atenia-ctl needs is not reachable.
+  4  The time given with --timeout passed; the task goes on.
+
+Examples:
+  atenia-ctl task run 'Summarise ~/notes/meeting.txt in five lines'
+  atenia-ctl task list --state running
+  atenia-ctl decision list
+  atenia-ctl decision approve 01jdq3v6m8x9k2c4t7w0yzab52
+  atenia-ctl model status
+  atenia-ctl provider add example --config example.toml < key.txt
+  atenia-ctl --json task show 01jdq3v6m8x9k2c4t7w0yzab52
+
+See atenia-ctl(1) and atenia-ctl-<command>(1) for each command.

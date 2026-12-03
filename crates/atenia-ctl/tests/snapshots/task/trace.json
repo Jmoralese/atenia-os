@@ -1,0 +1,69 @@
+{
+  "id": "01jdq3v6m8x9k2c4t7w0yz0001",
+  "trace": [
+    {
+      "at_us": 1795955698000000,
+      "kind": "state",
+      "payload": {
+        "from": "created",
+        "schema": "atenia.trace/state/1",
+        "to": "planning"
+      },
+      "seq": 1,
+      "source": "taskd"
+    },
+    {
+      "at_us": 1795955699000000,
+      "kind": "note",
+      "payload": {
+        "schema": "atenia.trace/note/1",
+        "text": "Plan: read the file, then summarise it."
+      },
+      "seq": 2,
+      "source": "agent"
+    },
+    {
+      "at_us": 1795955700000000,
+      "kind": "state",
+      "payload": {
+        "from": "planning",
+        "schema": "atenia.trace/state/1",
+        "to": "awaiting_approval"
+      },
+      "seq": 3,
+      "source": "taskd"
+    },
+    {
+      "at_us": 1795955701000000,
+      "kind": "state",
+      "payload": {
+        "from": "awaiting_approval",
+        "schema": "atenia.trace/state/1",
+        "to": "running"
+      },
+      "seq": 4,
+      "source": "taskd"
+    },
+    {
+      "at_us": 1795955702000000,
+      "kind": "note",
+      "payload": {
+        "schema": "atenia.trace/note/1",
+        "text": "Read 1 file from a\\u{202E}txt.exe link at https://bücher.example/notes"
+      },
+      "seq": 5,
+      "source": "agent"
+    },
+    {
+      "at_us": 1795955703000000,
+      "kind": "state",
+      "payload": {
+        "from": "running",
+        "schema": "atenia.trace/state/1",
+        "to": "done"
+      },
+      "seq": 6,
+      "source": "taskd"
+    }
+  ]
+}

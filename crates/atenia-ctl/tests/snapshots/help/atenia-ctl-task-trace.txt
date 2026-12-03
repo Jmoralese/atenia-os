@@ -1,0 +1,12 @@
+Print a task's trace: every step, check and decision, in order
+
+Usage: atenia-ctl task trace [OPTIONS] <TASK_ID>
+
+Arguments:
+  <TASK_ID>  The task's ID, as `atenia-ctl task list` shows it
+
+Options:
+  -f, --follow   Keep printing new events until the task ends
+      --json     Print one JSON document on standard output instead of text for people
+  -h, --help     Print help
+  -V, --version  Print version
