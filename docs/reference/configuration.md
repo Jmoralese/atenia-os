@@ -4,8 +4,9 @@ How every AtenIA OS component reads its configuration, where it logs and where
 it gets its secrets. The code is in `crates/atenia-common`.
 
 Status: pre-alpha. This page describes the shared mechanism every component
-uses; atenia-routerd ([routerd](#routerd)) and atenia-taskd
-([taskd.toml](#taskdtoml)) read their configuration this way.
+uses; atenia-routerd ([routerd](#routerd)), atenia-taskd
+([taskd.toml](#taskdtoml)) and atenia-memd ([memd.toml](#memdtoml)) read
+their configuration this way.
 
 ## Configuration layers
 
@@ -91,6 +92,30 @@ taskd keeps its store in `$XDG_STATE_HOME/atenia/tasks.sqlite` (directory
 `0700`, file `0600`). Its logs carry task and decision IDs, states and sizes,
 never a request, a title, a trace payload or a decision's arguments, at any
 level.
+
+## memd.toml
+
+atenia-memd, the personal memory ([memd.md](memd.md)), runs as the person, so
+it reads all three layers. Every key is optional; an unknown key or a value
+outside its range stops memd at start-up with an error that names the file.
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `embeddings.socket` | string | `/run/atenia-llm/llm.sock` | The UNIX socket of the local model (atenia-llm), which serves `POST /v1/embeddings`; an absolute path. Only a UNIX socket can be named: memd has no network client. |
+| `embeddings.model` | string | `""` | The model name sent with each request (at most 128 ASCII letters, digits, `.`, `_`, `-`, `:`, `/`); empty sends none, and the server answers with the model it serves. |
+| `embeddings.timeout_ms` | integer | `10000` | How long one embeddings request may take; `1` to `600000`. |
+
+```toml
+# /etc/atenia/memd.toml
+[embeddings]
+socket = "/run/atenia-llm/llm.sock"
+timeout_ms = 30000
+```
+
+memd keeps its store in `$XDG_DATA_HOME/atenia/memory/memory.sqlite`
+(directory `0700`, file `0600`). Its logs carry fact, entity and task IDs,
+counts and sizes, never a fact's text, an entity's name, a source, a kind or a
+query, at any level.
 
 ## Directories
 

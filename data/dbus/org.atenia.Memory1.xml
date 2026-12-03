@@ -16,7 +16,8 @@
       <arg name="options" type="a{sv}" direction="in"/>
       <arg name="results" type="a(sdsa{sv})" direction="out"/>
     </method>
-    <!-- Metadata: kind s, entity_ids as, source s, labels (ss), task_id s. -->
+    <!-- Metadata: kind s, entity_ids as, source s, labels (ss), task_id s.
+         A write with task_id must carry labels (InvalidArgument). -->
     <method name="Remember">
       <arg name="text" type="s" direction="in"/>
       <arg name="metadata" type="a{sv}" direction="in"/>
@@ -48,6 +49,7 @@
     <method name="Forget">
       <arg name="fact_ids" type="as" direction="in"/>
     </method>
+    <!-- Scrubbed like Forget, with the same ScrubPending error. -->
     <method name="ForgetEntity">
       <arg name="entity_id" type="s" direction="in"/>
       <arg name="with_facts" type="b" direction="in"/>
@@ -59,6 +61,7 @@
     </method>
     <property name="EmbeddingModel" type="s" access="read"/>
     <property name="FactCount" type="t" access="read"/>
+    <!-- ready, indexing, degraded or scrub_pending. -->
     <property name="Status" type="s" access="read"/>
     <property name="Version" type="u" access="read">
       <annotation name="org.freedesktop.DBus.Property.EmitsChangedSignal" value="const"/>

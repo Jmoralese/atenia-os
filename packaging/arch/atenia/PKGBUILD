@@ -17,15 +17,17 @@
 # the binary of the atenia-models crate); atenia-toolhost, the tool host, its
 # sandbox launcher and the egress proxy; atenia-agent, the agent loop that
 # taskd runs in each task's agent unit; atenia-tools, the built-in tool
-# servers fs, sys and web and their manifests. atenia-toolhost-testkit holds the
-# sandbox test tool and a taskd stand-in for the VM scenarios, and
+# servers fs, sys and web and their manifests; atenia-memd, the personal
+# memory. atenia-toolhost-testkit holds the sandbox test tool and a taskd
+# stand-in for the VM scenarios, and
 # atenia-agent-testkit a stand-in for taskd's agent side, and
 # atenia-taskd-testkit the stand-in agent of the task-units VM scenario, and
 # atenia-tools-testkit the HTTPS test server of the built-in tools' VM
-# scenario; only test images install them.
+# scenario, and atenia-memd-testkit the stand-in embedding server and store
+# scanner of memd's VM scenario; only test images install them.
 
 pkgbase=atenia
-pkgname=(atenia-common atenia-capd atenia-taskd atenia-llm atenia-toolhost atenia-toolhost-testkit atenia-tools atenia-tools-testkit atenia-agent atenia-agent-testkit atenia-taskd-testkit)
+pkgname=(atenia-common atenia-capd atenia-taskd atenia-llm atenia-toolhost atenia-toolhost-testkit atenia-tools atenia-tools-testkit atenia-agent atenia-agent-testkit atenia-taskd-testkit atenia-memd atenia-memd-testkit)
 # The workspace version in /Cargo.toml; tests/packaging/build.test.sh checks
 # that the two agree.
 pkgver=0.0.0
@@ -61,23 +63,24 @@ prepare() {
 # tool that no package ships, so the package build neither builds nor tests
 # it. atenia-toolhost-testkit (crates/atenia-toolhost/testkit),
 # atenia-agent-testkit (crates/atenia-agent/testkit), atenia-taskd-testkit
-# (crates/atenia-taskd/testkit) and atenia-tools-testkit
-# (crates/atenia-tools/testkit) are built on their own below, for their
+# (crates/atenia-taskd/testkit), atenia-tools-testkit
+# (crates/atenia-tools/testkit) and atenia-memd-testkit
+# (crates/atenia-memd/testkit) are built on their own below, for their
 # test-only packages. tests/packaging/build.test.sh checks
 # that every member outside crates/* is excluded from the workspace commands.
 build() {
     cd atenia-workspace
     # In makepkg's build directory, whatever CARGO_TARGET_DIR the caller has.
     export CARGO_TARGET_DIR="${srcdir}/target"
-    cargo build --frozen --release --workspace --exclude atenia-vmtest --exclude atenia-toolhost-testkit --exclude atenia-agent-testkit --exclude atenia-taskd-testkit --exclude atenia-tools-testkit
+    cargo build --frozen --release --workspace --exclude atenia-vmtest --exclude atenia-toolhost-testkit --exclude atenia-agent-testkit --exclude atenia-taskd-testkit --exclude atenia-tools-testkit --exclude atenia-memd-testkit
     # The test programs: packages of their own that only test images install.
-    cargo build --frozen --release -p atenia-toolhost-testkit -p atenia-agent-testkit -p atenia-taskd-testkit -p atenia-tools-testkit
+    cargo build --frozen --release -p atenia-toolhost-testkit -p atenia-agent-testkit -p atenia-taskd-testkit -p atenia-tools-testkit -p atenia-memd-testkit
 }
 
 check() {
     cd atenia-workspace
     export CARGO_TARGET_DIR="${srcdir}/target"
-    cargo test --frozen --release --workspace --exclude atenia-vmtest --exclude atenia-toolhost-testkit --exclude atenia-agent-testkit --exclude atenia-taskd-testkit --exclude atenia-tools-testkit
+    cargo test --frozen --release --workspace --exclude atenia-vmtest --exclude atenia-toolhost-testkit --exclude atenia-agent-testkit --exclude atenia-taskd-testkit --exclude atenia-tools-testkit --exclude atenia-memd-testkit
 }
 
 package_atenia-common() {
@@ -265,4 +268,32 @@ package_atenia-taskd-testkit() {
     depends=(atenia-taskd glibc libgcc)
     install -Dm755 "${srcdir}/target/release/atenia-test-agent" \
         "${pkgdir}/usr/lib/atenia/test/atenia-test-agent"
+}
+
+package_atenia-memd() {
+    pkgdesc="AtenIA OS personal memory: facts with provenance, vector search, forget and export, Memory1 on the session bus (pre-alpha)"
+    # The user manager that runs the unit is systemd, which every Arch system
+    # has (base). sqlite and sqlite-vec are built into the binary (rusqlite's
+    # bundled SQLite, the pinned sqlite-vec crate). Embeddings come from
+    # atenia-llm when it serves them; without it memd searches by keyword.
+    depends=(atenia-common glibc libgcc)
+    optdepends=('atenia-llm: embeddings from the local model, for semantic search')
+    cd atenia-workspace
+    install -Dm755 "${srcdir}/target/release/atenia-memd" "${pkgdir}/usr/bin/atenia-memd"
+    install -Dm644 data/systemd/user/atenia-memd.service \
+        "${pkgdir}/usr/lib/systemd/user/atenia-memd.service"
+    # D-Bus activation through the user manager (dbus/README.md).
+    install -Dm644 data/dbus/services/org.atenia.Memory1.service \
+        "${pkgdir}/usr/share/dbus-1/services/org.atenia.Memory1.service"
+    install -Dm644 data/dbus/org.atenia.Memory1.xml \
+        "${pkgdir}/usr/share/dbus-1/interfaces/org.atenia.Memory1.xml"
+    install -Dm644 docs/reference/memd.md "${pkgdir}/usr/share/doc/atenia/memd.md"
+}
+
+package_atenia-memd-testkit() {
+    pkgdesc="AtenIA OS stand-in embedding server and memory store scanner, for test images only (pre-alpha)"
+    depends=(glibc libgcc)
+    for bin in atenia-test-embedder atenia-test-memscan; do
+        install -Dm755 "${srcdir}/target/release/${bin}" "${pkgdir}/usr/lib/atenia/test/${bin}"
+    done
 }

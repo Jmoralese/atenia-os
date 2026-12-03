@@ -135,6 +135,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "atenia-memd"
+version = "0.0.0"
+dependencies = [
+ "atenia-common",
+ "atenia-memd-testkit",
+ "atenia-proto",
+ "base64",
+ "bytes",
+ "futures-util",
+ "getrandom 0.4.3",
+ "http",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rusqlite",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sqlite-vec",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "toml",
+ "tracing",
+ "zbus",
+]
+
+[[package]]
+name = "atenia-memd-testkit"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "atenia-models"
 version = "0.0.0"
 dependencies = [
@@ -1338,6 +1376,15 @@ checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "sqlite-vec"
+version = "0.1.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d0ba424237a9a5db2f6071f193319e2b6a32f7f3961debb2fbbfe67067abce3f"
+dependencies = [
+ "cc",
 ]
 
 [[package]]

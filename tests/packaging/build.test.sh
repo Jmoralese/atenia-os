@@ -45,12 +45,12 @@ cargo_version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"$/\1
 assert_ne "" "${cargo_version}" "workspace version in Cargo.toml"
 assert_eq "${cargo_version}" "$(pkgbuild_value "${WORKSPACE_PKGBUILD}" '${pkgver}')" "pkgver"
 
-t "the workspace PKGBUILD splits into atenia-common, atenia-capd, atenia-taskd, atenia-llm, atenia-toolhost, atenia-tools, atenia-agent and their testkits, builds the local checkout, and checks it"
+t "the workspace PKGBUILD splits into atenia-common, atenia-capd, atenia-taskd, atenia-llm, atenia-toolhost, atenia-tools, atenia-agent, atenia-memd and their testkits, builds the local checkout, and checks it"
 assert_eq "atenia" "$(pkgbuild_value "${WORKSPACE_PKGBUILD}" '${pkgbase}')" "pkgbase"
-assert_eq "atenia-common atenia-capd atenia-taskd atenia-llm atenia-toolhost atenia-toolhost-testkit atenia-tools atenia-tools-testkit atenia-agent atenia-agent-testkit atenia-taskd-testkit" "$(pkgbuild_value "${WORKSPACE_PKGBUILD}" '${pkgname[*]}')" "pkgname"
+assert_eq "atenia-common atenia-capd atenia-taskd atenia-llm atenia-toolhost atenia-toolhost-testkit atenia-tools atenia-tools-testkit atenia-agent atenia-agent-testkit atenia-taskd-testkit atenia-memd atenia-memd-testkit" "$(pkgbuild_value "${WORKSPACE_PKGBUILD}" '${pkgname[*]}')" "pkgname"
 assert_eq "atenia-workspace.tar" "$(pkgbuild_value "${WORKSPACE_PKGBUILD}" '${source[*]}')" "source"
 assert_eq "Apache-2.0" "$(pkgbuild_value "${WORKSPACE_PKGBUILD}" '${license[*]}')" "license"
-for fn in prepare build check package_atenia-common package_atenia-capd package_atenia-taskd package_atenia-llm package_atenia-toolhost package_atenia-toolhost-testkit package_atenia-tools package_atenia-tools-testkit package_atenia-agent package_atenia-agent-testkit package_atenia-taskd-testkit; do
+for fn in prepare build check package_atenia-common package_atenia-capd package_atenia-taskd package_atenia-llm package_atenia-toolhost package_atenia-toolhost-testkit package_atenia-tools package_atenia-tools-testkit package_atenia-agent package_atenia-agent-testkit package_atenia-taskd-testkit package_atenia-memd package_atenia-memd-testkit; do
     grep -q "^${fn}() {" "${WORKSPACE_PKGBUILD}" || fail "the workspace PKGBUILD has no ${fn}()"
 done
 assert_contains "$(cat "${WORKSPACE_PKGBUILD}")" "cargo fetch --locked" "prepare()"
@@ -98,6 +98,21 @@ done
 unit="$(cat "${REPO_ROOT}/data/systemd/user/atenia-taskd.service")"
 for line in Type=notify ExecStart=/usr/bin/atenia-taskd Slice=app.slice NoNewPrivileges=yes; do
     assert_contains "${unit}" "${line}" "atenia-taskd.service"
+done
+
+t "atenia-memd ships its binary, its user unit, its D-Bus activation file and its reference"
+memd_fn="$(sed -n '/^package_atenia-memd() {$/,/^}$/p' "${WORKSPACE_PKGBUILD}")"
+for dest in /usr/bin/atenia-memd /usr/lib/systemd/user/atenia-memd.service \
+    /usr/share/dbus-1/services/org.atenia.Memory1.service \
+    /usr/share/dbus-1/interfaces/org.atenia.Memory1.xml /usr/share/doc/atenia/memd.md; do
+    assert_contains "${memd_fn}" "\"\${pkgdir}${dest}\"" "package_atenia-memd()"
+done
+file="${REPO_ROOT}/data/dbus/services/org.atenia.Memory1.service"
+assert_contains "$(cat "${file}")" "Name=org.atenia.Memory1" "${file}"
+assert_contains "$(cat "${file}")" "SystemdService=atenia-memd.service" "${file}"
+unit="$(cat "${REPO_ROOT}/data/systemd/user/atenia-memd.service")"
+for line in Type=notify ExecStart=/usr/bin/atenia-memd Slice=app.slice NoNewPrivileges=yes RestrictAddressFamilies=AF_UNIX LimitCORE=0 UMask=0077; do
+    assert_contains "${unit}" "${line}" "atenia-memd.service"
 done
 
 t "the keyring PKGBUILD ships the three files pacman-key --populate atenia reads"
@@ -382,7 +397,7 @@ assert_eq 0 "${RUN_STATUS}" "exit status (stderr: ${RUN_ERR})"
 BUILD_OUT="${RUN_OUT}"
 REPO="${FIX}/out/repo"
 KEYS="${FIX}/out/keyring"
-assert_eq "atenia-agent-0.0.0-1-any.pkg.tar.zst|atenia-agent-0.0.0-1-any.pkg.tar.zst.sig|atenia-agent-testkit-0.0.0-1-any.pkg.tar.zst|atenia-agent-testkit-0.0.0-1-any.pkg.tar.zst.sig|atenia-capd-0.0.0-1-any.pkg.tar.zst|atenia-capd-0.0.0-1-any.pkg.tar.zst.sig|atenia-common-0.0.0-1-any.pkg.tar.zst|atenia-common-0.0.0-1-any.pkg.tar.zst.sig|atenia-keyring-0.0.0-1-any.pkg.tar.zst|atenia-keyring-0.0.0-1-any.pkg.tar.zst.sig|atenia-llama-server-1.1.0-1-any.pkg.tar.zst|atenia-llama-server-1.1.0-1-any.pkg.tar.zst.sig|atenia-llama-server-vulkan-1.1.0-1-any.pkg.tar.zst|atenia-llama-server-vulkan-1.1.0-1-any.pkg.tar.zst.sig|atenia-llm-0.0.0-1-any.pkg.tar.zst|atenia-llm-0.0.0-1-any.pkg.tar.zst.sig|atenia-session-0.0.0-1-any.pkg.tar.zst|atenia-session-0.0.0-1-any.pkg.tar.zst.sig|atenia-taskd-0.0.0-1-any.pkg.tar.zst|atenia-taskd-0.0.0-1-any.pkg.tar.zst.sig|atenia-taskd-testkit-0.0.0-1-any.pkg.tar.zst|atenia-taskd-testkit-0.0.0-1-any.pkg.tar.zst.sig|atenia-toolhost-0.0.0-1-any.pkg.tar.zst|atenia-toolhost-0.0.0-1-any.pkg.tar.zst.sig|atenia-toolhost-testkit-0.0.0-1-any.pkg.tar.zst|atenia-toolhost-testkit-0.0.0-1-any.pkg.tar.zst.sig|atenia-tools-0.0.0-1-any.pkg.tar.zst|atenia-tools-0.0.0-1-any.pkg.tar.zst.sig|atenia-tools-testkit-0.0.0-1-any.pkg.tar.zst|atenia-tools-testkit-0.0.0-1-any.pkg.tar.zst.sig|atenia.db|atenia.db.sig|atenia.db.tar.gz|atenia.db.tar.gz.sig|atenia.files|atenia.files.sig|atenia.files.tar.gz|atenia.files.tar.gz.sig|" \
+assert_eq "atenia-agent-0.0.0-1-any.pkg.tar.zst|atenia-agent-0.0.0-1-any.pkg.tar.zst.sig|atenia-agent-testkit-0.0.0-1-any.pkg.tar.zst|atenia-agent-testkit-0.0.0-1-any.pkg.tar.zst.sig|atenia-capd-0.0.0-1-any.pkg.tar.zst|atenia-capd-0.0.0-1-any.pkg.tar.zst.sig|atenia-common-0.0.0-1-any.pkg.tar.zst|atenia-common-0.0.0-1-any.pkg.tar.zst.sig|atenia-keyring-0.0.0-1-any.pkg.tar.zst|atenia-keyring-0.0.0-1-any.pkg.tar.zst.sig|atenia-llama-server-1.1.0-1-any.pkg.tar.zst|atenia-llama-server-1.1.0-1-any.pkg.tar.zst.sig|atenia-llama-server-vulkan-1.1.0-1-any.pkg.tar.zst|atenia-llama-server-vulkan-1.1.0-1-any.pkg.tar.zst.sig|atenia-llm-0.0.0-1-any.pkg.tar.zst|atenia-llm-0.0.0-1-any.pkg.tar.zst.sig|atenia-memd-0.0.0-1-any.pkg.tar.zst|atenia-memd-0.0.0-1-any.pkg.tar.zst.sig|atenia-memd-testkit-0.0.0-1-any.pkg.tar.zst|atenia-memd-testkit-0.0.0-1-any.pkg.tar.zst.sig|atenia-session-0.0.0-1-any.pkg.tar.zst|atenia-session-0.0.0-1-any.pkg.tar.zst.sig|atenia-taskd-0.0.0-1-any.pkg.tar.zst|atenia-taskd-0.0.0-1-any.pkg.tar.zst.sig|atenia-taskd-testkit-0.0.0-1-any.pkg.tar.zst|atenia-taskd-testkit-0.0.0-1-any.pkg.tar.zst.sig|atenia-toolhost-0.0.0-1-any.pkg.tar.zst|atenia-toolhost-0.0.0-1-any.pkg.tar.zst.sig|atenia-toolhost-testkit-0.0.0-1-any.pkg.tar.zst|atenia-toolhost-testkit-0.0.0-1-any.pkg.tar.zst.sig|atenia-tools-0.0.0-1-any.pkg.tar.zst|atenia-tools-0.0.0-1-any.pkg.tar.zst.sig|atenia-tools-testkit-0.0.0-1-any.pkg.tar.zst|atenia-tools-testkit-0.0.0-1-any.pkg.tar.zst.sig|atenia.db|atenia.db.sig|atenia.db.tar.gz|atenia.db.tar.gz.sig|atenia.files|atenia.files.sig|atenia.files.tar.gz|atenia.files.tar.gz.sig|" \
     "$(find "${REPO}" -mindepth 1 -printf '%f\n' | LC_ALL=C sort | tr '\n' '|')" "files in out/repo"
 assert_eq "" "$(find "${REPO}" "${KEYS}" -type l)" "symbolic links in out/ (copies, not links)"
 assert_eq "atenia-revoked|atenia-trusted|atenia.gpg|" \
@@ -395,7 +410,7 @@ FPR="$(sed -n 's/^GPGKEY=//p' "${FAKE_LOG}/makepkg.atenia.env")"
 assert_contains "${BUILD_OUT}" "development signing key ${FPR} (destroyed when this build ends)" "stdout"
 
 t "the database lists every package and is signed by the key out/keyring trusts"
-assert_eq "atenia-agent-0.0.0-1|atenia-agent-testkit-0.0.0-1|atenia-capd-0.0.0-1|atenia-common-0.0.0-1|atenia-keyring-0.0.0-1|atenia-llama-server-1.1.0-1|atenia-llama-server-vulkan-1.1.0-1|atenia-llm-0.0.0-1|atenia-session-0.0.0-1|atenia-taskd-0.0.0-1|atenia-taskd-testkit-0.0.0-1|atenia-toolhost-0.0.0-1|atenia-toolhost-testkit-0.0.0-1|atenia-tools-0.0.0-1|atenia-tools-testkit-0.0.0-1|" \
+assert_eq "atenia-agent-0.0.0-1|atenia-agent-testkit-0.0.0-1|atenia-capd-0.0.0-1|atenia-common-0.0.0-1|atenia-keyring-0.0.0-1|atenia-llama-server-1.1.0-1|atenia-llama-server-vulkan-1.1.0-1|atenia-llm-0.0.0-1|atenia-memd-0.0.0-1|atenia-memd-testkit-0.0.0-1|atenia-session-0.0.0-1|atenia-taskd-0.0.0-1|atenia-taskd-testkit-0.0.0-1|atenia-toolhost-0.0.0-1|atenia-toolhost-testkit-0.0.0-1|atenia-tools-0.0.0-1|atenia-tools-testkit-0.0.0-1|" \
     "$(bsdtar -tf "${REPO}/atenia.db" | sed -n 's|/desc$||p' | sort | tr '\n' '|')" "database entries"
 assert_eq "${FPR}:4:" "$(cat "${KEYS}/atenia-trusted")" "atenia-trusted"
 assert_eq "" "$(cat "${KEYS}/atenia-revoked")" "atenia-revoked"
@@ -403,7 +418,8 @@ gpg --batch --quiet --dearmor <"${KEYS}/atenia.gpg" >"${WORK}/atenia.keyring"
 for file in atenia.db atenia.files atenia-capd-0.0.0-1-any.pkg.tar.zst atenia-common-0.0.0-1-any.pkg.tar.zst atenia-keyring-0.0.0-1-any.pkg.tar.zst \
     atenia-session-0.0.0-1-any.pkg.tar.zst atenia-taskd-0.0.0-1-any.pkg.tar.zst atenia-taskd-testkit-0.0.0-1-any.pkg.tar.zst \
     atenia-toolhost-0.0.0-1-any.pkg.tar.zst atenia-toolhost-testkit-0.0.0-1-any.pkg.tar.zst atenia-tools-0.0.0-1-any.pkg.tar.zst atenia-tools-testkit-0.0.0-1-any.pkg.tar.zst \
-    atenia-agent-0.0.0-1-any.pkg.tar.zst atenia-agent-testkit-0.0.0-1-any.pkg.tar.zst; do
+    atenia-agent-0.0.0-1-any.pkg.tar.zst atenia-agent-testkit-0.0.0-1-any.pkg.tar.zst \
+    atenia-memd-0.0.0-1-any.pkg.tar.zst atenia-memd-testkit-0.0.0-1-any.pkg.tar.zst; do
     run gpgv --keyring "${WORK}/atenia.keyring" "${REPO}/${file}.sig" "${REPO}/${file}"
     assert_eq 0 "${RUN_STATUS}" "gpgv of ${file} against out/keyring/atenia.gpg (${RUN_ERR})"
 done
@@ -488,7 +504,7 @@ assert_eq "" "$(grep -v " $(date -u -d "@${EPOCH}" '+%Y-%m-%d %H:%M:%S') " "${FA
 t "namcap checks every PKGBUILD but the optional ones, and every package"
 assert_eq "${FIX}/packaging/arch/atenia-keyring/PKGBUILD|${FIX}/packaging/arch/atenia-session/PKGBUILD|${FIX}/packaging/arch/atenia/PKGBUILD|${FIX}/packaging/arch/llama-cpp/PKGBUILD|" \
     "$(grep '/PKGBUILD$' "${FAKE_LOG}/namcap" | LC_ALL=C sort | tr '\n' '|')" "PKGBUILDs given to namcap"
-assert_eq "atenia-agent-0.0.0-1-any.pkg.tar.zst|atenia-agent-testkit-0.0.0-1-any.pkg.tar.zst|atenia-capd-0.0.0-1-any.pkg.tar.zst|atenia-common-0.0.0-1-any.pkg.tar.zst|atenia-keyring-0.0.0-1-any.pkg.tar.zst|atenia-llama-server-1.1.0-1-any.pkg.tar.zst|atenia-llama-server-vulkan-1.1.0-1-any.pkg.tar.zst|atenia-llm-0.0.0-1-any.pkg.tar.zst|atenia-session-0.0.0-1-any.pkg.tar.zst|atenia-taskd-0.0.0-1-any.pkg.tar.zst|atenia-taskd-testkit-0.0.0-1-any.pkg.tar.zst|atenia-toolhost-0.0.0-1-any.pkg.tar.zst|atenia-toolhost-testkit-0.0.0-1-any.pkg.tar.zst|atenia-tools-0.0.0-1-any.pkg.tar.zst|atenia-tools-testkit-0.0.0-1-any.pkg.tar.zst|" \
+assert_eq "atenia-agent-0.0.0-1-any.pkg.tar.zst|atenia-agent-testkit-0.0.0-1-any.pkg.tar.zst|atenia-capd-0.0.0-1-any.pkg.tar.zst|atenia-common-0.0.0-1-any.pkg.tar.zst|atenia-keyring-0.0.0-1-any.pkg.tar.zst|atenia-llama-server-1.1.0-1-any.pkg.tar.zst|atenia-llama-server-vulkan-1.1.0-1-any.pkg.tar.zst|atenia-llm-0.0.0-1-any.pkg.tar.zst|atenia-memd-0.0.0-1-any.pkg.tar.zst|atenia-memd-testkit-0.0.0-1-any.pkg.tar.zst|atenia-session-0.0.0-1-any.pkg.tar.zst|atenia-taskd-0.0.0-1-any.pkg.tar.zst|atenia-taskd-testkit-0.0.0-1-any.pkg.tar.zst|atenia-toolhost-0.0.0-1-any.pkg.tar.zst|atenia-toolhost-testkit-0.0.0-1-any.pkg.tar.zst|atenia-tools-0.0.0-1-any.pkg.tar.zst|atenia-tools-testkit-0.0.0-1-any.pkg.tar.zst|" \
     "$(grep '\.pkg\.tar\.zst$' "${FAKE_LOG}/namcap" | sed 's|.*/||' | sort | tr '\n' '|')" \
     "packages given to namcap"
 assert_contains "${BUILD_OUT}" "PKGBUILD: 0 errors, 1 warnings" "stdout (namcap summary)"

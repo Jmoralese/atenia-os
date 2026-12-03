@@ -1,0 +1,226 @@
+# atenia-memd on the live system (T026): D-Bus activation starts the user
+# service in root's session, hardened; facts are stored with embeddings from
+# a stand-in of the local model; and Forget and ForgetEntity leave no copy in
+# memd's store or in a home snapshot (ADR-0015 section 8, C57, ADV-REST-02).
+# The format is the one in ADR-0013; run it with scripts/dev.sh vm
+# (tests/vm/README.md).
+#
+# The live system has no installed home, so the scenario builds the layout
+# of ADR-0015 section 8 on a btrfs loop image in /tmp: a home subvolume
+# /mnt/mm/person with a nested subvolume .local/share/atenia, and a
+# .snapshots subvolume holding a read-only snapshot of the home taken while
+# the facts are stored (snapper's layout, .snapshots/<n>/snapshot). Root's
+# user manager points XDG_DATA_HOME into that home before memd first starts,
+# and ATENIA_LOG=trace so that the journal check covers every level.
+#
+# Embeddings come from atenia-test-embedder (package atenia-memd-testkit):
+# the bag-of-words stand-in of the local model, whose vectors
+# atenia-test-memscan computes again to search the store files and the
+# snapshots for each fact's text (or a marker at its start) and its exact
+# embedding bytes. Every search that must be clean has a control first that
+# finds the same fact, so a scan that could not see it would fail the
+# scenario. The last steps repeat the store in a home whose atenia directory
+# is a plain directory: memd warns at start, and the snapshot then holds the
+# fact, which shows that the snapshot search detects a copy.
+#
+# The live system logs root in on the console, so root has a user manager and
+# a session bus (/run/user/0/bus); the helper sets the two variables busctl
+# --user and systemctl --user read.
+schema = 1
+name = "memd"
+description = "atenia-memd runs as a hardened user service; Forget and ForgetEntity leave no copy in its store or in home snapshots."
+
+[vm]
+image = "out/atenia-*.iso"
+firmware = "uefi"
+memory_mib = 2048
+cpus = 2
+timeout_factor_tcg = 5
+
+[[step]]
+name = "reach the root shell"
+wait_for = "root@atenia"
+timeout_s = 180
+
+[[step]]
+name = "root's user manager is running"
+run = "for i in $(seq 60); do s=$(systemctl is-active user@0.service); [ \"$s\" = active ] && break; sleep 1; done; echo \"$s\""
+expect_stdout = "^active$"
+timeout_s = 90
+
+[[step]]
+name = "memd, its test kit and btrfs-progs are installed"
+run = "pacman -Qq atenia-memd atenia-memd-testkit btrfs-progs"
+expect_stdout = "^atenia-memd\natenia-memd-testkit\nbtrfs-progs$"
+
+# mm: a helper for the steps below. MM_HOME is the home (default
+# /mnt/mm/person). `mm entity <name> <text>` and `mm remember <name> <text>
+# [<entity name>]` keep the new ID in /tmp/mm-<name>; `mm forget <name>...`
+# forgets those facts in one call; `mm forget-entity <name>`; `mm status`;
+# `mm wait <status>`; `mm scan <text> <marker> [<path>...]` runs
+# atenia-test-memscan over the paths (default: the store's files) and prints
+# its kinds of hit, sorted, on one line; `mm wal` prints the -wal's size.
+[[step]]
+name = "the helper"
+run = '''cat >/usr/local/bin/mm <<'EOF'
+#!/bin/bash
+export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus
+H=${MM_HOME:-/mnt/mm/person}
+S=$H/.local/share/atenia/memory/memory.sqlite
+m() { busctl --user call org.atenia.Memory1 /org/atenia/Memory1 org.atenia.Memory1 "$@"; }
+id() { sed -n 's/^s "\([0-9a-z]*\)"$/\1/p'; }
+keep() { id >"/tmp/mm-$1"; [ -s "/tmp/mm-$1" ] && echo "$2" || echo "no ID for $1"; }
+case $1 in
+entity) m CreateEntity 'ssa{sv}' person "$3" 0 | keep "$2" created ;;
+remember)
+  if [ -n "$4" ]; then m Remember 'sa{sv}' "$3" 1 entity_ids as 1 "$(cat "/tmp/mm-$4")"
+  else m Remember 'sa{sv}' "$3" 0; fi | keep "$2" stored ;;
+forget)
+  shift; ids=(); for n in "$@"; do ids+=("$(cat "/tmp/mm-$n")"); done
+  m Forget as "${#ids[@]}" "${ids[@]}" && echo forgotten ;;
+forget-entity) m ForgetEntity sb "$(cat "/tmp/mm-$2")" true && echo forgotten ;;
+status) busctl --user get-property org.atenia.Memory1 /org/atenia/Memory1 org.atenia.Memory1 Status ;;
+wait) for i in $(seq 240); do s=$(mm status); [ "$s" = "s \"$2\"" ] && break; sleep 0.5; done; echo "$s" ;;
+scan)
+  t=$2 k=$3; shift 3; [ $# -gt 0 ] || set -- "$S" "$S-wal" "$S-shm" "$S-journal"
+  /usr/lib/atenia/test/atenia-test-memscan --text "$t" --marker "$k" "$@" | cut -d' ' -f1 | sort -u | paste -sd' ' ;;
+wal) stat -c %s "$S-wal" 2>/dev/null || echo 0 ;;
+esac
+EOF
+chmod 0755 /usr/local/bin/mm && echo ok'''
+expect_stdout = "^ok$"
+
+[[step]]
+name = "a btrfs home with a nested atenia subvolume and a .snapshots subvolume"
+run = '''set -e
+truncate -s 512M /tmp/mm.img
+mkfs.btrfs -q /tmp/mm.img
+mkdir -p /mnt/mm
+mount -o loop /tmp/mm.img /mnt/mm
+for h in person plain; do
+  btrfs -q subvolume create /mnt/mm/$h
+  btrfs -q subvolume create /mnt/mm/$h/.snapshots
+  mkdir -p /mnt/mm/$h/.local/share /mnt/mm/$h/.snapshots/1
+done
+btrfs -q subvolume create /mnt/mm/person/.local/share/atenia
+mkdir /mnt/mm/plain/.local/share/atenia
+stat -c '%i %n' /mnt/mm/person/.local/share/atenia /mnt/mm/plain/.local/share/atenia | sed 's|/mnt/mm/||' '''
+expect_stdout = "^256 person/\\.local/share/atenia\n[0-9]+ plain/\\.local/share/atenia$"
+timeout_s = 60
+
+[[step]]
+name = "the stand-in embedding server listens, and memd.toml points at it"
+run = '''mkdir -p /run/mm /etc/atenia
+printf '[embeddings]\nsocket = "/run/mm/llm.sock"\n' >/etc/atenia/memd.toml
+setsid -f /usr/lib/atenia/test/atenia-test-embedder --socket /run/mm/llm.sock >/run/mm/embedder.log 2>&1 </dev/null
+for i in $(seq 50); do grep -q ready /run/mm/embedder.log && break; sleep 0.2; done
+cat /run/mm/embedder.log'''
+expect_stdout = "^ready$"
+
+[[step]]
+name = "memd is not running before anything asks for it"
+run = "export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus; systemctl --user set-environment XDG_DATA_HOME=/mnt/mm/person/.local/share ATENIA_LOG=trace; systemctl --user is-active atenia-memd.service"
+expect_exit = 3
+expect_stdout = "^inactive$"
+
+[[step]]
+name = "busctl --user introspect shows org.atenia.Memory1 (activating memd)"
+run = "export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus; busctl --user introspect org.atenia.Memory1 /org/atenia/Memory1 | awk '$2 == \"interface\" { print $1 }' | grep '^org\\.atenia\\.'"
+expect_stdout = "^org\\.atenia\\.Memory1$"
+timeout_s = 60
+
+[[step]]
+name = "the service is active, in app.slice, and was started by activation"
+run = "export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus; systemctl --user is-active atenia-memd.service; systemctl --user show -p Type -p NotifyAccess -p ControlGroup --value atenia-memd.service | paste -sd' '"
+expect_stdout = "^active\nnotify main /user\\.slice/user-0\\.slice/user@0\\.service/app\\.slice/atenia-memd\\.service$"
+
+[[step]]
+name = "the hardening applies to the running process: no new privileges, a seccomp filter, no core dumps, AF_UNIX only"
+run = "export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus; pid=$(systemctl --user show -p MainPID --value atenia-memd.service); grep -E '^(NoNewPrivs|Seccomp):' /proc/$pid/status | tr -s ' \\t' ' '; awk '/^Max core file size/ { print $5, $6 }' /proc/$pid/limits; awk '/^Umask:/ { print $2 }' /proc/$pid/status; for p in Restart RestrictAddressFamilies; do systemctl --user show -p $p --value atenia-memd.service; done | paste -sd'|'"
+expect_stdout = "^NoNewPrivs: 1\nSeccomp: 2\n0 0\n0077\non-failure\\|AF_UNIX$"
+
+[[step]]
+name = "the store is private (directory 0700, database 0600) and uses WAL, secure_delete, temp_store MEMORY and the pinned sqlite-vec"
+run = "stat -c '%a %U %n' /mnt/mm/person/.local/share/atenia/memory /mnt/mm/person/.local/share/atenia/memory/memory.sqlite | sed 's|/mnt/mm/person/.local/share/atenia/||'; journalctl -q --no-pager -n 1 -o verbose _UID=0 SYSLOG_IDENTIFIER=atenia-memd MESSAGE='atenia-memd serving' | grep -E '^ +(JOURNAL_MODE|SECURE_DELETE|TEMP_STORE|SQLITE_VEC|SCRUB_PENDING)=' | sed 's/^ *//' | sort | paste -sd' '"
+expect_stdout = "^700 root memory\n600 root memory/memory\\.sqlite\nJOURNAL_MODE=wal SCRUB_PENDING=false SECURE_DELETE=1 SQLITE_VEC=v0\\.1\\.9 TEMP_STORE=2$"
+
+[[step]]
+name = "the store is in a subvolume of its own: no snapshot warning"
+run = "journalctl -q --no-pager -o cat _UID=0 SYSLOG_IDENTIFIER=atenia-memd | grep -c 'home snapshots include' || true"
+expect_stdout = "^0$"
+
+[[step]]
+name = "a fact is stored in one session, with its embedding"
+run = "mm entity person 'VMENTITY-MEMXU Test Person'; mm remember one 'VMONE-MEMXU stored in an earlier session'; mm wait ready"
+expect_stdout = "^created\nstored\ns \"ready\"$"
+timeout_s = 150
+
+[[step]]
+name = "memd restarts; three more facts are stored in the new session, one longer than a page and one about the entity"
+run = '''export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus
+systemctl --user restart atenia-memd.service && systemctl --user is-active atenia-memd.service
+{ printf 'VMLONG-MEMXU'; for i in $(seq 500); do printf ' padding%d' "$i"; done; } >/tmp/mm-long.txt
+mm remember long "$(cat /tmp/mm-long.txt)"
+mm remember three 'VMTHREE-MEMXU about the person' person
+mm remember kept 'VMKEPT-MEMXU a fact that stays'
+mm wait ready
+busctl --user get-property org.atenia.Memory1 /org/atenia/Memory1 org.atenia.Memory1 FactCount'''
+expect_stdout = "^active\nstored\nstored\nstored\ns \"ready\"\nt 4$"
+timeout_s = 150
+
+[[step]]
+name = "a read-only snapshot of the home is taken; it holds an empty atenia directory"
+run = "btrfs -q subvolume snapshot -r /mnt/mm/person /mnt/mm/person/.snapshots/1/snapshot && find /mnt/mm/person/.snapshots/1/snapshot/.local/share/atenia -mindepth 1 | wc -l"
+expect_stdout = "^0$"
+timeout_s = 60
+
+[[step]]
+name = "control: every fact's text and embedding bytes are in the store files before Forget"
+run = "mm scan 'VMONE-MEMXU stored in an earlier session' VMONE-MEMXU; mm scan \"$(cat /tmp/mm-long.txt)\" VMLONG-MEMXU; mm scan 'VMTHREE-MEMXU about the person' VMTHREE-MEMXU; mm scan 'VMENTITY-MEMXU Test Person' VMENTITY-MEMXU"
+expect_stdout = "^embedding found text\nembedding found text\nembedding found text\n(embedding )?found text$"
+timeout_s = 60
+
+[[step]]
+name = "Forget of three facts in one call: the earlier session's, a long one and this session's"
+run = "export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus; mm forget one long three; mm status; mm wal; busctl --user get-property org.atenia.Memory1 /org/atenia/Memory1 org.atenia.Memory1 FactCount"
+expect_stdout = "^forgotten\ns \"ready\"\n0\nt 1$"
+timeout_s = 60
+
+[[step]]
+name = "no forgotten fact's text or embedding is in the store files or the snapshot; the kept fact is"
+run = "S=/mnt/mm/person/.snapshots; mm scan 'VMONE-MEMXU stored in an earlier session' VMONE-MEMXU; mm scan 'VMONE-MEMXU stored in an earlier session' VMONE-MEMXU $S; mm scan \"$(cat /tmp/mm-long.txt)\" VMLONG-MEMXU; mm scan \"$(cat /tmp/mm-long.txt)\" VMLONG-MEMXU $S; mm scan 'VMTHREE-MEMXU about the person' VMTHREE-MEMXU; mm scan 'VMTHREE-MEMXU about the person' VMTHREE-MEMXU $S; mm scan 'VMKEPT-MEMXU a fact that stays' VMKEPT-MEMXU"
+expect_stdout = "^clean\nclean\nclean\nclean\nclean\nclean\nembedding found text$"
+timeout_s = 60
+
+[[step]]
+name = "ForgetEntity scrubs the entity's name the same way"
+run = "mm forget-entity person; mm wal; mm scan 'VMENTITY-MEMXU Test Person' VMENTITY-MEMXU; mm scan 'VMENTITY-MEMXU Test Person' VMENTITY-MEMXU /mnt/mm/person/.snapshots"
+expect_stdout = "^forgotten\n0\nclean\nclean$"
+timeout_s = 60
+
+[[step]]
+name = "memd logged no fact text, entity name or source at trace level"
+run = "journalctl -q --no-pager -o cat _UID=0 SYSLOG_IDENTIFIER=atenia-memd >/tmp/mm-journal; grep -c 'fact remembered' /tmp/mm-journal; grep -c MEMXU /tmp/mm-journal || true"
+expect_stdout = "^4\n0$"
+
+[[step]]
+name = "control: with a plain atenia directory memd warns at start, and a snapshot of the home holds the fact"
+run = '''export XDG_RUNTIME_DIR=/run/user/0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/0/bus MM_HOME=/mnt/mm/plain
+systemctl --user stop atenia-memd.service
+systemctl --user set-environment XDG_DATA_HOME=/mnt/mm/plain/.local/share
+mm remember plain 'VMPLAIN-MEMXU in a snapshotted directory'
+mm wait ready
+btrfs -q subvolume snapshot -r /mnt/mm/plain /mnt/mm/plain/.snapshots/1/snapshot
+mm scan 'VMPLAIN-MEMXU in a snapshotted directory' VMPLAIN-MEMXU /mnt/mm/plain/.snapshots
+journalctl -q --no-pager -o cat _UID=0 SYSLOG_IDENTIFIER=atenia-memd | grep -c 'home snapshots include' '''
+expect_stdout = "^stored\ns \"ready\"\nembedding found text\n1$"
+timeout_s = 150
+
+[[step]]
+name = "memd logged nothing at error level"
+run = "journalctl -q --no-pager -p err SYSLOG_IDENTIFIER=atenia-memd | wc -l"
+expect_stdout = "^0$"
+
+[[step]]
+name = "power off"
+poweroff = true

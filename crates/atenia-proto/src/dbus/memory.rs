@@ -50,6 +50,10 @@ wire_enum! {
         Indexing = "indexing",
         /// No embedding model; keyword search only.
         Degraded = "degraded",
+        /// A `Forget` or `ForgetEntity` deleted facts but could not yet
+        /// scrub the store; memd retries (ADR-0015 section 8, issue #40).
+        /// It takes precedence over the other states.
+        ScrubPending = "scrub_pending",
     }
 }
 
@@ -128,20 +132,34 @@ pub struct RememberMetadata {
     pub entity_ids: Vec<EntityId>,
     /// `source`: where it came from.
     pub source: Option<String>,
-    /// `labels`: the label taskd gives it; absent for a fact the person
-    /// enters, which is `(user, private)`.
+    /// `labels`: the label taskd gives it; absent only for a fact the
+    /// person enters, which is `(user, private)`. A write with `task_id`
+    /// must carry it ([`RememberMetadata::from_dict`]).
     pub labels: Option<Label>,
     /// `task_id`: the task that wrote it.
     pub task_id: Option<TaskId>,
 }
 
 impl RememberMetadata {
-    /// Reads the metadata, refusing unknown keys and wrong types.
+    /// Reads the metadata, refusing unknown keys and wrong types, and a
+    /// `task_id` without `labels`: only the person's own writes, which have
+    /// no task, take the `(user, private)` default, so a task's fact can
+    /// never be stored as the person's (issue #48, ADR-0012).
     ///
     /// # Errors
     ///
     /// Returns [`Error::InvalidArgument`].
     pub fn from_dict(dict: Dict) -> Result<Self, Error> {
+        let m = Self::read_dict(dict)?;
+        if m.task_id.is_some() && m.labels.is_none() {
+            return Err(Error::invalid(
+                "metadata with task_id must carry labels (only the person's facts default to (user, private))",
+            ));
+        }
+        Ok(m)
+    }
+
+    fn read_dict(dict: Dict) -> Result<Self, Error> {
         let mut m = Self::default();
         for (key, value) in dict {
             match key.as_str() {
