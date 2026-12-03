@@ -10,6 +10,9 @@
 //! # How long taskd waits for the reader of an `ExportTrace` descriptor to
 //! # make room before it closes the descriptor, in milliseconds.
 //! export_stall_timeout_ms = 30000
+//! # Most decisions one task may raise (ADR-0015 section 6). Asking for one
+//! # more ends the task as `failed` with reason `decision_limit`.
+//! decision_limit = 20
 //!
 //! # The limits of a task's units while it plans, before a grant gives it a
 //! # budget (ADR-0004).
@@ -38,6 +41,9 @@ pub const MIN_TRACE_LIMIT_BYTES: u64 = 64 * 1024;
 /// Default of [`Config::export_stall_timeout_ms`]: 30 s.
 pub const DEFAULT_EXPORT_STALL_TIMEOUT_MS: u64 = 30_000;
 
+/// Default of [`Config::decision_limit`]: 20 (ADR-0015 section 6).
+pub const DEFAULT_DECISION_LIMIT: u32 = 20;
+
 /// The settings of taskd.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields, default)]
@@ -47,6 +53,8 @@ pub struct Config {
     /// How long a descriptor's reader may leave it full before taskd closes
     /// it, in milliseconds.
     pub export_stall_timeout_ms: u64,
+    /// Most decisions one task may raise.
+    pub decision_limit: u32,
     /// The limits of a task's units while it plans.
     pub planning: PlanningLimits,
 }
@@ -98,6 +106,7 @@ impl Default for Config {
         Self {
             trace_limit_bytes: DEFAULT_TRACE_LIMIT_BYTES,
             export_stall_timeout_ms: DEFAULT_EXPORT_STALL_TIMEOUT_MS,
+            decision_limit: DEFAULT_DECISION_LIMIT,
             planning: PlanningLimits::default(),
         }
     }
@@ -124,6 +133,11 @@ impl Config {
         if self.export_stall_timeout_ms == 0 {
             return Err(InvalidConfig(
                 "key `export_stall_timeout_ms`: must be at least 1".to_owned(),
+            ));
+        }
+        if self.decision_limit == 0 {
+            return Err(InvalidConfig(
+                "key `decision_limit`: must be at least 1".to_owned(),
             ));
         }
         let p = &self.planning;
@@ -157,13 +171,14 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
-    use super::{Config, DEFAULT_TRACE_LIMIT_BYTES};
+    use super::{Config, DEFAULT_DECISION_LIMIT, DEFAULT_TRACE_LIMIT_BYTES};
 
     #[test]
     fn every_key_has_a_default_and_unknown_keys_fail() {
         let c: Config = toml::from_str("").unwrap();
         assert_eq!(c, Config::default());
         assert_eq!(c.trace_limit_bytes, DEFAULT_TRACE_LIMIT_BYTES);
+        assert_eq!(c.decision_limit, DEFAULT_DECISION_LIMIT);
         c.validate().unwrap();
         let c: Config = toml::from_str("trace_limit_bytes = 70000").unwrap();
         assert_eq!(c.trace_limit_bytes, 70_000);
@@ -188,6 +203,11 @@ mod tests {
             ..Config::default()
         };
         assert!(zero.validate().is_err());
+        let none = Config {
+            decision_limit: 0,
+            ..Config::default()
+        };
+        assert!(none.validate().unwrap_err().0.contains("decision_limit"));
     }
 
     #[test]

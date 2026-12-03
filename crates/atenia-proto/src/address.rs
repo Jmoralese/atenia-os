@@ -1,8 +1,10 @@
 //! Host entries that are literal addresses (ADR-0015 section 3).
 //!
-//! `HostPattern` (atenia-proto) already accepts a literal only in its
-//! canonical form and never after `*.`. At `Issue` capd classifies each
-//! literal:
+//! `HostPattern` already accepts a literal only in its canonical form and
+//! never after `*.`. One classification serves both places that need it:
+//! capd applies it at `Issue`, and taskd's `grant` decision shows every
+//! privileged literal with the fixed label [`PRIVILEGED_LABEL`]. Each
+//! literal is:
 //!
 //! * **refused** (`PolicyDenied`, also with polkit): loopback, unspecified,
 //!   link-local (which holds cloud metadata services), multicast and the
@@ -27,6 +29,10 @@
 //! a doubtful address needs polkit rather than passing.
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+
+/// How a `grant` decision names a [`AddressClass::Privileged`] literal, next
+/// to the address (ADR-0015 section 3, threat model C20).
+pub const PRIVILEGED_LABEL: &str = "a device on your local network or VPN";
 
 /// How capd treats a literal address in a host entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

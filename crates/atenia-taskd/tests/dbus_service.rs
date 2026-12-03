@@ -384,11 +384,14 @@ async fn decisions_are_served_and_withdrawn_when_their_task_ends() {
     assert_eq!(object.task_id().await.unwrap(), task_id.as_str());
     assert_eq!(object.recommendation().await.unwrap(), "deny");
     let digest = "a".repeat(64);
-    // Answering is the decision flow (T024).
+    // The real binary answers no decision on this test bus: it accepts
+    // `ANONYMOUS`, so the bus cannot say who calls, and `Decide` fails
+    // closed (the decision flow is tested in decision_flow.rs).
     assert_eq!(
         code(object.decide("approve", &digest, &Dict::new()).await),
-        Code::Unavailable
+        Code::AccessDenied
     );
+    assert_eq!(object.state().await.unwrap(), "pending");
 
     // Cancelling the task withdraws its decision.
     let root_props = PropertiesProxy::builder(&conn)
@@ -409,9 +412,10 @@ async fn decisions_are_served_and_withdrawn_when_their_task_ends() {
     let count = args.changed_properties().get("PendingCount").unwrap();
     assert_eq!(u32::try_from(count).unwrap(), 0);
     assert_eq!(tasks.waiting_count().await.unwrap(), 0);
+    // The caller is checked first, whatever the decision's state.
     assert_eq!(
         code(object.decide("approve", &digest, &Dict::new()).await),
-        Code::IllegalTransition
+        Code::AccessDenied
     );
     let (events, _) = task.get_trace(0, 0).await.unwrap();
     let kinds: Vec<&str> = events.iter().map(|e| e.1.as_str()).collect();

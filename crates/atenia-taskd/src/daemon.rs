@@ -17,6 +17,7 @@ use atenia_proto::Code;
 use atenia_proto::task::TaskState;
 
 use crate::config::{Config, PlanningLimits};
+use crate::decisions::Dependencies;
 use crate::exec::Executor;
 use crate::objects::{DecisionsRoot, TasksRoot};
 use crate::service::Taskd;
@@ -213,13 +214,25 @@ async fn executor(
 }
 
 /// Opens the store, runs crash recovery (ADR-0004), exports every object,
-/// and only then takes the names `org.atenia.Tasks1` and
-/// `org.atenia.Decisions1`, so a client that sees a name sees every object.
+/// starts the expiry timers of the pending decisions, and only then takes
+/// the names `org.atenia.Tasks1` and `org.atenia.Decisions1`, so a client
+/// that sees a name sees every object.
 ///
 /// # Errors
 ///
 /// Returns a [`StartError`]; nothing is served then.
 pub async fn start(options: Options) -> Result<Running, StartError> {
+    start_with(options, Dependencies::default()).await
+}
+
+/// [`start`] with `deps` for the decision flow instead of the production
+/// ones (capd on the system bus, the notification server, the session bus's
+/// credentials).
+///
+/// # Errors
+///
+/// As [`start`].
+pub async fn start_with(options: Options, deps: Dependencies) -> Result<Running, StartError> {
     state_dir(&options.state_dir)?;
     snapshots::warn_if_snapshotted(&options.state_dir);
     let path = options.state_dir.join(store::FILE_NAME);
@@ -248,7 +261,7 @@ pub async fn start(options: Options) -> Result<Running, StartError> {
     .build()
     .await?;
     let planning = options.config.planning;
-    let taskd = Taskd::new(store, options.config, &connection);
+    let taskd = Taskd::with_dependencies(store, options.config, &connection, deps);
     executor(&taskd, &connection, planning).await?;
     let objects = connection.object_server();
     objects.at(tasks::ROOT_PATH, ObjectManager).await?;
@@ -266,6 +279,7 @@ pub async fn start(options: Options) -> Result<Running, StartError> {
         )
         .await?;
     taskd.export_all().await?;
+    taskd.start_expiry_timers().await?;
     connection.request_name(tasks::BUS_NAME).await?;
     connection.request_name(decisions::BUS_NAME).await?;
     tracing::info!(interrupted = recovered.len(), "atenia-taskd serving");

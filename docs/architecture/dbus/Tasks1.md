@@ -31,9 +31,13 @@ refused a grant, and when the two name different reasons the reason is
 An agent's report never gives a budget reason, so an agent that stops at its
 step budget ends `failed` with `agent_failed`; taskd logs the outcome the agent
 claimed next to the reason it stored. A planning
-task never ends `done`: it goes on only with a plan, and submitting one is
-T024's. `Resume` of an `interrupted` task without a grant plans it again in
-new units. Without a service manager on the bus (`org.freedesktop.systemd1`)
+task never ends `done`: it goes on only with a plan, and nothing submits one
+yet. T024's decision flow raises the `grant` decision for a plan and, once
+capd issues the approved grant, moves the task to `running`
+([Decisions1](Decisions1.md)), but no method of the agent or of
+`TaskRuntime1` hands taskd a plan (issue #149), and running a task's tools
+in its tools unit under that grant is T043's. `Resume` of an `interrupted`
+task without a grant plans it again in new units. Without a service manager on the bus (`org.freedesktop.systemd1`)
 taskd stores tasks but does not run them: they stay `created`. The tools and
 egress units, `Resume` of a task with a grant, and `Undo` are not there yet
 and answer `Unavailable` where the state machine would allow them. The
